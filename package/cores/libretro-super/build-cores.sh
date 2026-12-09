@@ -127,6 +127,8 @@ done
 # an empty tree would make every edit a patch-regeneration chore.
 say "overlaying knulli tree"
 rsync -a "$OVERLAY"/ "$WORK"/
+# patches/ is ours alone: mirror it so a deleted patch stops applying
+rsync -a --delete "$OVERLAY"/patches/ "$WORK"/patches/
 chmod +x "$WORK"/gen-recipe.sh "$WORK"/gen-toolchain.sh \
          "$WORK"/make-drop.sh "$WORK"/check-assets.sh
 

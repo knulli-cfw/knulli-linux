@@ -25,7 +25,7 @@
 # Full 40 characters, never abbreviated: build-cores.sh feeds this straight to
 # "git checkout", so a wrong tail is not caught until the first drop is built on
 # a machine whose cache has to be re-cloned.
-LIBRETRO_SUPER_VERSION = 9912e8445401d877c55172e001e7651cb98ce4fb
+LIBRETRO_SUPER_VERSION = c260cd54bcfbc10bd831088f0a349b613737d80f
 LIBRETRO_SUPER_SITE = https://github.com/libretro/libretro-super.git
 LIBRETRO_SUPER_LICENSE = MIT
 LIBRETRO_SUPER_SOURCE =

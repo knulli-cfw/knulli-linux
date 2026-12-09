@@ -1,8 +1,8 @@
 diff --git a/libretro-buildbot-recipe.sh b/libretro-buildbot-recipe.sh
-index febc63f..cabe940 100644
+index febc63f..c0a8c64 100644
 --- a/libretro-buildbot-recipe.sh
 +++ b/libretro-buildbot-recipe.sh
-@@ -115,6 +115,20 @@
+@@ -115,6 +115,20 @@ if [ "${CORE_JOB}" == "YES" ]; then
  	SCRIPT=$(read_link "$0")
  	echo "SCRIPT: $SCRIPT"
  	BASE_DIR=$(dirname "$SCRIPT")
@@ -23,7 +23,7 @@ index febc63f..cabe940 100644
  	if [ -z "$RARCH_DIST_DIR" ]; then
  		RARCH_DIR="$BASE_DIR/dist"
  		RARCH_DIST_DIR="$RARCH_DIR/$DIST_DIR"
-@@ -299,7 +313,17 @@
+@@ -299,7 +313,17 @@ build_libretro_generic_makefile() {
  		ENTRY_ID=`curl -X POST -d type="start" -d master_log="$MASTER_LOG_ID" -d platform="$jobid" -d name="$NAME" http://buildserver.libretro.com/build_entry/`
  	fi
  
@@ -42,7 +42,7 @@ index febc63f..cabe940 100644
  
  	if [ "${COMMAND}" = "CMAKE" ] && [ "${SUBDIR}" != . ]; then
  		rm -rf -- "$SUBDIR"
-@@ -314,10 +338,17 @@
+@@ -314,10 +338,17 @@ build_libretro_generic_makefile() {
  		fi
  	fi
  
@@ -62,7 +62,7 @@ index febc63f..cabe940 100644
  
  	cd "${SUBDIR}"
  
-@@ -333,16 +364,34 @@
+@@ -333,16 +364,34 @@ build_libretro_generic_makefile() {
  		fi
  
  		CORE_ARGS="${CORE_ARGS#"${CORE_ARGS%%[! ]*}"}"
@@ -99,7 +99,7 @@ index febc63f..cabe940 100644
  			ORIGNAM="${CORENAM}"
  			OUTPUT="$RARCH_DIST_DIR/${DIST}/${CORENAM}"
  		fi
-@@ -399,7 +448,30 @@
+@@ -399,7 +448,30 @@ build_libretro_generic_makefile() {
  				JOBS_FLAG=-maxcpucount:
  			fi
  
@@ -131,7 +131,7 @@ index febc63f..cabe940 100644
  			echo "BUILD CMD: ${HELPER} ${CMAKE} $*" 2>&1 | tee -a "$LOGFILE"
  			echo "$@" .. | xargs ${HELPER} ${CMAKE} 2>&1 | tee -a "$LOGFILE"
  			echo "BUILD CMD: ${HELPER} ${CMAKE} --build . --target ${core}_libretro --config Release -- ${JOBS_FLAG} ${JOBS}" 2>&1 | tee -a "$LOGFILE"
-@@ -416,6 +488,14 @@
+@@ -416,6 +488,14 @@ build_libretro_generic_makefile() {
  			${HELPER} ${MAKE} -f ${MAKEFILE} -j${JOBS} ${CORE_ARGS} 2>&1 | tee -a "$LOGFILE"
  		else
  			eval "set -- ${HELPER} ${MAKE} -f ${MAKEFILE} platform=${PLATFORM} -j${JOBS} ${CORE_ARGS}"
@@ -146,7 +146,7 @@ index febc63f..cabe940 100644
  			echo "BUILD CMD: $*" 2>&1 | tee -a "$LOGFILE"
  			"$@" 2>&1 | tee -a "$LOGFILE"
  		fi
-@@ -436,6 +516,13 @@
+@@ -436,6 +516,13 @@ build_libretro_generic_makefile() {
  		cp "${OUT}/${ORIGNAM}" "${OUTPUT}"
  
  		RET=$?
@@ -160,7 +160,7 @@ index febc63f..cabe940 100644
  		buildbot_handle_message "$RET" "$ENTRY_ID" "$core" "$jobid" "$LOGFILE"
  	done
  
-@@ -473,7 +560,7 @@
+@@ -473,7 +560,7 @@ build_libretro_android_cmake() {
  
  	CORENAM="${NAME}_libretro${FORMAT}${LIBSUFFIX}.${FORMAT_EXT}"
  
@@ -169,7 +169,7 @@ index febc63f..cabe940 100644
  	echo '--------------------------------------------------' | tee "$LOGFILE"
  	cat $TMPDIR/vars | tee -a "$LOGFILE"
  
-@@ -555,7 +642,7 @@
+@@ -555,7 +642,7 @@ build_libretro_generic_jni() {
  			LIBNAM="libretro_${core}"
  		fi
  
@@ -178,7 +178,7 @@ index febc63f..cabe940 100644
  		echo '--------------------------------------------------' | tee "$LOGFILE"
  		cat $TMPDIR/vars | tee -a "$LOGFILE"
  
-@@ -608,6 +695,33 @@
+@@ -608,6 +695,33 @@ echo
  
  export jobid=$1
  
@@ -212,7 +212,7 @@ index febc63f..cabe940 100644
  # ----- fetch a project -----
  echo
  echo
-@@ -620,16 +734,35 @@
+@@ -620,16 +734,35 @@ while read line; do
  	GIT_BRANCH="$4"
  	ENABLED="$5"
  	COMMAND="$6"
@@ -250,7 +250,7 @@ index febc63f..cabe940 100644
  
  	shift 8
  	while [ $# -gt 0 ]; do
-@@ -671,6 +804,10 @@
+@@ -671,6 +804,10 @@ while read line; do
  		rm -rf -- "$DIR"
  		echo "cloning repo $URL..."
  		git clone --depth=1 -b "$GIT_BRANCH" "$URL" "$DIR"
@@ -261,7 +261,7 @@ index febc63f..cabe940 100644
  		BUILD="YES"
  	else
  		if [ -f "$DIR/.forcebuild" ]; then
-@@ -688,7 +825,20 @@
+@@ -688,7 +825,20 @@ while read line; do
  			rm -rf -- "$DIR"
  			echo "cloning repo $URL..."
  			git clone --depth=1 -b "$GIT_BRANCH" "$URL" "$DIR"
@@ -273,7 +273,7 @@ index febc63f..cabe940 100644
 +		# --- local: a pinned core resets to its pin, NOT to FETCH_HEAD -- the
 +		#     whole point is that a moving branch tip must not reach the build.
 +		#     Skipping the branch fetch entirely also makes repeat runs cheap.
-+		elif [ -n "$GIT_PIN" ] && [ -z "${NOCLEAN}" ]; then
++		elif [ -n "$GIT_PIN" ] && { [ -z "${NOCLEAN}" ] || [ "$HEAD" != "$GIT_PIN" ]; }; then
 +			echo "pinned: $NAME @ ${GIT_PIN:0:12}"
 +			ensure_pinned_rev "$DIR" "$GIT_BRANCH" "$GIT_PIN" || \
 +				echo "!!! PIN NOT FOUND for $NAME: $GIT_PIN (leaving tree as-is)" >&2
@@ -282,7 +282,29 @@ index febc63f..cabe940 100644
  		elif [ -z "${NOCLEAN}" ]; then
  			echo "fetching changes from repo $URL..."
  			git --work-tree="$DIR" --git-dir="$DIR/.git" fetch --depth 1 origin "${GIT_BRANCH}"
-@@ -728,13 +878,49 @@
+@@ -705,15 +855,18 @@ while read line; do
+ 		fi
+ 	fi
+ 
++	# --- local: profile-neutral; profile changes are caught by .libretro-core-profile
++	recipe_line="${line//${LOGTAG}/@PROFILE@}"
++	# --- end local ---
+ 	if [ -f "$DIR/.libretro-core-recipe" ]; then
+ 		recipe="$(cat "$DIR/.libretro-core-recipe")"
+-		if [ "$line" != "$recipe" ]; then
++		if [ "$recipe_line" != "$recipe" ]; then
+ 			rm -f -- "$DIR/.libretro-core-recipe"
+-			echo "$line" > "$DIR/.libretro-core-recipe"
++			echo "$recipe_line" > "$DIR/.libretro-core-recipe"
+ 			BUILD="YES"
+ 		fi
+ 	else
+-		echo "$line" > "$DIR/.libretro-core-recipe"
++		echo "$recipe_line" > "$DIR/.libretro-core-recipe"
+ 	fi
+ 
+ 	CURRENT_BRANCH="$(git --work-tree="$DIR" --git-dir="$DIR/.git" rev-parse --abbrev-ref HEAD)"
+@@ -728,13 +881,50 @@ while read line; do
  	fi
  
  	if git config --file "$DIR/.gitmodules" --name-only --get-regexp path >/dev/null 2>&1; then
@@ -299,7 +321,7 @@ index febc63f..cabe940 100644
 +	# --- local: an edited/added/removed patch must force a rebuild, which
 +	#     upstream's BUILD=YES logic (new commits / recipe-line changes) misses.
 +	if core_patches_changed "$NAME"; then
-+		echo "patch set for $NAME changed, building"
++		echo "patch set or toolchain for $NAME changed, building"
 +		BUILD="YES"
 +	fi
 +	# --- end local ---
@@ -314,11 +336,12 @@ index febc63f..cabe940 100644
 +		#     up to date -- the v8a drop shipped v8.2a builds of stella and ten
 +		#     others, LSE atomics and all, which SIGILL on a Cortex-A53.  Clean
 +		#     the tree when it was last built for a different recipe.
-+		if [ "$(cat "$DIR/.libretro-core-profile" 2>/dev/null)" != "$LOGTAG" ]; then
-+			echo "work tree of $NAME not built for $LOGTAG, cleaning"
++		if [ "$(cat "$DIR/.libretro-core-profile" 2>/dev/null)" != "$LOGTAG $TOOLCHAIN_STAMP" ]; then
++			echo "work tree of $NAME not built for $LOGTAG with this toolchain, cleaning"
 +			git -C "$DIR" clean -xdf -e .libretro-core-recipe -e .libretro-core-profile
 +			git -C "$DIR" submodule foreach --quiet --recursive git clean -xdf
-+			echo "$LOGTAG" > "$DIR/.libretro-core-profile"
++			find "$DIR" -mindepth 2 -name .git -printf '%h\n' | while read -r d; do git -C "$d" clean -xdfq; done
++			echo "$LOGTAG $TOOLCHAIN_STAMP" > "$DIR/.libretro-core-profile"
 +		fi
 +		# --- end local ---
 +
@@ -333,7 +356,7 @@ index febc63f..cabe940 100644
  		case "${COMMAND}" in
  			ANDROID_CMAKE ) build_libretro_android_cmake $NAME $DIR $SUBDIR $MAKEFILE ${FORMAT_COMPILER_TARGET} "${ARGS}" ;;
  			CMAKE|GENERIC|GENERIC_GL )
-@@ -745,6 +931,26 @@
+@@ -745,6 +935,26 @@ while read line; do
  			* )           :                                                                                                           ;;
  		esac
  
@@ -360,7 +383,7 @@ index febc63f..cabe940 100644
  		if [ -z "${NOCLEAN}" ]; then
  			echo "Cleaning repo state after build $URL..."
  			git --work-tree="${BASE_DIR}/${DIR}" --git-dir="${BASE_DIR}/${DIR}/.git" clean -xdf -e .libretro-core-recipe
-@@ -1704,3 +1910,21 @@
+@@ -1704,3 +1914,21 @@ if [ "${PLATFORM}" = "unix" ] && [ "${RA}" = "YES" ]; then
  fi
  
  PATH=$ORIGPATH

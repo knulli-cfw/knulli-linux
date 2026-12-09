@@ -56,13 +56,20 @@ core_patch_list() {
 	done
 }
 
+# Wrapper compiler fingerprint; a changed ISA/OPT flag must rebuild every core.
+TOOLCHAIN_STAMP="$(cat "$(command -v "${CC:-cc}")" "$(command -v "${CXX:-c++}")" 2>/dev/null | sha256sum | cut -c1-16)"
+
 core_patch_stamp() {
 	# $1 = core name.  Fingerprint of the patch set's *contents*, so editing a
 	# patch in place (same filename) still invalidates.
-	local list
+	local list sum
 	list="$(core_patch_list "$1")"
-	[ -z "$list" ] && { echo "none"; return; }
-	echo "$list" | xargs cat 2>/dev/null | sha256sum | cut -d' ' -f1
+	if [ -z "$list" ]; then
+		sum="none"
+	else
+		sum="$(echo "$list" | xargs cat 2>/dev/null | sha256sum | cut -d' ' -f1)"
+	fi
+	echo "$sum tc=$TOOLCHAIN_STAMP"
 }
 
 core_patches_changed() {
