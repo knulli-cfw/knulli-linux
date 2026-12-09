@@ -1,0 +1,29 @@
+mali-bifrost: devfreq ramps on load before frames run late
+
+simple_ondemand defaulted to upthreshold 90, so a vsync-paced shader load
+settled at 420 MHz and missed frames. Use panfrost's 45/5.
+
+--- a/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c
++++ b/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c
+@@ -606,6 +606,12 @@
+ #endif
+ }
+ 
++/* panfrost's thresholds: ramp before the frame budget is used up */
++static struct devfreq_simple_ondemand_data kbase_ondemand_data = {
++	.upthreshold = 45,
++	.downdifferential = 5,
++};
++
+ int kbase_devfreq_init(struct kbase_device *kbdev)
+ {
+ 	struct devfreq_dev_profile *dp;
+@@ -659,7 +665,7 @@
+ 	}
+ 
+ 	kbdev->devfreq = devfreq_add_device(kbdev->dev, dp,
+-				"simple_ondemand", NULL);
++				"simple_ondemand", &kbase_ondemand_data);
+ 	if (IS_ERR(kbdev->devfreq)) {
+ 		err = PTR_ERR(kbdev->devfreq);
+ 		goto add_device_failed;

@@ -12,7 +12,17 @@ if [ $# -lt 1 ] || [ $(echo "$1 <= 0" | bc) -ne 0 ]; then
   exit 1
 fi
 
+# the vibrator's pwm differs per device; find its chip through the DT supplier link
 PWM_BASE=/sys/class/pwm/pwmchip1
+for link in /sys/bus/platform/devices/pwm-vibrator/supplier:platform:*.pwm; do
+    [ -e "$link" ] || continue
+    for chip in /sys/class/pwm/pwmchip*; do
+        if [ "$(basename "$(readlink -f "$chip/device")")" = "${link##*supplier:platform:}" ]; then
+            PWM_BASE=$chip
+            break 2
+        fi
+    done
+done
 PWM=$PWM_BASE/pwm0
 
 # Export if needed
@@ -22,10 +32,11 @@ read -r period < "$PWM/period"
 read -r duty < "$PWM/duty_cycle"
 read -r polarity < "$PWM/polarity"
 
-# Update only if needed
+# polarity can only change while disabled; inversed leaves the motor on when disabled
+echo 0 > "$PWM/enable"
+[ "$polarity" != "normal" ] && echo normal > "$PWM/polarity"
 [ "$period" != "100000" ] && echo 100000 > "$PWM/period"
 [ "$duty" != "80000" ] && echo 80000 > "$PWM/duty_cycle"
-[ "$polarity" != "normal" ] && echo normal > "$PWM/polarity"
 
 echo 1 > "$PWM/enable"
 
