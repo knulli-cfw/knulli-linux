@@ -2847,3 +2847,35 @@
 &v_drivevbus {
 	/delete-property/ drivevbusin-supply;
 };
+
+/* HDMI audio: ahub tdm1 -> hdmi (stock layout) */
+&ahub_dam_plat {
+	status = "okay";
+};
+
+&ahub_dam_mach {
+	status = "okay";
+};
+
+&ahub1_plat {
+	tdm_num = <1>;
+	tx_pin = <0>;
+	rx_pin = <0>;
+	dai_type = "hdmi";
+	status = "okay";
+};
+
+&ahub1_mach {
+	soundcard-mach,format = "i2s";
+	soundcard-mach,frame-master = <&ahub1_cpu>;
+	soundcard-mach,bitclock-master = <&ahub1_cpu>;
+	soundcard-mach,slot-num = <2>;
+	soundcard-mach,slot-width = <32>;
+	soundcard-mach,playback-only;
+	status = "okay";
+
+	ahub1_cpu: soundcard-mach,cpu {
+		soundcard-mach,pll-fs = <4>;
+		soundcard-mach,mclk-fs = <0>;
+	};
+};

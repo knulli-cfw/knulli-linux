@@ -159,5 +159,13 @@ mixer $card 'HDMI CTRL SRC' 'I2S'
 mixer $card 'Right Headphone Mixer Right DAC' on
 mixer $card 'Left Headphone Mixer Left DAC' on
 
+# RG DS / DS Plus: rk817 mic is off until a path is set; boost to 3 (+30 dB)
+case ${BOARD} in
+    rg-ds|rg-ds-plus)
+      amixer -c "$card" cset name='Capture MIC Path' 'Main Mic' >/dev/null 2>&1
+      amixer -c "$card" cset name='MIC Boost Gain' 3,3 >/dev/null 2>&1
+      ;;
+esac
+
 exit 0
 )&

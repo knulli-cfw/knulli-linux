@@ -64,7 +64,7 @@ case "${ACTION}" in
                             # Needed if booted with hdmi cable plugged in
                             # (soc on the vendor 4.9 kernel, soc@3000000 on 5.4)
                             HDMI_STATE=
-                            for f in /sys/devices/platform/soc*/6000000.hdmi/extcon/hdmi/state; do
+                            for f in /sys/devices/platform/soc*/6000000.hdmi/extcon/*/state; do
                                 [ -r "$f" ] && read -r HDMI_STATE < "$f" && break
                             done
                             if [ "$HDMI_STATE" = "HDMI=1" ]; then
@@ -95,6 +95,9 @@ case "${ACTION}" in
                                 amixer -c 0 sset SPK on
                                 amixer -c 0 sset 'LINEOUT volume' 26
                                 amixer -c 0 sset LINEOUT on
+                                # internal mic is on MIC1 (ADC1); MIC2 is unconnected
+                                amixer -c 0 sset MIC1 on
+                                amixer -c 0 sset MIC2 off
                                 # no sink yet: fail, S27audioconfig retries
                                 MODE=$(LANG=C pactl list short sinks | awk '/codec_mach/ {print $2; exit}')
                                 [ -n "$MODE" ] || exit 1

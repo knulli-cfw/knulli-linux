@@ -627,10 +627,11 @@ def createLibretroConfig(generator: Generator, system: Emulator, controllers: Co
         HH_TATE_DIR = "/usr/share/knulli/configgen/data/hh-tate"
 
         def is_hdmi_active():
-            state = "/sys/devices/platform/soc/6000000.hdmi/extcon/hdmi/state"
-            if not os.path.exists(state):
+            # extcon/hdmi on the vendor 4.9 kernel, extcon/extcon0 on 5.4
+            states = sorted(Path("/sys/devices/platform").glob("soc*/6000000.hdmi/extcon/*/state"))
+            if not states:
                 return False
-            with open(state, 'r') as file:
+            with open(states[0], 'r') as file:
                 state = file.read().strip()
                 if state == "HDMI=1":
                     return True
