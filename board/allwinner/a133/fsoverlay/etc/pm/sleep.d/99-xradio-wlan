@@ -16,6 +16,12 @@ case "${1}" in
       # Disable USB
       echo 'usb1' > /sys/bus/usb/drivers/usb/unbind 2>/dev/null
 
+      # Stop the network daemons before wlan0 goes away: a connmand/wpa_supplicant that
+      # outlives the driver unload keeps a dead session and never re-joins after resume.
+      # (wpa_supplicant runs with -u; connman restarts it over D-Bus on resume.)
+      /etc/init.d/S08connman stop >/dev/null 2>&1
+      killall wpa_supplicant 2>/dev/null
+
       # Disable xradio Wi-Fi drivers
       rfkill block wifi 2>/dev/null
       if [ "$(uname -r)" = "4.9.191" ]; then
@@ -39,6 +45,14 @@ case "${1}" in
         fi
 
         rfkill unblock wifi 2>/dev/null
+
+        # Restart the network daemons once the driver has re-created wlan0 (stopped at suspend).
+        i=0
+        while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do
+            sleep 0.5
+            i=$((i + 1))
+        done
+        /etc/init.d/S08connman start
     ) </dev/null >/dev/null 2>&1 &
     ;;
 esac

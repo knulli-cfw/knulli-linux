@@ -84,12 +84,10 @@ connect_wifi() {
     [ -n "$ssid" ] || return 1
 
     /etc/init.d/S08connman configure || return 1
-    connmanctl scan wifi >/dev/null 2>&1
-    sleep 1
 
     ssid_hex="$(printf '%s' "$ssid" | od -An -v -tx1 | tr -d ' \n')"
 
-    services="$(
+    find_services() {
         connmanctl services 2>/dev/null |
             awk -v ssid="$ssid_hex" '
                 {
@@ -99,7 +97,14 @@ connect_wifi() {
                         print id
                 }
             '
-    )"
+    }
+
+    # scan only if unseen: a scan blocks while connman autoconnects the new provisioning
+    services="$(find_services)"
+    if [ -z "$services" ]; then
+        timeout 10 connmanctl scan wifi >/dev/null 2>&1
+        services="$(find_services)"
+    fi
 
     [ -n "$services" ] || return 1
 
@@ -116,7 +121,7 @@ connect_wifi() {
             awk 'NR == 1 {print $2}'
     )"
 
-    connmanctl connect "$service" >/dev/null 2>&1
+    timeout 15 connmanctl connect "$service" >/dev/null 2>&1
 
     # Wait for the selected Wi-Fi network to connect.
     attempt=0
