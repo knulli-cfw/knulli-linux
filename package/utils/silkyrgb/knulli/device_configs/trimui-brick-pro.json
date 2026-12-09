@@ -32,7 +32,8 @@
             "type": "Ring",
             "leds": 4,
             "pos": [0, 0],
-            "led_indexes": [10, 13, 12, 11],
+            "led_indexes": [13, 12, 11, 10],
+            "led_angles": [45, 135, 225, 315],
             "input": [0, 1]
         },
         "right_stick": {
@@ -40,7 +41,8 @@
             "secondary": 1,
             "leds": 4,
             "pos": [9, 0],
-            "led_indexes": [14, 17, 16, 15],
+            "led_indexes": [17, 16, 15, 14],
+            "led_angles": [45, 135, 225, 315],
             "input": [3, 4]
         },
         "l1": {

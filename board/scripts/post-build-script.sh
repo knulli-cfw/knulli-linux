@@ -37,6 +37,13 @@ if [ -f "${LIBRETRO_INFO_DIR}/mame2010_libretro.info" ]; then
     ln -sf "mame2010_libretro.info" "${LIBRETRO_INFO_DIR}/mame0139_libretro.info" || exit 1
 fi
 
+# libtheora 1.2 sonames for prebuilt ports linked against 1.1 (same exports)
+for d in "${TARGET_DIR}/usr/lib" "${TARGET_DIR}/usr/lib32"; do
+    [ -e "${d}/libtheoradec.so.2" ] && ln -sf libtheoradec.so.2 "${d}/libtheoradec.so.1"
+    [ -e "${d}/libtheoraenc.so.2" ] && ln -sf libtheoraenc.so.2 "${d}/libtheoraenc.so.1"
+    [ -e "${d}/libtheora.so.1" ] && ln -sf libtheora.so.1 "${d}/libtheora.so.0"
+done
+
 ## === REMOVE ===
 # Temp stuff that changes during consecutive builds. Meant to be cleaned/updated as-needed
 rm -f "${TARGET_DIR}/etc/batteryplus/state.d/00batterysaver-chargingbypass" || exit 1
