@@ -1,0 +1,15 @@
+--- a/src/core/linux/SDL_evdev_capabilities.c
++++ b/src/core/linux/SDL_evdev_capabilities.c
+@@ -101,6 +101,12 @@
+             test_bit(ABS_GAS, bitmask_abs) ||
+             test_bit(ABS_BRAKE, bitmask_abs)) {
+             devclass |= SDL_UDEV_DEVICE_JOYSTICK; /* ID_INPUT_JOYSTICK */
++        } else if (test_bit(EV_KEY, bitmask_ev) &&
++                   !test_bit(BTN_STYLUS, bitmask_key) && !test_bit(BTN_TOOL_PEN, bitmask_key) &&
++                   !(devclass & (SDL_UDEV_DEVICE_TOUCHPAD | SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_TOUCHSCREEN))) {
++            /* NGM: arcade pads whose buttons use low KEY_* codes instead of BTN_* (e.g. the
++             * NeoGeo mini "atc260x-adckeypad": ABS_X/ABS_Y stick + KEY codes 1..32). */
++            devclass |= SDL_UDEV_DEVICE_JOYSTICK;
+         }
+     }
+ 

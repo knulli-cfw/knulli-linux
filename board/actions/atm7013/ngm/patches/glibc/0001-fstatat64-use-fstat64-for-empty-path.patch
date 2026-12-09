@@ -1,0 +1,25 @@
+From: NGM bring-up
+Subject: [PATCH] linux: fstatat64: use fstat64 for empty path (AT_EMPTY_PATH) on old kernels
+
+Vendor Linux 3.0.8 (Actions GL5201, MIPS o32) returns EINVAL for
+fstatat64(fd, "", buf, AT_EMPTY_PATH); statx is ENOSYS there, so glibc
+fstat() and ld.so ("cannot stat shared object") fail. Use fstat64(fd).
+(Regenerated against glibc 2.43; also applies to 2.40.)
+---
+--- a/sysdeps/unix/sysv/linux/fstatat64.c	2026-11-12 03:48:48.498036204 +0000
++++ b/sysdeps/unix/sysv/linux/fstatat64.c	2026-11-12 03:48:48.510036200 +0000
+@@ -107,7 +107,13 @@
+      e.g. arm, csky, i386, hppa, m68k, microblaze, sh, powerpc32,
+      and sparc32.  */
+   struct stat64 st64;
+-  r = INTERNAL_SYSCALL_CALL (fstatat64, fd, file, &st64, flag);
++  /* Old kernels (e.g. vendor Linux 3.0 on MIPS) reject AT_EMPTY_PATH in
++     fstatat64 with EINVAL, which breaks fstat() and the dynamic loader.
++     For an empty path, fstat64 on the descriptor is equivalent.  */
++  if ((flag & AT_EMPTY_PATH) && file[0] == '\0')
++    r = INTERNAL_SYSCALL_CALL (fstat64, fd, &st64);
++  else
++    r = INTERNAL_SYSCALL_CALL (fstatat64, fd, file, &st64, flag);
+   if (r == 0)
+     {
+       /* Clear both pad and reserved fields.  */

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Enter the NGM dev chroot on the stock firmware.
+#
+# Layout on the device (only /vendor2 is written to; it is exFAT, so the sysroot is an ext4 image):
+#   /vendor2/ngm/rootfs.ext4   <- output/atm7013/images/rootfs.ext4
+#   /vendor2/ngm/ngm-enter     <- this script (also inside the image at /usr/bin/ngm-enter)
+# The image is loop-mounted on a tmpfs mount point (/tmp/ngm); nothing else on the device is modified.
+#
+# Usage (from the stock shell):  sh /vendor2/ngm/ngm-enter [cmd args...]
+# Load the GPU driver first if needed (see /opt/fdata/ngm/MEMORY.md):
+#   insmod /usr/local/modules/galcore.ko registerMemBase=0x102f8000 irqLine=14 \
+#          contiguousBase=0x07740000 contiguousSize=0x400000
+IMG=${NGM_IMG:-/vendor2/ngm/rootfs.ext4}
+R=${NGM_ROOT:-/tmp/ngm}
+
+is_mounted() { grep -q " $1 " /proc/mounts; }
+
+mkdir -p "$R"
+if ! is_mounted "$R"; then
+    mount -t ext4 -o loop,noatime "$IMG" "$R" || { echo "ngm-enter: cannot loop-mount $IMG" >&2; exit 1; }
+fi
+is_mounted "$R/proc" || mount -t proc proc "$R/proc"
+is_mounted "$R/sys"  || mount -t sysfs sys "$R/sys"
+is_mounted "$R/dev"  || mount -o bind /dev "$R/dev"
+is_mounted "$R/tmp"  || mount -t tmpfs tmp "$R/tmp"
+# results/logs written inside the chroot to /mnt/vendor2 land on the SD card
+mkdir -p "$R/mnt/vendor2" 2>/dev/null
+is_mounted "$R/mnt/vendor2" || mount -o bind /vendor2 "$R/mnt/vendor2"
+
+# Cores built with -mdsp emit MIPS DSP LWX/SWX which fault on unaligned
+# addresses on the GL5201; the shim in the chroot emulates those.
+if [ -f "$R/usr/lib/lwxshim.so" ]; then
+    LD_PRELOAD=/usr/lib/lwxshim.so
+    export LD_PRELOAD
+fi
+
+[ $# -eq 0 ] && set -- /bin/sh
+exec chroot "$R" "$@"
