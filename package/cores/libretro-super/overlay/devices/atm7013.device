@@ -1,0 +1,5 @@
+# Device: NeoGeo mini / Actions ATM7013  MIPS 74Kc, Vivante GC800
+
+PROFILE mips32r2-74kc-hf
+
+GPU vivante

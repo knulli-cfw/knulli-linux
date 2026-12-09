@@ -27,6 +27,8 @@
 # Cyclone = hand-written ARM32 asm 68000 core; DrZ80 = ARM32 asm Z80.
 # Both are ARM32-only by construction (no aarch64 port exists upstream).
 fbneo          arm32  USE_CYCLONE=1
+# mips32: Neo Geo only; the full build cannot be mapped in 128 MB
+fbneo_neogeo   mips32 SUBSET=neogeo REGEN_HEADERS=1
 mame2003       arm32  USE_CYCLONE=1 USE_DRZ80=1
 mame2003_plus  arm32  USE_CYCLONE=1 USE_DRZ80=1
 
@@ -34,6 +36,8 @@ mame2003_plus  arm32  USE_CYCLONE=1 USE_DRZ80=1
 # rasteriser.  HAVE_NEON here is redundant with the profile's EXTRA_ARGS but is
 # kept explicit because pcsx_rearmed's Makefile reads it in more than one place.
 pcsx_rearmed   arm32  DYNAREC=ari64 HAVE_NEON=1 BUILTIN_GPU=neon
+# mips32: unai is the fast software renderer; custom map needs patch 0001 (no memfd_create)
+pcsx_rearmed   mips32 LIGHTREC_CUSTOM_MAP=1 BUILTIN_GPU=unai
 
 # gpsp selects its dynarec backend from CPU_ARCH.  REQUIRED, not an optimisation:
 # under platform=unix its Makefile derives CPU_ARCH from UNAME, i.e. the HOST's
@@ -43,6 +47,8 @@ pcsx_rearmed   arm32  DYNAREC=ari64 HAVE_NEON=1 BUILTIN_GPU=neon
 # dynarec does not depend on what machine we happen to build on.
 gpsp           arm32  CPU_ARCH=arm   HAVE_DYNAREC=1
 gpsp           arm64  CPU_ARCH=arm64 HAVE_DYNAREC=1
+# mips32: needed or the host's x86 backend is picked; dynarec needs -DPIC in both flag sets
+gpsp           mips32 CPU_ARCH=mips  HAVE_DYNAREC=1 fpic="-fPIC -DPIC -DMIPS_HAS_R2_INSTS" ASFLAGS="-DPIC -DMIPS_HAS_R2_INSTS"
 
 # -ffast-math refusals.  The wrapper appends -ffast-math unless NO_FAST_MATH is
 # set, and these sources #error out rather than miscompile silently:
@@ -160,6 +166,8 @@ mupen64plus_next arm64 FORCE_GLES=0 FORCE_GLES3=1
 
 # These three take GLES3 directly (vecx:731, vitaquake2:265, beetle_psx:5).
 vecx           arm64  GLES3=1
+# mips32: no GL in the atm7013 sysroot
+vecx           mips32 HAS_GPU=0
 vitaquake2     arm64  GLES3=1
 mednafen_psx   arm64  GLES3=1
 
@@ -320,6 +328,18 @@ panda3ds  arm64  -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN} -DCMAKE_BUILD_TYPE=Re
 # libretro Makefile -- options copied from the knulli package, which is the
 # build that works.  GLES3 rather than desktop GL, as everywhere else here.
 mgba  any  -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN} -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_EDITLINE=OFF -DUSE_EPOXY=OFF -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=ON
+# mips32: no GLES in the atm7013 sysroot
+mgba  mips32  -DBUILD_GLES3=OFF
+# mips32: the LTO link step drops -fPIC
+chimerasnes  mips32  LTO=
+# mips32: the arq* cores link the Arqulators shared code, which uses 64-bit
+# atomics; the 74Kc has no hardware 64-bit atomic ops, so libatomic must be
+# linked explicitly.
+arq_gba      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_n64      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_nes      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_psx      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_snes     mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 
 # melondsds: without these it configures for desktop GL and melonDS's
 # OpenGLSupport.h fails on GLuint.  Same pair the knulli package passes.

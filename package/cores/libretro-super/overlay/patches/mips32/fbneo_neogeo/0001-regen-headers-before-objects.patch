@@ -1,0 +1,18 @@
+fbneo: generate subset headers before compiling objects (make < 4.4)
+
+diff --git a/src/burner/libretro/Makefile b/src/burner/libretro/Makefile
+index 582d5ce..66e2aa1 100644
+--- a/src/burner/libretro/Makefile
++++ b/src/burner/libretro/Makefile
+@@ -655,6 +655,11 @@ else
+ all: $(TARGET)
+ endif
+ 
++# make < 4.4 ignores .WAIT; order objects after the generated headers
++ifeq ($(REGEN_HEADERS), 1)
++$(OBJS): | generate-files
++endif
++
+ generate-files-clean:
+ 	rm -rf $(FBNEO_GENERATED_DIR)/
+ 	rm -rf $(FBNEO_CPU_DIR)/m68k/m68kops.c

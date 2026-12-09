@@ -1,0 +1,15 @@
+np2kai: include <sys/time.h> for the __mips__ gettimeofday path in rthreads
+
+diff --git a/sdl/libretro/libretro-common/rthreads/rthreads.c b/sdl/libretro/libretro-common/rthreads/rthreads.c
+index c4e5c8a..493c9ba 100644
+--- a/sdl/libretro/libretro-common/rthreads/rthreads.c
++++ b/sdl/libretro/libretro-common/rthreads/rthreads.c
+@@ -55,7 +55,7 @@
+ #include <time.h>
+ #endif
+ 
+-#if defined(VITA) || defined(BSD) || defined(ORBIS)
++#if defined(VITA) || defined(BSD) || defined(ORBIS) || defined(__mips__)
+ #include <sys/time.h>
+ #endif
+ 

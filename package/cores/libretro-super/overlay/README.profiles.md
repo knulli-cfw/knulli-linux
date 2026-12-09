@@ -69,6 +69,8 @@ those commits are old enough to be worth moving forward deliberately.
 | `aarch64-v8a` | 127 | 115 | +`arm64-only` coreset (`mame` off, `dolphin`, `play`) |
 | `aarch64-v8.2a` | - | never built | wrapper toolchain exists, no device pointed at it yet |
 | `armv7-neon-cortexa7-hf` | - | never built | ditto |
+| `mips32r2-74kc-sf` | 84 | 82 | tier1+tier2+mips32-only (arq_gba, fbneo_neogeo); `-mno-dsp`; superseded by `-hf` |
+| `mips32r2-74kc-hf` | - | - | same core sets; `-mhard-float -mfp32 -mno-dsp`; device atm7013 (NeoGeo mini) since the board went hard-float |
 
 Count what is actually there with:
 

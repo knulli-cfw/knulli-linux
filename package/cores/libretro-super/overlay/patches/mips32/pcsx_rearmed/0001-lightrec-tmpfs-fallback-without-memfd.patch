@@ -1,0 +1,46 @@
+pcsx_rearmed: tmpfs fallback for lightrec RAM mirrors without memfd_create
+
+--- a/libpcsxcore/lightrec/mem.c
++++ b/libpcsxcore/lightrec/mem.c
+@@ -69,6 +69,25 @@
+ 	return map;
+ }
+ 
++/* no memfd_create before 3.17: unlinked tmpfs file */
++static int lightrec_tmpfile(void)
++{
++	static const char *const dirs[] = { "/dev/shm", "/tmp" };
++	char path[32];
++	unsigned int i;
++	int fd;
++
++	for (i = 0; i < ARRAY_SIZE(dirs); i++) {
++		snprintf(path, sizeof(path), "%s/lightrec-XXXXXX", dirs[i]);
++		fd = mkstemp(path);
++		if (fd >= 0) {
++			unlink(path);
++			return fd;
++		}
++	}
++	return -1;
++}
++
+ static int lightrec_mmap_ram(bool hugetlb)
+ {
+ 	unsigned int i, j;
+@@ -79,8 +98,15 @@
+ 	if (hugetlb)
+ 		flags |= MFD_HUGETLB;
+ 
++#ifdef SYS_memfd_create
+         memfd = syscall(SYS_memfd_create, "/lightrec_memfd",
+ 			flags);
++#else
++	memfd = -1;
++	errno = ENOSYS;
++#endif
++	if (memfd < 0 && errno == ENOSYS)
++		memfd = lightrec_tmpfile();
+ 	if (memfd < 0) {
+ 		SysMessage("Failed to create memfd: %d", errno);
+ 		err = -errno;
