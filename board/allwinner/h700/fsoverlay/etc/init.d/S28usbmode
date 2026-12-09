@@ -6,7 +6,7 @@
 product=$(cat /sys/firmware/devicetree/base/model 2>/dev/null | tr -d '\0' | sed -e s+"[^A-Za-z0-9]"+"_"+g)
 GADGET=/sys/kernel/config/usb_gadget/g1
 
-# OTG port role (no ID/CC signal on these boards): off = host, gadgets = device
+# OTG port role (no ID/CC signal): host only on request, it boosts VBUS and stops charging
 OTG_ROLE=$(ls /sys/devices/platform/soc*/*usbc0*/otg_role 2>/dev/null | head -n 1)
 set_otg_role() {
   [ -n "$OTG_ROLE" ] || return 0
@@ -17,9 +17,13 @@ set_otg_role() {
 case "$1" in
   start)
     usbmode=$(/usr/bin/knulli-settings-get system.usbmode)
-    if [ -z "$usbmode" ] || [ "$usbmode" = "off" ]; then
+    if [ "$usbmode" = "host" ]; then
       "$0" stop
       set_otg_role usb_host
+      exit 0
+    fi
+    if [ -z "$usbmode" ] || [ "$usbmode" = "off" ]; then
+      "$0" stop
       exit 1
     fi
 
@@ -121,6 +125,7 @@ case "$1" in
     ;;
   stop)
     printf "Stopping usb-gadget: "
+    set_otg_role usb_device
     # kill adbd if running
     killall -9 adbd 2>/dev/null
     # unbind gadget

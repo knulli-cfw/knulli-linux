@@ -20,15 +20,6 @@ if [ -n "$CMDLINE_BOARD" ]; then
     BOARD="$CMDLINE_BOARD"
 fi
 
-# Skip if already generated and board has not changed
-if [ -f "$CAPABILITIES_FILE" ]; then
-    STORED_BOARD=$(cut -d' ' -f1 "$CAPABILITIES_FILE")
-    if [ "$BOARD" = "$STORED_BOARD" ]; then
-        echo "Current board: "$BOARD". Capabilities already generated."
-        exit 0
-    fi
-fi
-
 # Define capabilities
 declare -A BOARD_CAPABILITIES
 
@@ -44,6 +35,7 @@ case "$ARCH" in
         BOARD_CAPABILITIES[adb]="rg35xx-plus rg35xx-h rg35xx-2024 rg35xx-sp rg34xx-sp rg-sp rg28xx rg40xx-h rg40xx-v rg-cubexx rg34xx rg35xx-pro"
         BOARD_CAPABILITIES[hud]="rg35xx-plus rg35xx-h rg35xx-2024 rg35xx-sp rg34xx-sp rg-sp rg28xx rg40xx-h rg40xx-v rg-cubexx rg34xx rg35xx-pro"
         BOARD_CAPABILITIES[pwrled]="rg35xx-plus rg35xx-h rg35xx-2024 rg35xx-sp rg34xx-sp rg-sp rg28xx rg40xx-h rg40xx-v rg-cubexx rg34xx rg35xx-pro"
+        BOARD_CAPABILITIES[otghost]="rg35xx-plus rg35xx-h rg35xx-2024 rg35xx-sp rg34xx-sp rg-sp rg28xx rg40xx-h rg40xx-v rg-cubexx rg34xx rg35xx-pro"
         ;;
     a133)
         BOARD_CAPABILITIES[rgb]="trimui-smart-pro trimui-brick trimui-brick-pro"
@@ -167,6 +159,12 @@ done
 
 if [ ${#CAPS[@]} -eq 0 ]; then
     echo "No known capabilities for board "$BOARD". Skipping generation."
+    exit 0
+fi
+
+# Skip if the stored list is current (board and capability set)
+if [ -f "$CAPABILITIES_FILE" ] && [ "$(cat "$CAPABILITIES_FILE")" = "$BOARD ${CAPS[*]}" ]; then
+    echo "Current board: "$BOARD". Capabilities already generated."
     exit 0
 fi
 

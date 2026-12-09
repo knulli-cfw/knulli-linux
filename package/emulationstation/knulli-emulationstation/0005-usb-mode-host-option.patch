@@ -1,0 +1,22 @@
+--- a/es-app/src/guis/knulli/GuiDeviceSettings.cpp
++++ b/es-app/src/guis/knulli/GuiDeviceSettings.cpp
+@@ -108,7 +108,7 @@
+ 		}
+ 	}
+ 	// Only add USB MODE options if USB service is available on this device.
+-	if (UsbService::hasService() && (CapabilityCheck::hasCapability(CapabilityCheck::ADB_CAPABILITY) || CapabilityCheck::hasCapability(CapabilityCheck::MTP_CAPABILITY))) {
++	if (UsbService::hasService() && (CapabilityCheck::hasCapability(CapabilityCheck::ADB_CAPABILITY) || CapabilityCheck::hasCapability(CapabilityCheck::MTP_CAPABILITY) || CapabilityCheck::hasCapability("otghost"))) {
+ 		addGroup(_("USB MODE"));
+ 		optionsUsbMode = createUsbModeOptionList();
+ 
+@@ -180,6 +180,10 @@
+ 	if (CapabilityCheck::hasCapability(CapabilityCheck::MTP_CAPABILITY)) {
+ 		optionsUsbMode->add(_("MTP"), "mtp", selectedUsbMode == "mtp");
+ 	}
++	// host powers the port from the battery; the OTG port cannot charge meanwhile
++	if (CapabilityCheck::hasCapability("otghost")) {
++		optionsUsbMode->add(_("HOST (NO CHARGING)"), "host", selectedUsbMode == "host");
++	}
+ 
+     addWithDescription(_("USB MODE"), _("Set the USB mode to access your device."), optionsUsbMode);
+     return optionsUsbMode;
