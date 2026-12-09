@@ -70,6 +70,12 @@ class Mupen64plusPow2Generator(Generator):
             for key, value in options.items():
                 if not sx.has_option(section, key):
                     sx.set(section, key, value)
+        # ES player order; suxty's auto takes SDL index order (internal pad first)
+        if not sx.has_section("players"):
+            sx.add_section("players")
+        for p in range(1, 5):
+            pad = playersControllers.get(p)
+            sx.set("players", f"p{p}", pad.real_name if pad is not None and pad.real_name else "auto")
         with ensure_parents_and_open(_SUXTY_FILE, 'w') as f:
             sx.write(f)
 

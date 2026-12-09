@@ -3,8 +3,8 @@
 # mupen64plus-pow2
 #
 ################################################################################
-
-MUPEN64PLUS_POW2_VERSION = 11ce3069f3d7d13af6bc0a9c42a8b05b46d09671
+# From Dec 8, 2026
+MUPEN64PLUS_POW2_VERSION = bc2d29652e0e70d61642f71af84c4cdf37b1caa1
 MUPEN64PLUS_POW2_SITE = https://github.com/beebono/mupen64plus-pow2.git
 MUPEN64PLUS_POW2_SITE_METHOD = git
 MUPEN64PLUS_POW2_GIT_SUBMODULES = YES
@@ -40,6 +40,11 @@ define MUPEN64PLUS_POW2_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/usr/share/mupen64plus-pow2/mupen64plus.ini
 	$(INSTALL) -D -m 0644 $(@D)/ext/mupen64plus-core-dento/data/mupencheat.txt \
 		$(TARGET_DIR)/usr/share/mupen64plus-pow2/mupencheat.txt
+	if [ ! -d $(@D)/out/voice ]; then \
+		echo "mupen64plus-pow2: bundle did not emit out/voice; the suxty input plugin is missing data/voice/game-en.dict" >&2; \
+		exit 1; \
+	fi
+	cp -a $(@D)/out/voice $(TARGET_DIR)/usr/share/mupen64plus-pow2/
 endef
 
 $(eval $(generic-package))
