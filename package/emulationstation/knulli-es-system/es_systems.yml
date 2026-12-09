@@ -16,6 +16,7 @@ snes:
       bsnes:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BSNES]       }
       bsnes_hd:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BSNES_HD]    }
       mesen-s:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MESENS]      }
+      arq_snes:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_SNES]   }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:snes
   comment_fr: |
@@ -218,6 +219,7 @@ nes:
       fceumm:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FCEUMM] }
       nestopia: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_NESTOPIA] }
       mesen:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MESEN] }
+      arq_nes:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_NES] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:nes
   comment_fr: |
@@ -241,6 +243,7 @@ n64:
     libretro:
       mupen64plus-next: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MUPEN64PLUS_NEXT] }
       parallel_n64:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PARALLEL_N64] }
+      arq_n64:          { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_N64] }
   comment_en: |
     If Mupen64Plus standalone cannot load your zipped ROMs (black screen, then return to menu), try unzipping your ROMs.
     For more info: https://wiki.batocera.org/systems:n64
@@ -277,7 +280,7 @@ gba:
       vba-m:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_VBA_M] }
       vba_next: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_VBA_NEXT] }
       gpsp:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GPSP] }
-      armgba: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARMGBA] }
+      arq_gba: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GBA] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:gba
   comment_fr: |
@@ -299,7 +302,7 @@ gbc:
       mesen-s:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MESENS] }
       sameboy:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SAMEBOY] }
       doublecherrygb: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_DOUBLECHERRYGB] }
-      armgba:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARMGBA] }
+      arq_gba:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GBA] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:gbc
   comment_fr: |
@@ -321,7 +324,7 @@ gb:
       mesen-s:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MESENS] }
       sameboy:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SAMEBOY] }
       doublecherrygb: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_DOUBLECHERRYGB] }
-      armgba:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARMGBA] }
+      arq_gba:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GBA] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:gb
   comment_fr: |
@@ -721,6 +724,7 @@ psx:
       pcsx_rearmed: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PCSX] }
       swanstation:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SWANSTATION] }
       mednafen_psx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PSX] }
+      arq_psx:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PSX] }
     duckstation:
       duckstation:        { requireAnyOf: [BR2_PACKAGE_DUCKSTATION] }
       duckstation-legacy: { requireAnyOf: [BR2_PACKAGE_DUCKSTATION_LEGACY] }

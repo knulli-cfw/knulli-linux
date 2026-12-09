@@ -17,7 +17,11 @@
 81_libretro.so                        BR2_PACKAGE_LIBRETRO_81
 a5200_libretro.so                     BR2_PACKAGE_LIBRETRO_A5200
 arduous_libretro.so                   BR2_PACKAGE_LIBRETRO_ARDUOUS
-armgba_libretro.so                    BR2_PACKAGE_LIBRETRO_ARMGBA
+arq_gba_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_GBA
+arq_n64_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_N64
+arq_nes_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_NES
+arq_psx_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_PSX
+arq_snes_libretro.so                  BR2_PACKAGE_LIBRETRO_ARQ_SNES
 atari800_libretro.so                  BR2_PACKAGE_LIBRETRO_ATARI800
 azahar_libretro.so                    BR2_PACKAGE_LIBRETRO_AZAHAR
 beetle-saturn_libretro.so             BR2_PACKAGE_LIBRETRO_BEETLE_SATURN

@@ -636,7 +636,19 @@ libretro:
                     "On (forced)": WRX
     arduous:
       features: [cheevos]
-    armgba:
+    arq_gba:
+      features: [cheevos]
+      shared: [rewind, autosave]
+    arq_n64:
+      features: [cheevos]
+      shared: [rewind, autosave]
+    arq_nes:
+      features: [cheevos]
+      shared: [rewind, autosave]
+    arq_psx:
+      features: [cheevos]
+      shared: [rewind, autosave]
+    arq_snes:
       features: [cheevos]
       shared: [rewind, autosave]
     atari800:

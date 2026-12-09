@@ -8,7 +8,7 @@ chimerasnes libretro-chimerasnes https://github.com/jamsilva/chimerasnes.git mas
 crocods libretro-crocods https://github.com/libretro/libretro-crocods.git master YES GENERIC Makefile .
 dinothawr libretro-dinothawr https://github.com/libretro/Dinothawr.git master YES GENERIC Makefile .
 doublecherrygb libretro-doublecherrygb https://github.com/TimOelrichs/doublecherryGB-libretro.git master YES GENERIC Makefile . platform=unix TARGET_NAME=doublecherrygb
-ep128emu_core libretro-ep128emu-core https://github.com/libretro/ep128emu-core.git core_v1.2.11 YES GENERIC Makefile .
+ep128emu_core libretro-ep128emu-core https://github.com/libretro/ep128emu-core.git core@a9e857e70466f95cfd54b4e5f2b30453b581e822 YES GENERIC Makefile .
 fbalpha2012_cps1 libretro-fbalpha2012_cps1 https://github.com/libretro/fbalpha2012_cps1.git master YES GENERIC makefile.libretro .
 fbalpha2012_cps2 libretro-fbalpha2012_cps2 https://github.com/libretro/fbalpha2012_cps2.git master YES GENERIC makefile.libretro .
 fbalpha2012_neogeo libretro-fbalpha_neogeo https://github.com/libretro/fbalpha2012_neogeo.git master YES GENERIC Makefile .
@@ -89,7 +89,7 @@ emuscv libretro-emuscv https://gitlab.com/MaaaX-EmuSCV/libretro-emuscv.git maste
 geolith libretro-geolith https://github.com/libretro/geolith-libretro.git master YES GENERIC Makefile libretro
 hatari libretro-hatari https://github.com/libretro/hatari.git master YES GENERIC Makefile.libretro .
 lutro libretro-lutro https://github.com/libretro/libretro-lutro master YES GENERIC Makefile .
-mame2010 libretro-mame2010 https://github.com/libretro/mame2010-libretro.git master YES GENERIC Makefile .
+mame2010 libretro-mame2010 https://github.com/libretro/mame2010-libretro.git master@dff8aadd1c3f38215af3955746d6e19abe0ddcea YES GENERIC Makefile .
 mednafen_pcfx libretro-beetle_pcfx https://github.com/libretro/beetle-pcfx-libretro.git master@dd04cef9355286488a1d78ff18c4c848a1575540 YES GENERIC Makefile . NO_FAST_MATH=1 IS_X86=0
 mednafen_psx libretro-beetle_psx https://github.com/libretro/beetle-psx-libretro.git master YES GENERIC Makefile . GLES3=1
 mednafen_saturn libretro-beetle_saturn https://github.com/libretro/beetle-saturn-libretro.git master YES GENERIC Makefile .
