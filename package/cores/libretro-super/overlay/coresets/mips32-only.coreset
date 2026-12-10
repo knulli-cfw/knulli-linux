@@ -1,6 +1,7 @@
 # Cores listed only by the mips32 profile; arq_gba tracks main, as in tier4-cmake.
 arq_gba libretro-arq_gba https://github.com/Arqulation/arqGBA.git main YES CMAKE Makefile build
 arq_n64 libretro-arq_n64 https://github.com/Arqulation/arqN64.git main YES CMAKE Makefile build
+arq_neo libretro-arq_neo https://github.com/Arqulation/arqNEO.git main YES CMAKE Makefile build
 arq_nes libretro-arq_nes https://github.com/Arqulation/arqNES.git main YES CMAKE Makefile build
 arq_psx libretro-arq_psx https://github.com/Arqulation/arqPSX.git main YES CMAKE Makefile build
 arq_snes libretro-arq_snes https://github.com/Arqulation/arqSNES.git main YES CMAKE Makefile build

@@ -19,6 +19,7 @@ a5200_libretro.so                     BR2_PACKAGE_LIBRETRO_A5200
 arduous_libretro.so                   BR2_PACKAGE_LIBRETRO_ARDUOUS
 arq_gba_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_GBA
 arq_n64_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_N64
+arq_neo_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_NEO
 arq_nes_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_NES
 arq_psx_libretro.so                   BR2_PACKAGE_LIBRETRO_ARQ_PSX
 arq_snes_libretro.so                  BR2_PACKAGE_LIBRETRO_ARQ_SNES

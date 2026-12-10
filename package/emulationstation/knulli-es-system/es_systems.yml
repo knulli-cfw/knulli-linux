@@ -1058,6 +1058,7 @@ neogeo:
       mame:         { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME]           }
       mame2003:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME2003]       }
       fbalpha2012_neogeo: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FBALPHA2012_NEOGEO] }
+      arq_neo:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_NEO] }
     mame:
       mame:         { requireAnyOf: [BR2_PACKAGE_MAME]                    }
     fba2x:
@@ -1072,6 +1073,7 @@ neogeocd:
   emulators:
     libretro:
       neocd:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_NEOCD] }
+      arq_neo: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_NEO] }
 
 colecovision:
   name:       ColecoVision

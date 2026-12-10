@@ -97,10 +97,11 @@ flycast-xtreme      knulli  package/cores/libretro-flycast-xtreme/flycast-xtreme
 holani              core    libretro-holani/res/holani_libretro.info           usr/share/libretro/info/holani_libretro.info               -
 panda3ds            core    libretro-panda3ds/docs/libretro/panda3ds_libretro.info usr/share/libretro/info/panda3ds_libretro.info         -
 # arq* cores: the .info ships in each repo under libretro/ (not in libretro-core-info).
-# arq_gba also carries a shaders/ directory; the other four do not.
+# arq_gba also carries a shaders/ directory; the other five do not.
 arq_gba             core    libretro-arq_gba/libretro/arq_gba_libretro.info    usr/share/libretro/info/arq_gba_libretro.info            -
 arq_gba             core    libretro-arq_gba/shaders                           usr/share/knulli/shaders/arq_gba                           -
 arq_n64             core    libretro-arq_n64/libretro/arq_n64_libretro.info    usr/share/libretro/info/arq_n64_libretro.info            -
+arq_neo             core    libretro-arq_neo/libretro/arq_neo_libretro.info    usr/share/libretro/info/arq_neo_libretro.info            -
 arq_nes             core    libretro-arq_nes/libretro/arq_nes_libretro.info    usr/share/libretro/info/arq_nes_libretro.info            -
 arq_psx             core    libretro-arq_psx/libretro/arq_psx_libretro.info    usr/share/libretro/info/arq_psx_libretro.info            -
 arq_snes            core    libretro-arq_snes/libretro/arq_snes_libretro.info  usr/share/libretro/info/arq_snes_libretro.info          -
