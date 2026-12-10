@@ -1,0 +1,110 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7f4bef4..395546b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -368,6 +368,7 @@ dep_option(SDL_RENDER_D3D12        "Enable the Direct3D 12 render driver" ON "SD
+ dep_option(SDL_RENDER_METAL        "Enable the Metal render driver" ON "SDL_RENDER;APPLE" OFF)
+ dep_option(SDL_RENDER_GPU          "Enable the SDL_GPU render driver" ON "SDL_RENDER;SDL_GPU" OFF)
+ dep_option(SDL_VIVANTE             "Use Vivante EGL video driver" ON "${UNIX_SYS};SDL_CPU_ARM32" OFF)
++dep_option(SDL_MALI                "Use Mali fbdev EGL video driver" OFF "SDL_VIDEO" OFF)
+ dep_option(SDL_VULKAN              "Enable Vulkan support" ON "SDL_VIDEO;ANDROID OR APPLE OR LINUX OR FREEBSD OR OPENBSD OR WINDOWS" OFF)
+ dep_option(SDL_RENDER_VULKAN       "Enable the Vulkan render driver" ON "SDL_RENDER;SDL_VULKAN" OFF)
+ dep_option(SDL_METAL               "Enable Metal support" ON "APPLE" OFF)
+@@ -1827,6 +1828,7 @@ elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU)
+     CheckWayland()
+     CheckOpenVR()
+     CheckVivante()
++    CheckMali()
+     CheckVulkan()
+     CheckQNXScreen()
+   endif()
+diff --git a/cmake/sdlchecks.cmake b/cmake/sdlchecks.cmake
+index bb8a97d..c8ef9e8 100644
+--- a/cmake/sdlchecks.cmake
++++ b/cmake/sdlchecks.cmake
+@@ -810,6 +810,34 @@ macro(CheckVivante)
+   endif()
+ endmacro()
+ 
++# The Mali fbdev driver talks directly to the ARM Mali blob EGL on top of the
++# linux framebuffer: those boards have no DRM/KMS, no desktop GL and no X11 or
++# Wayland.  It is enabled explicitly (SDL_MALI) by the boards whose GPU blob
++# lives in the framebuffer (allwinner h700 with mali-g31-fbdev, allwinner a133
++# with the PowerVR GE8300 blob); there is no reliable header auto-detect, the
++# EGL_API_FB check below would also pass with plain mesa headers.
++#
++# Requires:
++# - SDL_MALI
++macro(CheckMali)
++  if(SDL_MALI)
++    set(HAVE_SDL_VIDEO TRUE)
++
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/video/mali-fbdev/*.c")
++    set(SDL_VIDEO_DRIVER_MALI 1)
++
++    # Mirror SDL2's --enable-video-opengles2 --enable-video-mali: the shared
++    # EGL loader and the GLES2 support in SDL_video.c are needed, and the
++    # board configs do not enable SDL_OPENGLES.
++    set(SDL_VIDEO_OPENGL_EGL 1)
++    set(SDL_VIDEO_OPENGL_ES2 1)
++
++    # these defines are needed when including the system EGL headers, which SDL does
++    sdl_compile_definitions(PUBLIC "LINUX" "EGL_API_FB")
++    sdl_link_dependency(mali LIBS EGL GLESv2)
++  endif()
++endmacro()
++
+ # Requires:
+ # - n/a
+ macro(CheckOpenVR)
+diff --git a/include/build_config/SDL_build_config.h.cmake b/include/build_config/SDL_build_config.h.cmake
+index 5d4e071..9986f42 100644
+--- a/include/build_config/SDL_build_config.h.cmake
++++ b/include/build_config/SDL_build_config.h.cmake
+@@ -416,6 +416,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_VITA 1
+ #cmakedefine SDL_VIDEO_DRIVER_VIVANTE 1
+ #cmakedefine SDL_VIDEO_DRIVER_VIVANTE_VDK 1
++#cmakedefine SDL_VIDEO_DRIVER_MALI 1
+ #cmakedefine SDL_VIDEO_DRIVER_OPENVR 1
+ #cmakedefine SDL_VIDEO_DRIVER_WAYLAND 1
+ #cmakedefine SDL_VIDEO_DRIVER_WAYLAND_DYNAMIC @SDL_VIDEO_DRIVER_WAYLAND_DYNAMIC@
+diff --git a/src/video/SDL_egl.c b/src/video/SDL_egl.c
+index eea9e6b..626d4a2 100644
+--- a/src/video/SDL_egl.c
++++ b/src/video/SDL_egl.c
+@@ -73,7 +73,7 @@
+ #define DEFAULT_OGL_ES_PVR (vc4 ? "libGLES_CM.so.1" : "libbrcmGLESv2.so")
+ #define DEFAULT_OGL_ES     (vc4 ? "libGLESv1_CM.so.1" : "libbrcmGLESv2.so")
+ 
+-#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE)
++#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE) || defined(SDL_VIDEO_DRIVER_MALI)
+ // Android
+ #define DEFAULT_EGL        "libEGL.so"
+ #define DEFAULT_OGL_ES2    "libGLESv2.so"
+diff --git a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
+index e642714..a71f438 100644
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -542,6 +542,7 @@ extern VideoBootStrap DUMMY_evdev_bootstrap;
+ extern VideoBootStrap Wayland_preferred_bootstrap;
+ extern VideoBootStrap Wayland_bootstrap;
+ extern VideoBootStrap VIVANTE_bootstrap;
++extern VideoBootStrap MALI_bootstrap;
+ extern VideoBootStrap Emscripten_bootstrap;
+ extern VideoBootStrap OFFSCREEN_bootstrap;
+ extern VideoBootStrap QNX_bootstrap;
+diff --git a/src/video/SDL_video.c b/src/video/SDL_video.c
+index 060e91a..35db965 100644
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -104,6 +104,9 @@ static VideoBootStrap *bootstrap[] = {
+ #ifdef SDL_VIDEO_DRIVER_VIVANTE
+     &VIVANTE_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_MALI
++    &MALI_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_WINDOWS
+     &WINDOWS_bootstrap,
+ #endif

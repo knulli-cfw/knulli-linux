@@ -87,6 +87,21 @@ else
 SDL3_CONF_OPTS += -DSDL_KMSDRM=OFF
 endif
 
+# fbdev GPU boards (allwinner h700 with mali-g31-fbdev, allwinner a133 with
+# the PowerVR GE8300 blob) have no DRM/KMS, so SDL3's stock backends cannot
+# display anything there: enable the patched mali-fbdev driver (see
+# board/allwinner/<board>/patches/sdl3/) which talks to the blob EGL on top
+# of /dev/fb0.  Gated on the fbdev blob packages rather than
+# BR2_PACKAGE_HAS_LIBMALI: the GBM-based mali boards (a527, r16, rk3128,
+# rk3326) also provide libmali/libegl and must keep using KMSDRM.  The libegl
+# dependency orders the blob's staging install (EGL/GLESv2 libs + headers)
+# ahead of SDL3's link step, same as buildroot's sdl2.mk does for
+# --enable-video-mali.
+ifneq ($(BR2_PACKAGE_MALI_G31_FBDEV)$(BR2_PACKAGE_POWERVR_GE8300_DRIVER),)
+SDL3_DEPENDENCIES += libegl
+SDL3_CONF_OPTS += -DSDL_MALI=ON
+endif
+
 ifeq ($(BR2_PACKAGE_SDL3_OPENGL),y)
 SDL3_DEPENDENCIES += libgl
 SDL3_CONF_OPTS += -DSDL_OPENGL=ON

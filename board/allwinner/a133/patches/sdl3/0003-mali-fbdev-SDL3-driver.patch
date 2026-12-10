@@ -1,0 +1,880 @@
+diff --git a/src/video/mali-fbdev/SDL_maliopengles.c b/src/video/mali-fbdev/SDL_maliopengles.c
+new file mode 100644
+index 0000000..db235ae
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_maliopengles.c
+@@ -0,0 +1,22 @@
++#include "SDL_internal.h"
++
++#if SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL
++
++#include "SDL_maliopengles.h"
++#include "SDL_malivideo.h"
++
++/* EGL implementation of SDL OpenGL support */
++
++bool
++MALI_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
++{
++    return SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY, 0);
++}
++
++SDL_EGL_CreateContext_impl(MALI)
++SDL_EGL_SwapWindow_impl(MALI)
++SDL_EGL_MakeCurrent_impl(MALI)
++
++#endif /* SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL */
++
++/* vi: set ts=4 sw=4 expandtab: */
+\ No newline at end of file
+diff --git a/src/video/mali-fbdev/SDL_maliopengles.h b/src/video/mali-fbdev/SDL_maliopengles.h
+new file mode 100644
+index 0000000..4a04fd0
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_maliopengles.h
+@@ -0,0 +1,27 @@
++#include "SDL_internal.h"
++
++#ifndef _SDL_maliopengles_h
++#define _SDL_maliopengles_h
++
++#if SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL
++
++#include "../SDL_sysvideo.h"
++#include "../SDL_egl_c.h"
++
++/* OpenGLES functions */
++#define MALI_GLES_GetProcAddress SDL_EGL_GetProcAddressInternal
++#define MALI_GLES_UnloadLibrary SDL_EGL_UnloadLibrary
++#define MALI_GLES_SetSwapInterval SDL_EGL_SetSwapInterval
++#define MALI_GLES_GetSwapInterval SDL_EGL_GetSwapInterval
++#define MALI_GLES_DestroyContext SDL_EGL_DestroyContext
++
++extern bool MALI_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path);
++extern SDL_GLContext MALI_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool MALI_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool MALI_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context);
++
++#endif /* SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL */
++
++#endif /* _SDL_maliopengles_h */
++
++/* vi: set ts=4 sw=4 expandtab: */
+\ No newline at end of file
+diff --git a/src/video/mali-fbdev/SDL_malivideo.c b/src/video/mali-fbdev/SDL_malivideo.c
+new file mode 100644
+index 0000000..531bf23
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_malivideo.c
+@@ -0,0 +1,318 @@
++#include "SDL_internal.h"
++
++#if SDL_VIDEO_DRIVER_MALI
++
++/* SDL internals */
++#include "../SDL_sysvideo.h"
++#include "../../events/SDL_events_c.h"
++
++#ifdef SDL_INPUT_LINUXEV
++#include "../../core/linux/SDL_evdev.h"
++#endif
++
++#include "SDL_malivideo.h"
++#include "SDL_maliopengles.h"
++#include "SDL_malivulkan.h"
++
++static void
++MALI_Destroy(SDL_VideoDevice *device)
++{
++    SDL_free(device->internal);
++    SDL_free(device);
++}
++
++static SDL_VideoDevice *
++MALI_Create(void)
++{
++    SDL_VideoDevice *device;
++
++    /* Initialize SDL_VideoDevice structure */
++    device = (SDL_VideoDevice *) SDL_calloc(1, sizeof(SDL_VideoDevice));
++    if (device == NULL) {
++        SDL_OutOfMemory();
++        return NULL;
++    }
++
++    /* Setup amount of available displays and current display */
++    device->num_displays = 0;
++
++    /* Set device free function */
++    device->free = MALI_Destroy;
++
++    /* Setup all functions which we can handle */
++    device->VideoInit = MALI_VideoInit;
++    device->VideoQuit = MALI_VideoQuit;
++    device->GetDisplayModes = MALI_GetDisplayModes;
++    device->SetDisplayMode = MALI_SetDisplayMode;
++    device->CreateSDLWindow = MALI_CreateWindow;
++    device->SetWindowTitle = MALI_SetWindowTitle;
++    device->SetWindowPosition = MALI_SetWindowPosition;
++    device->SetWindowSize = MALI_SetWindowSize;
++    device->ShowWindow = MALI_ShowWindow;
++    device->HideWindow = MALI_HideWindow;
++    device->DestroyWindow = MALI_DestroyWindow;
++
++#ifdef SDL_VIDEO_OPENGL_EGL
++    device->GL_LoadLibrary = MALI_GLES_LoadLibrary;
++    device->GL_GetProcAddress = MALI_GLES_GetProcAddress;
++    device->GL_UnloadLibrary = MALI_GLES_UnloadLibrary;
++    device->GL_CreateContext = MALI_GLES_CreateContext;
++    device->GL_MakeCurrent = MALI_GLES_MakeCurrent;
++    device->GL_SetSwapInterval = MALI_GLES_SetSwapInterval;
++    device->GL_GetSwapInterval = MALI_GLES_GetSwapInterval;
++    device->GL_SwapWindow = MALI_GLES_SwapWindow;
++    device->GL_DestroyContext = MALI_GLES_DestroyContext;
++#endif
++
++#if defined(SDL_VIDEO_VULKAN) && defined(SDL_VIDEO_DRIVER_MALI)
++    device->Vulkan_LoadLibrary = MALI_Vulkan_LoadLibrary;
++    device->Vulkan_UnloadLibrary = MALI_Vulkan_UnloadLibrary;
++    device->Vulkan_GetInstanceExtensions = MALI_Vulkan_GetInstanceExtensions;
++    device->Vulkan_CreateSurface = MALI_Vulkan_CreateSurface;
++    device->Vulkan_DestroySurface = MALI_Vulkan_DestroySurface;
++#endif
++
++    device->PumpEvents = MALI_PumpEvents;
++
++    return device;
++}
++
++VideoBootStrap MALI_bootstrap = {
++    "mali",
++    "Mali EGL Video Driver",
++    MALI_Create,
++    NULL, // no ShowMessageBox implementation
++    false
++};
++
++/*****************************************************************************/
++/* SDL Video and Display initialization/handling functions                   */
++/*****************************************************************************/
++
++bool
++MALI_VideoInit(SDL_VideoDevice *_this)
++{
++    struct fb_var_screeninfo vinfo;
++    int fd;
++    SDL_VideoDisplay display;
++    SDL_DisplayMode current_mode;
++    SDL_DisplayData *data;
++
++    data = (SDL_DisplayData *) SDL_calloc(1, sizeof(SDL_DisplayData));
++    if (data == NULL) {
++        return SDL_OutOfMemory();
++    }
++
++    fd = open("/dev/fb0", O_RDWR, 0);
++    if (fd < 0) {
++        return SDL_SetError("mali-fbdev: Could not open framebuffer device");
++    }
++
++    if (ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) < 0) {
++        MALI_VideoQuit(_this);
++        return SDL_SetError("mali-fbdev: Could not get framebuffer information");
++    }
++    /* Enable triple buffering */
++    /*
++    vinfo.yres_virtual = vinfo.yres * 3;
++    if (ioctl(fd, FBIOPUT_VSCREENINFO, vinfo) == -1) {
++	printf("mali-fbdev: Error setting VSCREENINFO\n");
++    }
++    */
++    close(fd);
++    system("setterm -cursor off");
++
++#if 0 //TRIMUI for PowerVR GE8300
++    data->native_display.width = vinfo.xres;
++    data->native_display.height = vinfo.yres;
++#endif
++
++    SDL_zero(current_mode);
++    current_mode.w = vinfo.xres;
++    current_mode.h = vinfo.yres;
++    /* FIXME: Is there a way to tell the actual refresh rate? */
++    current_mode.refresh_rate = 60;
++    /* 32 bpp for default */
++    //current_mode.format = SDL_PIXELFORMAT_ABGR8888;
++    current_mode.format = SDL_PIXELFORMAT_RGBX8888;
++
++    SDL_zero(display);
++    display.desktop_mode = current_mode;
++    display.internal = data;
++
++    if (SDL_AddVideoDisplay(&display, false) == 0) {
++        return SDL_SetError("mali-fbdev: Could not add video display");
++    }
++
++#ifdef SDL_INPUT_LINUXEV
++    if (!SDL_EVDEV_Init()) {
++        return false;
++    }
++#endif
++
++    return true;
++}
++
++void
++MALI_VideoQuit(SDL_VideoDevice *_this)
++{
++    /* Clear the framebuffer and ser cursor on again */
++    int fd = open("/dev/tty", O_RDWR);
++    if (fd >= 0) {
++        ioctl(fd, VT_ACTIVATE, 5);
++        ioctl(fd, VT_ACTIVATE, 1);
++        close(fd);
++    }
++    system("setterm -cursor on");
++
++#ifdef SDL_INPUT_LINUXEV
++    SDL_EVDEV_Quit();
++#endif
++
++}
++
++bool
++MALI_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
++{
++    /* Only one display mode available, the current one */
++    SDL_AddFullscreenDisplayMode(display, display->current_mode);
++    return true;
++}
++
++bool
++MALI_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
++{
++    return true;
++}
++
++bool
++MALI_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
++{
++    SDL_WindowData *windowdata;
++    SDL_DisplayData *displaydata;
++    int fb_width = 0, fb_height = 0;
++    FILE *fb_modes_file;
++
++    displaydata = SDL_GetDisplayDriverData(SDL_GetPrimaryDisplay());
++
++    /* Allocate window internal data */
++    windowdata = (SDL_WindowData *) SDL_calloc(1, sizeof(SDL_WindowData));
++    if (windowdata == NULL) {
++        return SDL_OutOfMemory();
++    }
++
++    /* Read framebuffer dimensions from /sys/class/graphics/fb0/modes */
++    fb_modes_file = fopen("/sys/class/graphics/fb0/modes", "r");
++    if (fb_modes_file) {
++        char mode_line[128]; // Assuming the line won't exceed 128 characters
++        if (fgets(mode_line, sizeof(mode_line), fb_modes_file)) {
++            if (sscanf(mode_line, "U:%dx%d", &fb_width, &fb_height) != 2) {
++                SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Failed to parse framebuffer modes. Using default.");
++                fb_width = 1024;  // Default fallback
++                fb_height = 768;
++            }
++        } else {
++            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Failed to read framebuffer modes. Using default.");
++            fb_width = 1024;  // Default fallback
++            fb_height = 768;
++        }
++        fclose(fb_modes_file);
++    } else {
++        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Could not open framebuffer modes file. Using default.");
++        fb_width = 1024;  // Default fallback
++        fb_height = 768;
++    }
++
++    /* Set window size based on framebuffer dimensions */
++    window->w = fb_width;
++    window->h = fb_height;
++
++    /* A Vulkan window gets its surface from VK_KHR_display, not from EGL, and
++       creating one here would bind the display to GLES before Vulkan asks for
++       it.  Everything else is GLES, which is the law here. */
++    if (window->flags & SDL_WINDOW_VULKAN) {
++        windowdata->egl_surface = EGL_NO_SURFACE;
++    } else {
++        window->flags |= SDL_WINDOW_OPENGL;
++
++        if (!_this->egl_data) {
++            if (!SDL_GL_LoadLibrary(NULL)) {
++                SDL_free(windowdata);
++                return false;
++            }
++        }
++
++#ifndef SDL2_POWERVR_GE8300
++        windowdata->egl_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType) &displaydata->native_display);
++#else
++        windowdata->egl_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType) displaydata->native_display);
++#endif
++
++        if (windowdata->egl_surface == EGL_NO_SURFACE) {
++            SDL_free(windowdata);
++            MALI_VideoQuit(_this);
++            return SDL_SetError("mali-fbdev: Can't create EGL window surface");
++        }
++    }
++
++    /* Setup driver data for this window */
++    window->internal = windowdata;
++
++    /* Window has been successfully created */
++    printf("MALI_CreateWindow:%p done.\n", windowdata->egl_surface);
++    return true;
++}
++
++void
++MALI_DestroyWindow(SDL_VideoDevice *_this, SDL_Window * window)
++{
++    SDL_WindowData *data;
++
++    data = window->internal;
++    if (data) {
++        if (data->egl_surface != EGL_NO_SURFACE) {
++            SDL_EGL_DestroySurface(_this, data->egl_surface);
++            data->egl_surface = EGL_NO_SURFACE;
++        }
++        SDL_free(data);
++    }
++    window->internal = NULL;
++}
++
++void
++MALI_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window * window)
++{
++}
++
++bool
++MALI_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window * window)
++{
++    return true;
++}
++
++void
++MALI_SetWindowSize(SDL_VideoDevice *_this, SDL_Window * window)
++{
++}
++
++void
++MALI_ShowWindow(SDL_VideoDevice *_this, SDL_Window * window)
++{
++}
++
++void
++MALI_HideWindow(SDL_VideoDevice *_this, SDL_Window * window)
++{
++}
++
++/*****************************************************************************/
++/* SDL event functions                                                       */
++/*****************************************************************************/
++void MALI_PumpEvents(SDL_VideoDevice *_this)
++{
++#ifdef SDL_INPUT_LINUXEV
++    SDL_EVDEV_Poll();
++#endif
++}
++
++#endif /* SDL_VIDEO_DRIVER_MALI */
+diff --git a/src/video/mali-fbdev/SDL_malivideo.h b/src/video/mali-fbdev/SDL_malivideo.h
+new file mode 100644
+index 0000000..28f4caa
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_malivideo.h
+@@ -0,0 +1,55 @@
++#ifndef _SDL_malivideo_h
++#define _SDL_malivideo_h
++
++#include "SDL_internal.h"
++#include "../SDL_sysvideo.h"
++
++#include <SDL3/SDL_egl.h>
++
++#include <EGL/egl.h>
++#include <linux/vt.h>
++#include <linux/fb.h>
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <sys/ioctl.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <stdlib.h>
++
++#define SDL2_POWERVR_GE8300     1      //TRIMUI for PowerVR GE8300
++
++typedef struct SDL_DisplayData
++{
++#ifdef SDL2_POWERVR_GE8300
++    EGLNativeWindowType native_display;
++#else
++    struct fbdev_window native_display;
++#endif
++} SDL_DisplayData;
++
++typedef struct SDL_WindowData
++{
++    EGLSurface egl_surface;
++} SDL_WindowData;
++
++/****************************************************************************/
++/* SDL_VideoDevice functions declaration                                    */
++/****************************************************************************/
++
++/* Display and window functions */
++bool MALI_VideoInit(SDL_VideoDevice *_this);
++void MALI_VideoQuit(SDL_VideoDevice *_this);
++bool MALI_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display);
++bool MALI_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_DisplayMode *mode);
++bool MALI_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props);
++void MALI_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window *window);
++bool MALI_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window);
++void MALI_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window);
++void MALI_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window);
++void MALI_HideWindow(SDL_VideoDevice *_this, SDL_Window *window);
++void MALI_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window);
++
++/* Event functions */
++void MALI_PumpEvents(SDL_VideoDevice *_this);
++
++#endif /* _SDL_malivideo_h */
+diff --git a/src/video/mali-fbdev/SDL_malivulkan.c b/src/video/mali-fbdev/SDL_malivulkan.c
+new file mode 100644
+index 0000000..4f110eb
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_malivulkan.c
+@@ -0,0 +1,369 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/* Based on SDL_kmsdrmvulkan.c by Manuel Alfayate Corchere.
++ *
++ * The mali-fbdev backend owns a bare framebuffer: no DRM, no GBM, no compositor.
++ * VK_KHR_display is the only WSI available to it, and it is enough -- the
++ * display is exclusive and its mode is fixed, which is exactly what a handheld
++ * running one fullscreen emulator wants. */
++
++#include "SDL_internal.h"
++
++#if defined(SDL_VIDEO_VULKAN) && defined(SDL_VIDEO_DRIVER_MALI)
++
++#include "../SDL_vulkan_internal.h"
++#include "SDL_malivideo.h"
++#include "SDL_malivulkan.h"
++
++#define DEFAULT_VULKAN "libvulkan.so.1"
++
++bool MALI_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
++{
++    VkExtensionProperties *extensions = NULL;
++    Uint32 i, extensionCount = 0;
++    bool hasSurfaceExtension = false;
++    bool hasDisplayExtension = false;
++    PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = NULL;
++
++    if (_this->vulkan_config.loader_handle) {
++        return SDL_SetError("Vulkan already loaded");
++    }
++
++    if (!path) {
++        path = SDL_GetHint(SDL_HINT_VULKAN_LIBRARY);
++    }
++    if (!path) {
++        path = DEFAULT_VULKAN;
++    }
++
++    _this->vulkan_config.loader_handle = SDL_LoadObject(path);
++    if (!_this->vulkan_config.loader_handle) {
++        return false;
++    }
++
++    SDL_strlcpy(_this->vulkan_config.loader_path, path,
++                SDL_arraysize(_this->vulkan_config.loader_path));
++
++    vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(
++        _this->vulkan_config.loader_handle, "vkGetInstanceProcAddr");
++    if (!vkGetInstanceProcAddr) {
++        goto fail;
++    }
++
++    _this->vulkan_config.vkGetInstanceProcAddr = (void *)vkGetInstanceProcAddr;
++    _this->vulkan_config.vkEnumerateInstanceExtensionProperties =
++        (void *)((PFN_vkGetInstanceProcAddr)_this->vulkan_config.vkGetInstanceProcAddr)(
++            VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
++    if (!_this->vulkan_config.vkEnumerateInstanceExtensionProperties) {
++        goto fail;
++    }
++
++    extensions = SDL_Vulkan_CreateInstanceExtensionsList(
++        (PFN_vkEnumerateInstanceExtensionProperties)
++            _this->vulkan_config.vkEnumerateInstanceExtensionProperties,
++        &extensionCount);
++    if (!extensions) {
++        goto fail;
++    }
++
++    for (i = 0; i < extensionCount; i++) {
++        if (SDL_strcmp(VK_KHR_SURFACE_EXTENSION_NAME, extensions[i].extensionName) == 0) {
++            hasSurfaceExtension = true;
++        } else if (SDL_strcmp(VK_KHR_DISPLAY_EXTENSION_NAME, extensions[i].extensionName) == 0) {
++            hasDisplayExtension = true;
++        }
++    }
++    SDL_free(extensions);
++
++    if (!hasSurfaceExtension) {
++        SDL_SetError("Installed Vulkan doesn't implement the " VK_KHR_SURFACE_EXTENSION_NAME " extension");
++        goto fail;
++    }
++    if (!hasDisplayExtension) {
++        SDL_SetError("Installed Vulkan doesn't implement the " VK_KHR_DISPLAY_EXTENSION_NAME " extension");
++        goto fail;
++    }
++
++    return true;
++
++fail:
++    SDL_UnloadObject(_this->vulkan_config.loader_handle);
++    _this->vulkan_config.loader_handle = NULL;
++    return false;
++}
++
++void MALI_Vulkan_UnloadLibrary(SDL_VideoDevice *_this)
++{
++    if (_this->vulkan_config.loader_handle) {
++        SDL_UnloadObject(_this->vulkan_config.loader_handle);
++        _this->vulkan_config.loader_handle = NULL;
++    }
++}
++
++char const *const *MALI_Vulkan_GetInstanceExtensions(SDL_VideoDevice *_this, Uint32 *count)
++{
++    static const char *const extensionsForMALI[] = {
++        VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME
++    };
++    if (!_this->vulkan_config.loader_handle) {
++        SDL_SetError("Vulkan is not loaded");
++        return NULL;
++    }
++    if (count) {
++        *count = SDL_arraysize(extensionsForMALI);
++    }
++    return extensionsForMALI;
++}
++
++bool MALI_Vulkan_CreateSurface(SDL_VideoDevice *_this,
++                               SDL_Window *window,
++                               VkInstance instance,
++                               const struct VkAllocationCallbacks *allocator,
++                               VkSurfaceKHR *surface)
++{
++    VkPhysicalDevice gpu = VK_NULL_HANDLE;
++    VkPhysicalDevice *physical_devices = NULL;
++    VkDisplayPropertiesKHR *display_props = NULL;
++    VkDisplayModePropertiesKHR *mode_props = NULL;
++    VkDisplayPlanePropertiesKHR *plane_props = NULL;
++    VkDisplaySurfaceCreateInfoKHR surface_create_info;
++    VkDisplayPlaneCapabilitiesKHR plane_caps;
++    VkDisplayPlaneAlphaFlagBitsKHR alpha_mode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
++    VkDisplayKHR display;
++    VkDisplayModeKHR display_mode = VK_NULL_HANDLE;
++    VkExtent2D image_size = { 0, 0 };
++    uint32_t gpu_count = 0, display_count = 0, mode_count = 0, plane_count = 0;
++    uint32_t plane = UINT32_MAX;
++    uint32_t best_area = 0;
++    uint32_t i, j;
++    int display_index;
++    VkResult result;
++    bool ret = false;
++
++    PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr =
++        (PFN_vkGetInstanceProcAddr)_this->vulkan_config.vkGetInstanceProcAddr;
++
++#define MALI_VK_LOAD(sym) PFN_##sym sym = (PFN_##sym)vkGetInstanceProcAddr(instance, #sym)
++    MALI_VK_LOAD(vkCreateDisplayPlaneSurfaceKHR);
++    MALI_VK_LOAD(vkEnumeratePhysicalDevices);
++    MALI_VK_LOAD(vkGetPhysicalDeviceProperties);
++    MALI_VK_LOAD(vkGetPhysicalDeviceDisplayPropertiesKHR);
++    MALI_VK_LOAD(vkGetDisplayModePropertiesKHR);
++    MALI_VK_LOAD(vkGetPhysicalDeviceDisplayPlanePropertiesKHR);
++    MALI_VK_LOAD(vkGetDisplayPlaneSupportedDisplaysKHR);
++    MALI_VK_LOAD(vkGetDisplayPlaneCapabilitiesKHR);
++#undef MALI_VK_LOAD
++
++    if (!_this->vulkan_config.loader_handle) {
++        SDL_SetError("Vulkan is not loaded");
++        goto clean;
++    }
++    if (!vkCreateDisplayPlaneSurfaceKHR) {
++        SDL_SetError(VK_KHR_DISPLAY_EXTENSION_NAME
++                     " extension is not enabled in the Vulkan instance.");
++        goto clean;
++    }
++
++    vkEnumeratePhysicalDevices(instance, &gpu_count, NULL);
++    if (gpu_count == 0) {
++        SDL_SetError("Vulkan can't find physical devices (gpus).");
++        goto clean;
++    }
++    physical_devices = SDL_malloc(sizeof(VkPhysicalDevice) * gpu_count);
++    if (!physical_devices) {
++        SDL_OutOfMemory();
++        goto clean;
++    }
++    vkEnumeratePhysicalDevices(instance, &gpu_count, physical_devices);
++
++    /* Prefer a real GPU, but fall back to the first device rather than failing:
++       vendor blobs are not all honest about deviceType, and on these boards
++       there is only ever the one device anyway. */
++    gpu = physical_devices[0];
++    for (i = 0; i < gpu_count; i++) {
++        VkPhysicalDeviceProperties props;
++        vkGetPhysicalDeviceProperties(physical_devices[i], &props);
++        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
++            props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
++            gpu = physical_devices[i];
++            break;
++        }
++    }
++
++    vkGetPhysicalDeviceDisplayPropertiesKHR(gpu, &display_count, NULL);
++    if (display_count == 0) {
++        SDL_SetError("Vulkan can't find any displays.");
++        goto clean;
++    }
++    display_props = SDL_malloc(display_count * sizeof(*display_props));
++    if (!display_props) {
++        SDL_OutOfMemory();
++        goto clean;
++    }
++    vkGetPhysicalDeviceDisplayPropertiesKHR(gpu, &display_count, display_props);
++
++    /* SDL3 windows no longer carry a display index; the fbdev backend has a
++       single display anyway, which is always the primary one. */
++    display_index = 0;
++    if ((uint32_t)display_index >= display_count) {
++        display_index = 0;
++    }
++    display = display_props[display_index].display;
++
++    vkGetDisplayModePropertiesKHR(gpu, display, &mode_count, NULL);
++    if (mode_count == 0) {
++        SDL_SetError("Vulkan can't find any video modes for display %d (%s)",
++                     display_index, display_props[display_index].displayName);
++        goto clean;
++    }
++    mode_props = SDL_malloc(mode_count * sizeof(*mode_props));
++    if (!mode_props) {
++        SDL_OutOfMemory();
++        goto clean;
++    }
++    vkGetDisplayModePropertiesKHR(gpu, display, &mode_count, mode_props);
++
++    /* Take the mode that matches the window, else the largest one.  No attempt
++       to create a mode: the panel is fixed, fbdev already set it, and the blobs
++       that ship on these boards reject vkCreateDisplayModeKHR anyway.  The
++       fallback also drags image_size along, because a display surface's extent
++       is the mode's -- asking for anything else scans out of bounds. */
++    for (i = 0; i < mode_count; i++) {
++        VkExtent2D visible = mode_props[i].parameters.visibleRegion;
++        if ((int)visible.width == window->w && (int)visible.height == window->h) {
++            display_mode = mode_props[i].displayMode;
++            image_size = visible;
++            break;
++        }
++        if (visible.width * visible.height > best_area) {
++            best_area = visible.width * visible.height;
++            display_mode = mode_props[i].displayMode;
++            image_size = visible;
++        }
++    }
++    if (display_mode == VK_NULL_HANDLE) {
++        SDL_SetError("Vulkan couldn't get a display mode.");
++        goto clean;
++    }
++
++    vkGetPhysicalDeviceDisplayPlanePropertiesKHR(gpu, &plane_count, NULL);
++    if (plane_count == 0) {
++        SDL_SetError("Vulkan can't find any planes.");
++        goto clean;
++    }
++    plane_props = SDL_malloc(sizeof(VkDisplayPlanePropertiesKHR) * plane_count);
++    if (!plane_props) {
++        SDL_OutOfMemory();
++        goto clean;
++    }
++    vkGetPhysicalDeviceDisplayPlanePropertiesKHR(gpu, &plane_count, plane_props);
++
++    for (i = 0; i < plane_count; i++) {
++        uint32_t supported_count = 0;
++        VkDisplayKHR *supported;
++        bool supports_display = false;
++
++        if (plane_props[i].currentDisplay != display &&
++            plane_props[i].currentDisplay != VK_NULL_HANDLE) {
++            continue;
++        }
++
++        vkGetDisplayPlaneSupportedDisplaysKHR(gpu, i, &supported_count, NULL);
++        if (supported_count == 0) {
++            continue;
++        }
++        supported = SDL_malloc(sizeof(VkDisplayKHR) * supported_count);
++        if (!supported) {
++            SDL_OutOfMemory();
++            goto clean;
++        }
++        vkGetDisplayPlaneSupportedDisplaysKHR(gpu, i, &supported_count, supported);
++        for (j = 0; j < supported_count; j++) {
++            if (supported[j] == display) {
++                supports_display = true;
++                break;
++            }
++        }
++        SDL_free(supported);
++        if (!supports_display) {
++            continue;
++        }
++
++        /* A bitmask test, not an equality one: a plane that supports more alpha
++           modes than the opaque one we ask for is still a plane we can use. */
++        vkGetDisplayPlaneCapabilitiesKHR(gpu, display_mode, i, &plane_caps);
++        if (plane_caps.supportedAlpha & alpha_mode) {
++            plane = i;
++            break;
++        }
++    }
++
++    if (plane == UINT32_MAX) {
++        SDL_SetError("Vulkan couldn't find an appropriate plane.");
++        goto clean;
++    }
++
++    SDL_zero(surface_create_info);
++    surface_create_info.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;
++    surface_create_info.displayMode = display_mode;
++    surface_create_info.planeIndex = plane;
++    surface_create_info.planeStackIndex = plane_props[plane].currentStackIndex;
++    surface_create_info.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++    surface_create_info.globalAlpha = 1.0f;
++    surface_create_info.alphaMode = alpha_mode;
++    surface_create_info.imageExtent = image_size;
++
++    result = vkCreateDisplayPlaneSurfaceKHR(instance, &surface_create_info,
++                                            NULL, surface);
++    if (result != VK_SUCCESS) {
++        SDL_SetError("vkCreateDisplayPlaneSurfaceKHR failed: %s",
++                     SDL_Vulkan_GetResultString(result));
++        goto clean;
++    }
++
++    /* The mode decided the size, so tell SDL what it actually got. */
++    window->w = (int)image_size.width;
++    window->h = (int)image_size.height;
++
++    ret = true;
++
++clean:
++    SDL_free(physical_devices);
++    SDL_free(display_props);
++    SDL_free(mode_props);
++    SDL_free(plane_props);
++    return ret;
++}
++
++void MALI_Vulkan_DestroySurface(SDL_VideoDevice *_this,
++                                VkInstance instance,
++                                VkSurfaceKHR surface,
++                                const struct VkAllocationCallbacks *allocator)
++{
++    if (_this->vulkan_config.loader_handle) {
++        SDL_Vulkan_DestroySurface_Internal(_this->vulkan_config.vkGetInstanceProcAddr, instance, surface, allocator);
++    }
++}
++
++#endif /* SDL_VIDEO_VULKAN && SDL_VIDEO_DRIVER_MALI */
++
++/* vim: set ts=4 sw=4 expandtab: */
+\ No newline at end of file
+diff --git a/src/video/mali-fbdev/SDL_malivulkan.h b/src/video/mali-fbdev/SDL_malivulkan.h
+new file mode 100644
+index 0000000..d53163e
+--- /dev/null
++++ b/src/video/mali-fbdev/SDL_malivulkan.h
+@@ -0,0 +1,49 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/* Based on SDL_kmsdrmvulkan.c by Manuel Alfayate Corchere. */
++
++#ifndef SDL_malivulkan_h_
++#define SDL_malivulkan_h_
++
++#include "../SDL_vulkan_internal.h"
++#include "../SDL_sysvideo.h"
++
++#if defined(SDL_VIDEO_VULKAN) && defined(SDL_VIDEO_DRIVER_MALI)
++
++bool MALI_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path);
++void MALI_Vulkan_UnloadLibrary(SDL_VideoDevice *_this);
++char const *const *MALI_Vulkan_GetInstanceExtensions(SDL_VideoDevice *_this, Uint32 *count);
++bool MALI_Vulkan_CreateSurface(SDL_VideoDevice *_this,
++                               SDL_Window *window,
++                               VkInstance instance,
++                               const struct VkAllocationCallbacks *allocator,
++                               VkSurfaceKHR *surface);
++void MALI_Vulkan_DestroySurface(SDL_VideoDevice *_this,
++                                VkInstance instance,
++                                VkSurfaceKHR surface,
++                                const struct VkAllocationCallbacks *allocator);
++
++#endif
++
++#endif /* SDL_malivulkan_h_ */
++
++/* vi: set ts=4 sw=4 expandtab: */
+\ No newline at end of file

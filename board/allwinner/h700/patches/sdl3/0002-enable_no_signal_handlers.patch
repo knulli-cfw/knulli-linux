@@ -1,0 +1,13 @@
+diff --git a/src/core/linux/SDL_evdev_kbd.c b/src/core/linux/SDL_evdev_kbd.c
+index 679f901..55ce73b 100644
+--- a/src/core/linux/SDL_evdev_kbd.c
++++ b/src/core/linux/SDL_evdev_kbd.c
+@@ -482,7 +482,7 @@ void SDL_EVDEV_kbd_set_muted(SDL_EVDEV_keyboard_state *state, bool muted)
+             /* Make sure to restore keyboard if application fails to call
+              * SDL_Quit before exit or fatal signal is raised.
+              */
+-            if (!SDL_GetHintBoolean(SDL_HINT_NO_SIGNAL_HANDLERS, false)) {
++            if (!SDL_GetHintBoolean(SDL_HINT_NO_SIGNAL_HANDLERS, true)) {
+                 kbd_register_emerg_cleanup(state);
+             }
+         }
