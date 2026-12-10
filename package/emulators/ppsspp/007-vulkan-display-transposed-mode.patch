@@ -1,6 +1,8 @@
+diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
+index 054700e..cc6d082 100644
 --- a/Common/GPU/Vulkan/VulkanContext.cpp
 +++ b/Common/GPU/Vulkan/VulkanContext.cpp
-@@ -1049,6 +1049,7 @@
+@@ -1192,6 +1192,7 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
  		VkDisplayModePropertiesKHR* mode_props = NULL;
  
  		VkExtent2D image_size;
@@ -8,7 +10,7 @@
  		// This is the chosen physical_device, it has been chosen elsewhere.
  		VkPhysicalDevice phys_device = physical_devices_[physical_device_];
  		VkDisplayModeKHR display_mode = VK_NULL_HANDLE;
-@@ -1101,8 +1102,13 @@
+@@ -1244,8 +1245,13 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
  		mode_props = new VkDisplayModePropertiesKHR[mode_count];
  		vkGetDisplayModePropertiesKHR(phys_device, myDisplay, &mode_count, mode_props);
  
@@ -23,7 +25,7 @@
  		for (i = 0; i < mode_count; ++i)
  		{
  			const VkDisplayModePropertiesKHR* mode = &mode_props[i];
-@@ -1111,11 +1117,32 @@
+@@ -1254,11 +1260,32 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
  			    mode->parameters.visibleRegion.height == g_display.pixel_yres)
  			{
  				display_mode = mode->displayMode;
@@ -56,7 +58,7 @@
  		// Free the mode list now.
  		delete [] mode_props;
  
-@@ -1187,8 +1214,9 @@
+@@ -1330,8 +1357,9 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
  		}
  	
  		// Finally, create the vulkan surface.
@@ -68,10 +70,12 @@
  
  		display.displayMode = display_mode;
  		display.imageExtent = image_size;
+diff --git a/Common/GPU/Vulkan/VulkanContext.h b/Common/GPU/Vulkan/VulkanContext.h
+index 8de2589..69d5005 100644
 --- a/Common/GPU/Vulkan/VulkanContext.h
 +++ b/Common/GPU/Vulkan/VulkanContext.h
-@@ -527,6 +527,9 @@
- 	PhysicalDeviceFeatures deviceFeatures_;
+@@ -609,6 +609,9 @@ class VulkanContext {
+ 
  
  	VkSurfaceCapabilitiesKHR surfCapabilities_{};
 +	// Set when the display only offered the transpose of the size we asked

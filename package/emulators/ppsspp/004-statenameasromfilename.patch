@@ -1,8 +1,8 @@
 diff --git a/Core/SaveState.cpp b/Core/SaveState.cpp
-index a830054..d61d847 100644
+index de0454b..7c7f8e7 100644
 --- a/Core/SaveState.cpp
 +++ b/Core/SaveState.cpp
-@@ -333,6 +333,14 @@ int g_screenshotFailures;
+@@ -691,6 +691,14 @@ int g_screenshotFailures;
  	}
  
  	std::string GetGamePrefix(const ParamSFOData &paramSFO) {
@@ -18,10 +18,10 @@ index a830054..d61d847 100644
  	}
  
 diff --git a/Core/Util/PathUtil.cpp b/Core/Util/PathUtil.cpp
-index 70a5d96..edaebff 100644
+index e0249e4..681d700 100644
 --- a/Core/Util/PathUtil.cpp
 +++ b/Core/Util/PathUtil.cpp
-@@ -67,7 +67,7 @@ Path GetSysDirectory(PSPDirectories directoryType) {
+@@ -127,7 +127,7 @@ Path GetSysDirectory(PSPDirectories directoryType) {
  	case DIRECTORY_DUMP:
  		return pspDirectory / "SYSTEM/DUMP";
  	case DIRECTORY_SAVESTATE:

@@ -1,9 +1,9 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 910f322..51f7332 100644
+index 60d355c..44aa21d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -539,6 +539,8 @@ if(WIN32)
- 	add_compile_definitions(USING_WIN_UI)
+@@ -628,6 +628,8 @@ if(WIN32)
+ 	add_compile_definitions(_UNICODE UNICODE)
  endif()
  
 +set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -flax-vector-conversions")

@@ -1,8 +1,10 @@
+diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
+index cc6d082..a130fe8 100644
 --- a/Common/GPU/Vulkan/VulkanContext.cpp
 +++ b/Common/GPU/Vulkan/VulkanContext.cpp
-@@ -1500,6 +1500,50 @@
- 		preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
- 	}
+@@ -1701,6 +1701,50 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
+ 
+ 	swapchainTransformMismatch_ = preTransform != surfCapabilities_.currentTransform;
  
 +	// Some displays cannot be pre-rotated by the driver at all -- a KHR_display
 +	// surface on a panel mounted rotated advertises IDENTITY as its only
