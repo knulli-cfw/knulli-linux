@@ -1,0 +1,25 @@
+--- a/gfx/drivers_context/sdl_gl_ctx.c
++++ b/gfx/drivers_context/sdl_gl_ctx.c
+@@ -432,6 +432,13 @@
+ static bool sdl_ctx_suppress_screensaver(void *data, bool enable) { return false; }
+ static void sdl_ctx_set_flags(void *data, uint32_t flags) { }
+ 
++/* SDL exposes a single GL context, so there is no separate core context to
++ * bind: a core that asked for a shared context is already running in this
++ * one.  gl2/gl3 call bind_hw_render unconditionally once a core sets
++ * RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT, so this stub keeps those calls
++ * from jumping through a NULL pointer. */
++static void sdl_ctx_bind_hw_render(void *data, bool enable) { }
++
+ const gfx_ctx_driver_t gfx_ctx_sdl_gl =
+ {
+    sdl_ctx_init,
+@@ -462,7 +469,7 @@
+    "gl_sdl",
+    sdl_ctx_get_flags,
+    sdl_ctx_set_flags,
+-   NULL, /* bind_hw_render */
++   sdl_ctx_bind_hw_render,
+    NULL,
+    NULL
+ };
