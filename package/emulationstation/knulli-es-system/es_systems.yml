@@ -537,6 +537,7 @@ megadrive:
       genesisplusgx-wide: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GENESISPLUSGX_WIDE] }
       picodrive:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PICODRIVE] }
       blastem:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BLASTEM] }
+      arq_gen:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:megadrive
   comment_fr: |
@@ -555,6 +556,7 @@ segacd:
     libretro:
       genesisplusgx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GENESISPLUSGX] }
       picodrive:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PICODRIVE] }
+      arq_gen:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
 
 sega32x:
   name:       32x
@@ -566,6 +568,7 @@ sega32x:
   emulators:
     libretro:
       picodrive: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PICODRIVE] }
+      arq_gen:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
 
 msu-md:
   name:       MSU-MD
@@ -592,6 +595,7 @@ mastersystem:
       picodrive:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PICODRIVE] }
       smsplus:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SMSPLUS_GX]}
       gearsystem:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GEARSYSTEM]}
+      arq_gen:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
 
 pico:
   name:       Sega Pico
@@ -618,6 +622,7 @@ gamegear:
       picodrive:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PICODRIVE] }
       smsplus:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SMSPLUS_GX]}
       gearsystem:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GEARSYSTEM]}
+      arq_gen:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
 
 sg1000:
   name:       SG-1000
@@ -631,6 +636,7 @@ sg1000:
     libretro:
       genesisplusgx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GENESISPLUSGX] }
       gearsystem:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_GEARSYSTEM]}
+      arq_gen:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_GEN] }
 
 multivision:
   name: Othello Multivision
@@ -1165,6 +1171,7 @@ atari800:
   emulators:
     libretro:
       atari800: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ATARI800] }
+      arq_atr:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_ATR] }
 
 xegs:
   name:       Atari XE Game System
@@ -1195,6 +1202,7 @@ atari2600:
     libretro:
       stella:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_STELLA]     }
       stella2014: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_STELLA2014] }
+      arq_atr:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_ATR] }
     stella:
       stella:     { requireAnyOf: [BR2_PACKAGE_BATOCERA_STELLA]     }
 
@@ -1208,6 +1216,7 @@ atari5200:
     libretro:
       atari800: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ATARI800] }
       a5200:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_A5200]    }
+      arq_atr:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_ATR] }
 
 atari7800:
   name:       Atari 7800
@@ -1218,6 +1227,7 @@ atari7800:
   emulators:
     libretro:
       prosystem: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PROSYSTEM] }
+      arq_atr:   { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_ATR] }
 
 lynx:
   name: Atari Lynx
@@ -1232,6 +1242,7 @@ lynx:
       mednafen_lynx:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_LYNX] }
       handy:          { requireAnyOf: [BR2_PACKAGE_LIBRETRO_HANDY] }
       holani:         { requireAnyOf: [BR2_PACKAGE_LIBRETRO_HOLANI] }
+      arq_atr:        { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_ATR] }
 
 ngp:
   name:       Neo-Geo Pocket
@@ -2194,6 +2205,7 @@ saturn:
       beetle-saturn: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_SATURN], incompatible_extensions: [zip] }
       kronos:        { requireAnyOf: [BR2_PACKAGE_LIBRETRO_KRONOS] }
       yabasanshiro:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_YABASANSHIRO], incompatible_extensions: [m3u] }
+      arq_sat:       { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_SAT] }
     ymir:
       ymir: { requireAnyOf: [BR2_PACKAGE_YMIR] }
 

@@ -335,11 +335,14 @@ chimerasnes  mips32  LTO=
 # mips32: the arq* cores link the Arqulators shared code, which uses 64-bit
 # atomics; the 74Kc has no hardware 64-bit atomic ops, so libatomic must be
 # linked explicitly.
+arq_atr      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_gba      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_gen      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_n64      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_neo      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_nes      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_psx      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
+arq_sat      mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 arq_snes     mips32  -DCMAKE_C_STANDARD_LIBRARIES=-latomic -DCMAKE_CXX_STANDARD_LIBRARIES=-latomic
 
 # melondsds: without these it configures for desktop GL and melonDS's
