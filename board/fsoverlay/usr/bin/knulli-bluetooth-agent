@@ -507,6 +507,12 @@ def do_main_loop(dev_id):
 
   gdiscovering = False
 
+  # keep reporting known devices, or one picked from the list never gets an event
+  try:
+    adapter.SetDiscoveryFilter({"DuplicateData": True})
+  except Exception as e:
+    logging.error("discovery filter: {}".format(e))
+
   # events
   # use events while i manage to stop discovery only from the process having started it
   signal.signal(signal.SIGUSR1, user_signal_start_discovery)
