@@ -34,9 +34,19 @@ KNULLI_SCRIPT_TYPE=wayland-labwc
 KNULLI_RESOLUTION_DEPENDENCIES += grim wf-recorder
 endif
 
+# knulli-capture provides its own knulli-screenshot and knulli-record (it is
+# aarch64-only); on those builds the scripts here must not be installed, or
+# they would overwrite the binaries. 32-bit boards keep using them.
+KNULLI_RESOLUTION_SCREENSHOT_INSTALL = \
+	install -m 0755 $(KNULLI_RESOLUTION_PATH)/screenshot/knulli-screenshot.$(KNULLI_SCRIPT_TYPE) $(TARGET_DIR)/usr/bin/knulli-screenshot
+
+ifeq ($(BR2_PACKAGE_KNULLI_CAPTURE),y)
+KNULLI_RESOLUTION_SCREENSHOT_INSTALL =
+endif
+
 define KNULLI_RESOLUTION_INSTALL_TARGET_CMDS
 	install -m 0755 $(KNULLI_RESOLUTION_PATH)/resolution/knulli-resolution.$(KNULLI_SCRIPT_TYPE) $(TARGET_DIR)/usr/bin/knulli-resolution
-	install -m 0755 $(KNULLI_RESOLUTION_PATH)/screenshot/knulli-screenshot.$(KNULLI_SCRIPT_TYPE) $(TARGET_DIR)/usr/bin/knulli-screenshot
+	$(KNULLI_RESOLUTION_SCREENSHOT_INSTALL)
 endef
 
 define KNULLI_RESOLUTION_INSTALL_RK3128
@@ -60,8 +70,10 @@ ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER),y)
 	KNULLI_RESOLUTION_POST_INSTALL_TARGET_HOOKS += KNULLI_RESOLUTION_INSTALL_XORG
 endif
 
+ifneq ($(BR2_PACKAGE_KNULLI_CAPTURE),y)
 ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER)$(BR2_PACKAGE_BATOCERA_WAYLAND_SWAY)$(BR2_PACKAGE_BATOCERA_WAYLAND_LABWC),y)
 	KNULLI_RESOLUTION_POST_INSTALL_TARGET_HOOKS += KNULLI_RESOLUTION_INSTALL_RECORDER
+endif
 endif
 
 $(eval $(generic-package))

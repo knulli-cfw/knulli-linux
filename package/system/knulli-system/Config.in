@@ -440,6 +440,7 @@ config BR2_PACKAGE_KNULLI_SYSTEM
 	select BR2_PACKAGE_KNULLI_SPLASH			if !BR2_PACKAGE_BATOCERA_TARGET_H700 && !BR2_PACKAGE_BATOCERA_TARGET_A133 && !BR2_PACKAGE_BATOCERA_TARGET_SUNXI_R16 && !BR2_PACKAGE_BATOCERA_TARGET_ATM7039  # boot splash
 	select BR2_PACKAGE_KNULLI_SCRIPTS			# batocera scripts
 	select BR2_PACKAGE_KNULLI_RESOLUTION			# batocera resolution
+	select BR2_PACKAGE_KNULLI_CAPTURE			if BR2_aarch64 # knulli-screenshot/knulli-record (DRM capture)
 	select BR2_PACKAGE_KNULLI_SETTINGS			# knulli-settings-get/set
 	select BR2_PACKAGE_KNULLI_OVERLAY			# status overlay (volume, brightness, battery, bezels)
 	select BR2_PACKAGE_BATTERYPLUS			# battery percentage daemon (S21batteryplus-daemon)

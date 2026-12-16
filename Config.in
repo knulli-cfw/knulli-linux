@@ -728,6 +728,7 @@ menu "Knulli Packages"
 
   menu "System"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/system/knulli-system/Config.in"
+    source "$BR2_EXTERNAL_KNULLI_PATH/package/system/knulli-capture/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/system/knulli-configgen/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/system/knulli-armhf-drop/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/system/knulli-datainit/Config.in"
