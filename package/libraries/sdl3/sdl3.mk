@@ -83,6 +83,10 @@ endif
 ifeq ($(BR2_PACKAGE_SDL3_KMSDRM),y)
 SDL3_DEPENDENCIES += libdrm
 SDL3_CONF_OPTS += -DSDL_KMSDRM=ON
+# mali-libs' libgbm.so is a linker script: name the soname'd wrapper
+ifeq ($(BR2_PACKAGE_MALI_LIBS),y)
+SDL3_CONF_OPTS += -DGBM_LIB=$(STAGING_DIR)/usr/lib/libgbm.so.1
+endif
 else
 SDL3_CONF_OPTS += -DSDL_KMSDRM=OFF
 endif

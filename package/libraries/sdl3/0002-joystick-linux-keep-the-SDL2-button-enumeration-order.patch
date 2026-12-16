@@ -1,0 +1,53 @@
+joystick/linux: keep the SDL2 button enumeration order
+
+SDL3's Linux evdev backend enumerates joystick buttons in two passes:
+first every code >= BTN_JOYSTICK (288) in ascending order, then every
+code < BTN_JOYSTICK.  SDL2 used a single ascending pass over the whole
+KEY_MAX range.
+
+KNULLI records controller layouts with EmulationStation (SDL2) and
+builds the SDL_GAMECONTROLLERCONFIG handed to the emulators from those
+SDL2 button indices (es_input.cfg).  Uinput gamepads that also expose
+low EV_KEY codes -- KEY_VOLUMEDOWN/UP (114/115), BTN_0/1 (256/257), ...
+-- therefore get different indices under SDL3: the game codes shift down
+by the number of low codes, so the SDL2-generated mapping fires the wrong
+physical buttons.  On the TRIMUI Brick (a133) this makes L1/R1 act as
+A/B while the real A/B map to nothing, breaking PPSSPP v2.0 (SDL3).
+
+Restore the SDL2 single-pass enumeration so the raw button indices match
+what configgen/es_input.cfg produce.  Gamepads without low EV_KEY codes
+are unaffected: both orders coincide for them.
+---
+diff --git a/src/joystick/linux/SDL_sysjoystick.c b/src/joystick/linux/SDL_sysjoystick.c
+index 4a924f4..cc5f0c2 100644
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -1241,17 +1241,17 @@
+         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
+ 
+         // Get the number of buttons, axes, and other thingamajigs
+-        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
+-            if (test_bit(i, keybit)) {
+-#ifdef DEBUG_INPUT_EVENTS
+-                SDL_Log("Joystick has button: 0x%x", i);
+-#endif
+-                joystick->hwdata->key_map[i] = joystick->nbuttons;
+-                joystick->hwdata->has_key[i] = true;
+-                ++joystick->nbuttons;
+-            }
+-        }
+-        for (i = 0; i < BTN_JOYSTICK; ++i) {
++        // KNULLI: enumerate buttons in a single ascending pass over the whole
++        // code range, exactly like SDL2 does.  Upstream SDL3 counts the codes
++        // >= BTN_JOYSTICK first and the lower codes afterwards, which shifts the
++        // raw button indices on uinput gamepads that also expose low EV_KEY codes
++        // (KEY_VOLUMEDOWN/UP, BTN_0/1, ...).  KNULLI records controller layouts
++        // with EmulationStation (SDL2) and generates the SDL_GAMECONTROLLERCONFIG
++        // handed to the emulators from those SDL2 button indices (es_input.cfg),
++        // so both libraries must agree on the index of every code or the generated
++        // mapping points at the wrong physical buttons.  Devices without low
++        // EV_KEY codes are unaffected: both orders then coincide.
++        for (i = 0; i < KEY_MAX; ++i) {
+             if (test_bit(i, keybit)) {
+ #ifdef DEBUG_INPUT_EVENTS
+                 SDL_Log("Joystick has button: 0x%x", i);

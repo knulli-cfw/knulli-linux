@@ -1,0 +1,61 @@
+Keep the SDL2 joystick GUID layout for vendor-0 devices
+
+SDL3 embeds the product name in the joystick GUID when vendor == 0,
+while SDL2 always used the fixed bus/vendor/product/version layout.
+Gamepad mappings recorded under SDL2 -- the GUIDs in es_input.cfg, the
+SDL_GAMECONTROLLERCONFIG generated from them by configgen, and
+gamecontrollerdb.txt files -- therefore stop matching under SDL3 for
+virtual/MCU gamepads (uinput devices such as trimui_inputd's) which
+usually report vendor 0. The gamepad then falls back to a wrong
+default button layout.
+
+SDL3's mapping lookup only clears the CRC and version words when
+matching, never the name bytes, so restore the SDL2 layout
+unconditionally. The CRC word stays in the GUID; it is cleared on both
+sides during matching and is therefore harmless.
+---
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -2941,26 +2941,22 @@
+     *guid16++ = SDL_Swap16LE(bus);
+     *guid16++ = SDL_Swap16LE(crc);
+ 
+-    if (vendor) {
+-        *guid16++ = SDL_Swap16LE(vendor);
+-        *guid16++ = 0;
+-        *guid16++ = SDL_Swap16LE(product);
+-        *guid16++ = 0;
+-        *guid16++ = SDL_Swap16LE(version);
+-        guid.data[14] = driver_signature;
+-        guid.data[15] = driver_data;
+-    } else {
+-        size_t available_space = sizeof(guid.data) - 4;
+-
+-        if (driver_signature) {
+-            available_space -= 2;
+-            guid.data[14] = driver_signature;
+-            guid.data[15] = driver_data;
+-        }
+-        if (product_name) {
+-            SDL_strlcpy((char *)guid16, product_name, available_space);
+-        }
+-    }
++    // KNULLI: always use the fixed bus/vendor/product/version layout, even when
++    // vendor == 0, like SDL2 did. SDL3 otherwise embeds the product name in the
++    // GUID, which breaks every mapping recorded under SDL2 (the GUIDs in
++    // es_input.cfg, the SDL_GAMECONTROLLERCONFIG generated from them and
++    // gamecontrollerdb.txt files) for virtual/MCU gamepads such as uinput
++    // devices: the mapping lookup only clears the CRC and version words, never
++    // the name bytes, so those mappings stop matching and the gamepad falls
++    // back to a wrong default layout. Keeping the CRC word is harmless because
++    // it is cleared on both sides during mapping matching.
++    *guid16++ = SDL_Swap16LE(vendor);
++    *guid16++ = 0;
++    *guid16++ = SDL_Swap16LE(product);
++    *guid16++ = 0;
++    *guid16++ = SDL_Swap16LE(version);
++    guid.data[14] = driver_signature;
++    guid.data[15] = driver_data;
+     return guid;
+ }
+ 
