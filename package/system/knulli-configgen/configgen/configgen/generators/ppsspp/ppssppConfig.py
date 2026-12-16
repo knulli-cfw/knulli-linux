@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from ...batoceraPaths import ensure_parents_and_open
@@ -55,6 +56,9 @@ def createPPSSPPConfig(iniConfig, system):
     # VK_KHR_display, which cannot see a framebuffer SDL rotates for it, and
     # then finds no video mode matching the size it asked for.
     wanted = system.config['gfxbackend'] if system.isOptSet('gfxbackend') else None
+    # the rg28xx panel is rotated by SDL
+    if Path('/boot/boot/knulli.board').exists() and Path('/boot/boot/knulli.board').read_text().strip() == 'rg28xx':
+        wanted = 'gl'
 
     if have_vulkan == "true" and wanted in (None, "vulkan"):
         eslog.debug("Vulkan driver is available on the system.")

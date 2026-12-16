@@ -7,7 +7,7 @@ index d363f07..5cba9cd 100644
  #endif
  #endif  // VK_USE_PLATFORM_METAL_EXT
 +#if defined(VK_USE_PLATFORM_DISPLAY_KHR)
-+	// batocera - a video driver that scans out straight to a display (fbdev,
++	// batocera - a video driver that scans out straight to a display (KMSDRM, fbdev,
 +	// such as the PowerVR one on a133) has no window system to report, so SDL
 +	// leaves the window without any of the properties above.  That is the same
 +	// situation KMSDRM is in from Vulkan's point of view: the surface comes
