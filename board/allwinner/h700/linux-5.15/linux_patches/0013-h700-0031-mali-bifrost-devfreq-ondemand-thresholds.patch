@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:04:00 +0000
+Subject: [PATCH] h700: 0031-mali-bifrost-devfreq-ondemand-thresholds
+
+---
+ .../gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c      | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c
+index a5e5daa45..3e51a4071 100644
+--- a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c
++++ b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_devfreq.c
+@@ -604,6 +604,12 @@ static void kbase_devfreq_work_term(struct kbase_device *kbdev)
+ #endif
+ }
+ 
++/* panfrost's thresholds: ramp before the frame budget is used up */
++static struct devfreq_simple_ondemand_data kbase_ondemand_data = {
++	.upthreshold = 45,
++	.downdifferential = 5,
++};
++
+ int kbase_devfreq_init(struct kbase_device *kbdev)
+ {
+ 	struct devfreq_dev_profile *dp;
+@@ -657,7 +663,7 @@ int kbase_devfreq_init(struct kbase_device *kbdev)
+ 	}
+ 
+ 	kbdev->devfreq = devfreq_add_device(kbdev->dev, dp,
+-				"simple_ondemand", NULL);
++				"simple_ondemand", &kbase_ondemand_data);
+ 	if (IS_ERR(kbdev->devfreq)) {
+ 		err = PTR_ERR(kbdev->devfreq);
+ 		goto add_device_failed;
+-- 
+2.43.0
+

@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Mon, 14 Dec 2026 12:00:00 +0000
+Subject: [PATCH] iio: adc: sun20i-gpadc: redo the setup on resume
+
+---
+ drivers/iio/adc/sun20i-gpadc-iio.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/iio/adc/sun20i-gpadc-iio.c b/drivers/iio/adc/sun20i-gpadc-iio.c
+index 5c4b43d54..756a32485 100644
+--- a/drivers/iio/adc/sun20i-gpadc-iio.c
++++ b/drivers/iio/adc/sun20i-gpadc-iio.c
+@@ -269,6 +269,8 @@ static int sun20i_gpadc_probe(struct platform_device *pdev)
+ 	       FIELD_PREP(SUN20I_GPADC_CTRL_WORK_MODE_MASK, SUN20I_GPADC_WORK_MODE_SINGLE),
+ 	       info->regs + SUN20I_GPADC_CTRL);
+ 
++	platform_set_drvdata(pdev, indio_dev);
++
+ 	ret = devm_iio_device_register(dev, indio_dev);
+ 	if (ret)
+ 		{ dev_err(dev, "could not register the device\n"); return ret; }
+@@ -276,6 +278,23 @@ static int sun20i_gpadc_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/* deep sleep resets the gpadc: redo the probe-time setup */
++static int __maybe_unused sun20i_gpadc_resume(struct device *dev)
++{
++	struct sun20i_gpadc_iio *info = iio_priv(dev_get_drvdata(dev));
++
++	mutex_lock(&info->lock);
++	info->last_channel = -1;
++	writel(FIELD_PREP(SUN20I_GPADC_CTRL_ADC_AUTOCALI_EN_MASK, 1) |
++	       FIELD_PREP(SUN20I_GPADC_CTRL_WORK_MODE_MASK, SUN20I_GPADC_WORK_MODE_SINGLE),
++	       info->regs + SUN20I_GPADC_CTRL);
++	mutex_unlock(&info->lock);
++
++	return 0;
++}
++
++static SIMPLE_DEV_PM_OPS(sun20i_gpadc_pm_ops, NULL, sun20i_gpadc_resume);
++
+ static const struct of_device_id sun20i_gpadc_of_id[] = {
+ 	{ .compatible = "allwinner,sun20i-d1-gpadc" },
+ 	{ .compatible = "allwinner,sun50i-h616-gpadc" },
+@@ -287,6 +306,7 @@ static struct platform_driver sun20i_gpadc_driver = {
+ 	.driver = {
+ 		.name = SUN20I_GPADC_DRIVER_NAME,
+ 		.of_match_table = sun20i_gpadc_of_id,
++		.pm = &sun20i_gpadc_pm_ops,
+ 	},
+ 	.probe = sun20i_gpadc_probe,
+ };

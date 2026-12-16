@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:03:54 +0000
+Subject: [PATCH] h700:
+ 0016-pinctrl-sunxi-do-not-ask-for-regulators-of-banks-without-a-supply
+
+---
+ bsp/drivers/pinctrl/pinctrl-sunxi.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/bsp/drivers/pinctrl/pinctrl-sunxi.c b/bsp/drivers/pinctrl/pinctrl-sunxi.c
+index 91e60973c..1b5b07542 100644
+--- a/bsp/drivers/pinctrl/pinctrl-sunxi.c
++++ b/bsp/drivers/pinctrl/pinctrl-sunxi.c
+@@ -1560,6 +1560,22 @@ static int sunxi_pmx_request(struct pinctrl_dev *pctldev, unsigned offset)
+ 	   mv dev & child dev ->power.entry to dpm_list last
+ 	 */
+ 
++	/*
++	 * A bank without a vcc-pX-supply has nothing to enable and no
++	 * voltage to derive the pad mode from.  Do not ask the regulator
++	 * core for it: until regulator_init_complete() (late_initcall_sync)
++	 * that returns -EPROBE_DEFER instead of the dummy, which defers this
++	 * whole driver (pinctrl hogs request pins at probe) to late init.
++	 */
++	snprintf(supply, sizeof(supply), "vcc-p%c-supply", 'a' + bank);
++	if (IS_ERR_OR_NULL(reg) &&
++	    !of_find_property(pctl->dev->of_node, supply, NULL)) {
++		s_reg->regulator = NULL;
++		s_reg->regulator_optional = NULL;
++		refcount_set(&s_reg->refcount, 1);
++		return 0;
++	}
++
+ 	if (IS_ERR_OR_NULL(reg)) {
+ 		snprintf(supply, sizeof(supply), "vcc-p%c", 'a' + bank);
+ 		reg = regulator_get(pctl->dev, supply);
+@@ -1636,7 +1652,8 @@ static int sunxi_pmx_free(struct pinctrl_dev *pctldev, unsigned offset)
+ 
+ 	if (s_reg->regulator_optional)
+ 		regulator_disable(s_reg->regulator_optional);
+-	regulator_disable(s_reg->regulator);
++	if (s_reg->regulator)
++		regulator_disable(s_reg->regulator);
+ 
+ 	return 0;
+ }
+-- 
+2.43.0
+

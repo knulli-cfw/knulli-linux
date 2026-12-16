@@ -1,0 +1,45 @@
+kmsdrm: take DRM master once it is free
+
+--- a/src/video/kmsdrm/SDL_kmsdrmvideo.c
++++ b/src/video/kmsdrm/SDL_kmsdrmvideo.c
+@@ -153,7 +153,7 @@
+                                     SDL_bool access_denied = SDL_FALSE;
+                                     if (SDL_GetHintBoolean(
+                                             SDL_HINT_KMSDRM_REQUIRE_DRM_MASTER,
+-                                            SDL_TRUE)) {
++                                            SDL_FALSE)) { /* master is taken at swap time */
+                                         /* Skip this device if we can't obtain
+                                          * DRM master */
+                                         KMSDRM_drmSetMaster(drm_fd);
+--- a/src/video/kmsdrm/SDL_kmsdrmopengles.c
++++ b/src/video/kmsdrm/SDL_kmsdrmopengles.c
+@@ -156,9 +156,18 @@
+         ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
+                                     dispdata->crtc->crtc_id, fb_info->fb_id, 0, 0,
+                                     &dispdata->connector->connector_id, 1, &dispdata->mode);
++        /* another client held DRM master: take it once it is free */
++        if (ret == -EACCES && KMSDRM_drmSetMaster(viddata->drm_fd) == 0) {
++            ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
++                                        dispdata->crtc->crtc_id, fb_info->fb_id, 0, 0,
++                                        &dispdata->connector->connector_id, 1, &dispdata->mode);
++        }
+ 
+         if (ret) {
+             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Could not set videomode on CRTC.");
++            /* drop the frame; the next swap tries the modeset again */
++            KMSDRM_gbm_surface_release_buffer(windata->gs, windata->next_bo);
++            windata->next_bo = NULL;
+             return 0;
+         }
+     } else {
+@@ -180,6 +189,10 @@
+ 
+         ret = KMSDRM_drmModePageFlip(viddata->drm_fd, dispdata->crtc->crtc_id,
+                                      fb_info->fb_id, flip_flags, &windata->waiting_for_flip);
++        if (ret == -EACCES && KMSDRM_drmSetMaster(viddata->drm_fd) == 0) {
++            ret = KMSDRM_drmModePageFlip(viddata->drm_fd, dispdata->crtc->crtc_id,
++                                         fb_info->fb_id, flip_flags, &windata->waiting_for_flip);
++        }
+ 
+         if (ret == 0) {
+             windata->waiting_for_flip = SDL_TRUE;

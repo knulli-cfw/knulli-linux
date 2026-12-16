@@ -62,7 +62,7 @@ diff -urN sdl2-2.0.22/configure build/sdl2-2.0.22/configure
 +if test "${enable_video_mali+set}" = set; then :
 +  enableval=$enable_video_mali;
 +else
-+  enable_video_mali=yes
++  enable_video_mali=no
 +fi
 +
 +    if test x$enable_video = xyes -a x$enable_video_mali = xyes; then

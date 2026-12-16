@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:03:51 +0000
+Subject: [PATCH] h700: 0010-sunxi_v2-drop-SNDRV_PCM_RATE_KNOT
+
+---
+ bsp/drivers/sound/platform/snd_sun50iw9_codec.c | 3 +--
+ bsp/drivers/sound/platform/snd_sunxi_aaudio.c   | 6 ++----
+ 2 files changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+index 229311a39..d983ae41a 100644
+--- a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
++++ b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+@@ -264,8 +264,7 @@ static struct snd_soc_dai_driver sunxi_internal_codec_dai = {
+ 		.stream_name	= "Playback",
+ 		.channels_min	= 1,
+ 		.channels_max	= 2,
+-		.rates		= SNDRV_PCM_RATE_8000_192000
+-				| SNDRV_PCM_RATE_KNOT,
++		.rates		= SNDRV_PCM_RATE_8000_192000,
+ 		.formats	= SNDRV_PCM_FMTBIT_S16_LE
+ 				| SNDRV_PCM_FMTBIT_S24_LE
+ 				| SNDRV_PCM_FMTBIT_S32_LE,
+diff --git a/bsp/drivers/sound/platform/snd_sunxi_aaudio.c b/bsp/drivers/sound/platform/snd_sunxi_aaudio.c
+index 9f52bd77c..0c5cc87c2 100644
+--- a/bsp/drivers/sound/platform/snd_sunxi_aaudio.c
++++ b/bsp/drivers/sound/platform/snd_sunxi_aaudio.c
+@@ -61,8 +61,7 @@ static struct snd_soc_dai_driver sunxi_aaudio_dai = {
+ 		.stream_name	= "Playback",
+ 		.channels_min	= 1,
+ 		.channels_max	= 2,
+-		.rates		= SNDRV_PCM_RATE_8000_192000
+-				| SNDRV_PCM_RATE_KNOT,
++		.rates		= SNDRV_PCM_RATE_8000_192000,
+ 		.formats	= SNDRV_PCM_FMTBIT_S16_LE
+ 				| SNDRV_PCM_FMTBIT_S24_LE
+ 				| SNDRV_PCM_FMTBIT_S24_3LE
+@@ -72,8 +71,7 @@ static struct snd_soc_dai_driver sunxi_aaudio_dai = {
+ 		.stream_name	= "Capture",
+ 		.channels_min	= 1,
+ 		.channels_max	= 3,
+-		.rates		= SNDRV_PCM_RATE_8000_192000
+-				| SNDRV_PCM_RATE_KNOT,
++		.rates		= SNDRV_PCM_RATE_8000_192000,
+ 		.formats	= SNDRV_PCM_FMTBIT_S16_LE
+ 				| SNDRV_PCM_FMTBIT_S24_LE
+ 				| SNDRV_PCM_FMTBIT_S24_3LE
+-- 
+2.43.0
+

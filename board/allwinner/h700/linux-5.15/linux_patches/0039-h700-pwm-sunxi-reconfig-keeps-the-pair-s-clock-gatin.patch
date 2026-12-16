@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:10:36 +0000
+Subject: [PATCH] h700: pwm-sunxi: reconfig keeps the pair's clock gating
+ (backlight went dark on the first brightness change)
+
+---
+ bsp/drivers/pwm/pwm-sunxi.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/bsp/drivers/pwm/pwm-sunxi.c b/bsp/drivers/pwm/pwm-sunxi.c
+index 7311b4e82..a702540f5 100644
+--- a/bsp/drivers/pwm/pwm-sunxi.c
++++ b/bsp/drivers/pwm/pwm-sunxi.c
+@@ -642,7 +642,11 @@ static int sunxi_pwm_config_single(struct pwm_chip *pwm_chip, struct pwm_device
+ 
+ 	/* sel / 2 * 0x04 + 0x20  */
+ 	reg_offset = sunxi_pwm_regs[sel >> 0x1];
+-	sunxi_pwm_writel(pwm_chip, reg_offset, 0);
++	/* keep the pair's clock gating: apply() on an enabled channel never re-enables it */
++	value = sunxi_pwm_readl(pwm_chip, reg_offset);
++	value &= ~(0xf << PWM_DIV_M_SHIFT | 0x3 << PWM_CLK_SRC_SHIFT |
++		   0x1 << (PWM_BYPASS_SHIFT + (sel & 1)));
++	sunxi_pwm_writel(pwm_chip, reg_offset, value);
+ 
+ 	if (chip->group_ch) {
+ 		/* group_mode used the apb1 clk */
+@@ -747,7 +751,7 @@ static int sunxi_pwm_config_dual(struct pwm_chip *pwm_chip, struct pwm_device *p
+ 	unsigned int temp;
+ 	unsigned long long c = 0, clk = 0, clk_temp = 0;
+ 	unsigned long reg_dead, entire_cycles = 256, active_cycles = 192;
+-	unsigned int reg_offset[2];
++	unsigned int reg_offset[2], value;
+ 	unsigned int period_offset;
+ 	unsigned int reg_dz_en_offset[2];
+ 	unsigned int pre_scal_id = 0, div_m = 0, prescale = 0;
+@@ -787,7 +791,11 @@ static int sunxi_pwm_config_dual(struct pwm_chip *pwm_chip, struct pwm_device *p
+ 
+ 	for (i = 0; i < PWM_BIND_NUM; i++) {
+ 		reg_offset[i] = sunxi_pwm_regs[pwm_index[i] >> 0x1];
+-		sunxi_pwm_writel(pwm_chip, reg_offset[i], 0);
++		/* keep the pair's clock gating */
++		value = sunxi_pwm_readl(pwm_chip, reg_offset[i]);
++		value &= ~(0xf << PWM_DIV_M_SHIFT | 0x3 << PWM_CLK_SRC_SHIFT |
++			   0x1 << (PWM_BYPASS_SHIFT + (pwm_index[i] & 1)));
++		sunxi_pwm_writel(pwm_chip, reg_offset[i], value);
+ 	}
+ 
+ 	clk = sunxi_pwm_config_clk(pwm_chip, pwm_device, duty_ns, period_ns, SUNXI_PWM_DUAL);
+-- 
+2.43.0
+

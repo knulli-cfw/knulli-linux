@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Mon, 14 Dec 2026 12:00:00 +0000
+Subject: [PATCH] power: axp2202-battery: mcu_pwr for the anbernic rgb led mcu
+
+---
+ bsp/drivers/power/supply/axp2202_battery.c | 80 +++++++++++++++++++++++++++++-
+ 1 file changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/bsp/drivers/power/supply/axp2202_battery.c b/bsp/drivers/power/supply/axp2202_battery.c
+index 423ee81d1..97bd47117 100644
+--- a/bsp/drivers/power/supply/axp2202_battery.c
++++ b/bsp/drivers/power/supply/axp2202_battery.c
+@@ -31,6 +31,7 @@
+ 
+ #include <linux/err.h>
+ #include "axp2202_charger.h"
++#include <linux/gpio/consumer.h>
+ 
+ #define DIVIDE_BY_64(n) (((n) >> 6) << 6)
+ 
+@@ -48,6 +49,71 @@ struct axp2202_bat_power {
+ 	struct wakeup_source       *bat_qc_temp_ws;
+ 
+ 	int                        bat_qc_temp_set_limit;
++	/* Anbernic RGB boards: power of the LED MCU on uart5 (mcu-pwr-gpios) */
++	struct gpio_descs         *mcu_pwr;
++	bool                       mcu_on;
++};
++
++static void axp2202_mcu_pwr_set(struct axp2202_bat_power *bat_power, bool on)
++{
++	int i;
++
++	if (!bat_power->mcu_pwr)
++		return;
++	for (i = 0; i < bat_power->mcu_pwr->ndescs; i++)
++		gpiod_set_value_cansleep(bat_power->mcu_pwr->desc[i], on);
++}
++
++/* the vendor 4.9 ABI silkyrgb uses: /sys/class/power_supply/axp2202-battery/mcu_pwr */
++static ssize_t mcu_pwr_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	struct axp2202_bat_power *bat_power =
++		power_supply_get_drvdata(to_power_supply(dev));
++
++	return sprintf(buf, "%d\n", bat_power->mcu_on);
++}
++
++static ssize_t mcu_pwr_store(struct device *dev, struct device_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct axp2202_bat_power *bat_power =
++		power_supply_get_drvdata(to_power_supply(dev));
++	bool on;
++
++	if (!bat_power->mcu_pwr)
++		return -ENODEV;
++	if (kstrtobool(buf, &on))
++		return -EINVAL;
++	bat_power->mcu_on = on;
++	axp2202_mcu_pwr_set(bat_power, on);
++	return count;
++}
++static DEVICE_ATTR_RW(mcu_pwr);
++
++static struct attribute *axp2202_bat_attrs[] = {
++	&dev_attr_mcu_pwr.attr,
++	NULL,
++};
++
++static umode_t axp2202_bat_attr_visible(struct kobject *kobj,
++					struct attribute *attr, int n)
++{
++	struct device *dev = kobj_to_dev(kobj);
++	struct axp2202_bat_power *bat_power =
++		power_supply_get_drvdata(to_power_supply(dev));
++
++	return bat_power && bat_power->mcu_pwr ? attr->mode : 0;
++}
++
++static const struct attribute_group axp2202_bat_attr_group = {
++	.attrs = axp2202_bat_attrs,
++	.is_visible = axp2202_bat_attr_visible,
++};
++
++static const struct attribute_group *axp2202_bat_attr_groups[] = {
++	&axp2202_bat_attr_group,
++	NULL,
+ };
+ 
+ static enum power_supply_property axp2202_bat_props[] = {
+@@ -1794,8 +1860,17 @@ static int axp2202_battery_probe(struct platform_device *pdev)
+ 		goto err;
+ 	}
+ 
++	bat_power->mcu_pwr = devm_gpiod_get_array_optional(&pdev->dev,
++							   "mcu-pwr", GPIOD_OUT_LOW);
++	if (IS_ERR(bat_power->mcu_pwr)) {
++		dev_warn(&pdev->dev, "mcu-pwr-gpios: %ld\n",
++			 PTR_ERR(bat_power->mcu_pwr));
++		bat_power->mcu_pwr = NULL;
++	}
++
+ 	psy_cfg.of_node = pdev->dev.of_node;
+ 	psy_cfg.drv_data = bat_power;
++	psy_cfg.attr_grp = axp2202_bat_attr_groups;
+ 
+ 	bat_power->bat_supply = devm_power_supply_register(bat_power->dev,
+ 			&axp2202_bat_desc, &psy_cfg);
+@@ -1966,7 +2041,7 @@ static void axp2202_bat_shutdown(struct platform_device *pdev)
+ 	}
+ 
+ 	axp2202_charger_ichg_set(bat_power, bat_power->dts_info.pmu_shutdown_chgcur);
+-
++	axp2202_mcu_pwr_set(bat_power, false);
+ }
+ 
+ static int axp2202_bat_suspend(struct platform_device *pdev, pm_message_t state)
+@@ -1986,6 +2061,8 @@ static int axp2202_bat_suspend(struct platform_device *pdev, pm_message_t state)
+ 	}
+ 	axp2202_charger_ichg_set(bat_power, bat_power->dts_info.pmu_suspend_chgcur);
+ 	axp2202_bat_virq_dts_set(bat_power, false);
++	/* LEDs off while asleep; mcu_on is kept for the resume */
++	axp2202_mcu_pwr_set(bat_power, false);
+ 	return 0;
+ }
+ 
+@@ -2008,6 +2085,7 @@ static int axp2202_bat_resume(struct platform_device *pdev)
+ 	}
+ 	axp2202_charger_ichg_set(bat_power, bat_power->dts_info.pmu_runtime_chgcur);
+ 	axp2202_bat_virq_dts_set(bat_power, true);
++	axp2202_mcu_pwr_set(bat_power, bat_power->mcu_on);
+ 	return 0;
+ }
+ 

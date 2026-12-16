@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:03:55 +0000
+Subject: [PATCH] h700:
+ 0019-disp2-hdmi-enable-the-tcon-tv-bus-before-selecting-the-ddc-pad
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/de/disp_hdmi.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_hdmi.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_hdmi.c
+index 763919ad2..dc4a9fb33 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_hdmi.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_hdmi.c
+@@ -267,6 +267,12 @@ void disp_hdmi_pad_sel(unsigned int pad_sel)
+ 		return;
+ 	}
+ 
++	/* the pad select lives in the tcon tv registers: they are only
++	 * reachable once its bus clock is gated on and the reset released */
++	if (hdmip->rst_bus_clk && reset_control_deassert(hdmip->rst_bus_clk))
++		pr_err("deassert tcon tv reset failed\n");
++	if (hdmip->bus_clk && !__clk_is_enabled(hdmip->bus_clk))
++		clk_prepare_enable(hdmip->bus_clk);
+ 	if (hdmip->clk) {
+ 		if (!__clk_is_enabled(hdmip->clk))
+ 			clk_prepare_enable(hdmip->clk);
+-- 
+2.43.0
+

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:06:37 +0000
+Subject: [PATCH] h700: 0014-regulator-axp2101-set-reg_data-before-registering
+ (ported)
+
+---
+ .../power/regulator/axp2101-regulator.c        | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/bsp/drivers/power/regulator/axp2101-regulator.c b/bsp/drivers/power/regulator/axp2101-regulator.c
+index a8408c9cb..4dc05ef3f 100644
+--- a/bsp/drivers/power/regulator/axp2101-regulator.c
++++ b/bsp/drivers/power/regulator/axp2101-regulator.c
+@@ -1311,7 +1311,8 @@ static int axp20x_regulator_parse_dt(struct platform_device *pdev)
+ 
+ static int axp20x_set_dcdc_workmode(struct regulator_dev *rdev, int id, u32 workmode)
+ {
+-	struct axp20x_dev *axp20x = rdev_get_drvdata(rdev);
++	/* drvdata holds the delays, the mfd device is the parent */
++	struct axp20x_dev *axp20x = dev_get_drvdata(rdev->dev.parent);
+ 	unsigned int reg = AXP20X_DCDC_MODE;
+ 	unsigned int mask;
+ 
+@@ -1549,6 +1550,14 @@ static int axp2101_regulator_probe(struct platform_device *pdev)
+ 			desc = new_desc;
+ 		}
+ 
++		/* registering already asks set_voltage_time_sel, which reads drvdata */
++		rdev_data = devm_kzalloc(&pdev->dev, sizeof(*rdev_data), GFP_KERNEL);
++		if (!rdev_data) {
++			PMIC_DEV_ERR(&pdev->dev, "rdev_data kzalloc error %s\n", regulators[i].name);
++			return -ENOMEM;
++		}
++		config.driver_data = rdev_data;
++
+ 		rdev = devm_regulator_register(&pdev->dev, desc, &config);
+ 		if (IS_ERR(rdev)) {
+ 			PMIC_DEV_ERR(&pdev->dev, "Failed to register %s\n",
+@@ -1557,11 +1566,6 @@ static int axp2101_regulator_probe(struct platform_device *pdev)
+ 			return PTR_ERR(rdev);
+ 		}
+ 
+-		rdev_data = devm_kzalloc(&pdev->dev, sizeof(*rdev_data), GFP_KERNEL);
+-		if (!rdev_data) {
+-			PMIC_DEV_ERR(&pdev->dev, "rdev_data kzalloc error %s\n", regulators[i].name);
+-			return -ENOMEM;
+-		}
+ 		if (!of_property_read_u32(rdev->dev.of_node,
+ 				"regulator-step-delay-us", &dval))
+ 			rdev_data->rdev_delay.step = dval;
+@@ -1574,8 +1578,6 @@ static int axp2101_regulator_probe(struct platform_device *pdev)
+ 		else
+ 			rdev_data->rdev_delay.final = 0;
+ 
+-		rdev->reg_data = rdev_data;
+-
+ #if IS_ENABLED(CONFIG_ARCH_SUN55IW3)
+ 		of_property_read_string(rdev->dev.of_node, "regulator-name", &axp_reg_name);
+ 		snprintf(rdev_data->consumer_name, MAX_NAME_LEN, "%s", axp_reg_name);
+-- 
+2.43.0
+

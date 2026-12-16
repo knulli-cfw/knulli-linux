@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:04:40 +0000
+Subject: [PATCH] h700:
+ 0023-disp2-anbernic-panel-keep-the-panel-the-boot-loader-initialised
+
+---
+ .../sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c  | 42 +++++++++++++++----
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c b/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
+index d24d40d73..89fbedc54 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
+@@ -293,17 +293,45 @@ static void LCD_bl_close(u32 sel)
+ 	sunxi_lcd_pwm_disable(sel);
+ }
+ 
++/*
++ * knulli's U-Boot brings the panel up for its logo and then marks the
++ * kernel's lcd0 node "knulli,panel-ready".  The first open skips the reset
++ * pulse, which would blank the logo for most of a second, but still sends
++ * the init table: some panels (CubeXX, RG34XX-SP) lose their setup while
++ * disp2 re-initialises the tcon, and resending it to a configured panel only
++ * rewrites the same registers.  Later opens (resume, a panel switched at
++ * runtime) run the whole sequence.
++ */
++static bool anbernic_panel_ready_once(void)
++{
++	static bool checked;
++	struct device_node *np;
++	bool ready;
++
++	if (checked)
++		return false;
++	checked = true;
++	np = disp_sys_lcd0_node();
++	ready = np && of_property_read_bool(np, "knulli,panel-ready");
++	of_node_put(np);
++	if (ready)
++		pr_info("fog_fj035fhd05_v1: panel initialised by the boot loader\n");
++	return ready;
++}
++
+ static void LCD_panel_init(u32 sel)
+ {
+ 	const struct anbernic_panel *p = anbernic_panel_lookup(sel);
+ 
+-	/* the vendor's reset pulse */
+-	sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 1);
+-	sunxi_lcd_delay_ms(15);
+-	sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 0);
+-	sunxi_lcd_delay_ms(50);
+-	sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 1);
+-	sunxi_lcd_delay_ms(100);
++	if (!anbernic_panel_ready_once()) {
++		/* the vendor's reset pulse */
++		sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 1);
++		sunxi_lcd_delay_ms(15);
++		sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 0);
++		sunxi_lcd_delay_ms(50);
++		sunxi_lcd_gpio_set_value(sel, GPIO_RESET, 1);
++		sunxi_lcd_delay_ms(100);
++	}
+ 
+ 	/* the table ends with exit sleep, its delay and display on */
+ 	anbernic_run_cmds(sel, p->cmds, p->cmds_len);
+-- 
+2.43.0
+

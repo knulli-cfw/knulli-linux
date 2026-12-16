@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:28:40 +0000
+Subject: [PATCH] aw_drm: iommus flag 0 = translate from the first enable,
+ after a reset drops the boot loader's layers
+
+---
+ .../boot/dts/allwinner/sun50iw9-drm.dtsi      |  2 +-
+ .../hardware/lowlevel_de/sunxi_de.c           | 24 +++++++++++++++++++
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+index 9230ff0b3..ceb75f698 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+@@ -11,7 +11,7 @@ sunxi_drm: sunxi-drm {
+ 
+ 		de: de@1000000 {
+ 			compatible = "allwinner,display-engine-v330";
+-			iommus = <&mmu_aw 0 1>;
++			iommus = <&mmu_aw 0 0>;	/* translation on at first enable */
+ 			reg = <0x0 0x01000000 0x0 0x400000>;
+ 			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&ccu CLK_DE>, <&ccu CLK_BUS_DE>;
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
+index bb4663c4d..0ad23ee3e 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
+@@ -46,6 +46,8 @@
+ #include "sunxi_drm_debug.h"
+ #include "sunxi_drm_trace.h"
+ 
++void sunxi_enable_device_iommu(unsigned int master_id, bool flag);
++
+ #define CHANNEL_MAX			(6)
+ #define DE_BLOCK_SIZE			(256000)
+ 
+@@ -143,6 +145,8 @@ struct sunxi_display_engine {
+ 	struct sunxi_de_wb wb;
+ 	struct de_top_handle *top_hdl;
+ 	unsigned int chn_cfg_mode;
++	int iommu_late_master;	/* iommus flag 0: translation off until first enable */
++	bool iommu_late_on;
+ 	unsigned char display_out_cnt;
+ 	struct sunxi_de_out *display_out;
+ 	struct de_reg_buffer reg;
+@@ -923,6 +927,15 @@ int sunxi_de_enable(struct sunxi_de_out *hwde,
+ 		return -1;
+ 	}
+ 
++	/* drop the boot loader's layers (physical addresses), then translate */
++	if (engine->iommu_late_master >= 0 && !engine->iommu_late_on) {
++		reset_control_assert(engine->rst_bus_de);
++		udelay(10);
++		reset_control_deassert(engine->rst_bus_de);
++		sunxi_enable_device_iommu(engine->iommu_late_master, true);
++		engine->iommu_late_on = true;
++	}
++
+ 	pm_runtime_get_sync(hwde->dev);
+ 
+ 	hwde->output_info.width = cfg->width;
+@@ -1073,6 +1086,17 @@ static int sunxi_de_parse_dts(struct device *dev,
+ 		DRM_INFO("[SUNXI-DE] chn_cfg_mode not found, used def val\n");
+ 	}
+ 
++	engine->iommu_late_master = -1;
++	{
++		struct of_phandle_args args;
++
++		if (!of_parse_phandle_with_args(node, "iommus", "#iommu-cells", 0, &args)) {
++			if (args.args_count > 1 && !args.args[1])
++				engine->iommu_late_master = args.args[0];
++			of_node_put(args.np);
++		}
++	}
++
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

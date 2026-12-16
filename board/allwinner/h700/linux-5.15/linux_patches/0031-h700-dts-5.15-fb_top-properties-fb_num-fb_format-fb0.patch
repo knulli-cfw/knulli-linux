@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:32:32 +0000
+Subject: [PATCH] h700: dts: 5.15 fb_top properties (fb_num, fb_format,
+ fb0_map)
+
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+index cf94cb4db..c6c821e47 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+@@ -2738,6 +2738,12 @@ &disp {
+ 	fb1_height = <0x00>;
+ 	chn_cfg_mode = <0x01>;
+ 	disp_para_zone = <0x01>;
++	/* 5.15 fb_top: one fb on disp0 ui channel 1, sized from the panel */
++	fb_num = <1>;
++	fb_format = <0>;
++	fb0_map = <0 1 0 16>;
++	fb0_width = <0>;
++	fb0_height = <0>;
+ };
+ 
+ &lcd0 {
+-- 
+2.43.0
+

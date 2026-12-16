@@ -125,6 +125,16 @@ define KNULLI_CONFIGGEN_INSTALL_STAGING_CMDS
         $(STAGING_DIR)/usr/share/knulli/configgen/configgen-defaults-arch.yml
 endef
 
+# h700 (AW_DRM + mali-libs): no threaded video, PPSSPP on Vulkan
+ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_H700)$(BR2_PACKAGE_MALI_LIBS),yy)
+define KNULLI_CONFIGGEN_H700_DEFAULTS
+    sed -i 's/^\(    video_threaded:\).*/\1 false/' \
+        $(TARGET_DIR)/usr/share/knulli/configgen/configgen-defaults-arch.yml
+    printf 'psp:\n  options:\n    gfxbackend: vulkan\n' >> \
+        $(TARGET_DIR)/usr/share/knulli/configgen/configgen-defaults-arch.yml
+endef
+endif
+
 define KNULLI_CONFIGGEN_CONFIGS
     mkdir -p $(TARGET_DIR)/usr/share/knulli/configgen
     cp -pr $(BR2_EXTERNAL_KNULLI_PATH)/package/system/knulli-configgen/data \
@@ -133,6 +143,7 @@ define KNULLI_CONFIGGEN_CONFIGS
         $(TARGET_DIR)/usr/share/knulli/configgen/configgen-defaults.yml
     cp $(BR2_EXTERNAL_KNULLI_PATH)/package/system/knulli-configgen/configs/configgen-defaults-$(KNULLI_CONFIGGEN_SYSTEM).yml \
         $(TARGET_DIR)/usr/share/knulli/configgen/configgen-defaults-arch.yml
+    $(KNULLI_CONFIGGEN_H700_DEFAULTS)
     cp $(BR2_EXTERNAL_KNULLI_PATH)/package/system/knulli-configgen/scripts/call_achievements_hooks.sh \
         $(TARGET_DIR)/usr/share/knulli/configgen/
     # pad combos for standalone emulators the drop does not carry a mapping for

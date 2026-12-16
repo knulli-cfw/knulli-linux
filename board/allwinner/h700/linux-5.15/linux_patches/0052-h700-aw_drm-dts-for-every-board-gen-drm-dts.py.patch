@@ -1,0 +1,728 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] h700: aw_drm dts for every board and the first-boot select (gen-drm-dts.py)
+
+---
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-drm.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-drm.dtsi
+new file mode 100644
+index 000000000..aa2786d59
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-drm.dtsi
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* anbernic h700 panels on AW_DRM: 3-wire spi init (lcd_gpio_0..4 in disp2) */
++#include "sun50iw9-drm.dtsi"
++
++&disp {
++	status = "disabled";
++};
++
++&panel_rgb {
++	anbernic,sck-gpios = <&pio 8 9 GPIO_ACTIVE_HIGH>;	/* PI9 */
++	anbernic,mosi-gpios = <&pio 8 10 GPIO_ACTIVE_HIGH>;	/* PI10 */
++	anbernic,cs-gpios = <&pio 8 8 GPIO_ACTIVE_HIGH>;	/* PI8, raw level */
++	anbernic,reset-gpios = <&pio 8 14 GPIO_ACTIVE_HIGH>;	/* PI14, raw level */
++	anbernic,power-gpios = <&pio 8 15 GPIO_ACTIVE_HIGH>;	/* PI15 */
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx-drm.dts
+new file mode 100644
+index 000000000..b6645b1a0
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx-drm.dts
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg-cubexx on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg-cubexx.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <0>;
++	hv-sync-polarity = <0>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rgcubexx";
++
++	display-timings {
++		native-mode = <&rg_cubexx_timing>;
++
++		rg_cubexx_timing: timing0 {
++			clock-frequency = <48000000>;
++			hactive = <720>;
++			vactive = <720>;
++			hfront-porch = <294>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <15>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <0>;
++			vsync-active = <0>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp-drm.dts
+new file mode 100644
+index 000000000..f53d579f4
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg-sp on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg-sp.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <1>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg34xx-sp-old", "rg34xx-sp-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg_sp_timing>;
++
++		rg_sp_timing: timing0 {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx-drm.dts
+new file mode 100644
+index 000000000..8857dbff8
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx-drm.dts
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg28xx on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg28xx.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <0>;
++	hv-sync-polarity = <0>;
++	lcd-frm = <0>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg28xx";
++
++	display-timings {
++		native-mode = <&rg28xx_timing>;
++
++		rg28xx_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <480>;
++			vactive = <640>;
++			hfront-porch = <50>;
++			hback-porch = <50>;
++			hsync-len = <6>;
++			vfront-porch = <20>;
++			vback-porch = <20>;
++			vsync-len = <6>;
++			hsync-active = <0>;
++			vsync-active = <0>;
++		};
++	};
++};
++
++/* no hdmi on this board */
++&dtv0 {
++	status = "disabled";
++};
++
++&hdmi {
++	status = "disabled";
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-drm.dts
+new file mode 100644
+index 000000000..f5ec5c8f5
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg34xx on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg34xx.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <1>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg34xx-old", "rg34xx-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg34xx_timing>;
++
++		rg34xx_timing: timing0 {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp-drm.dts
+new file mode 100644
+index 000000000..511f1a3d6
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg34xx-sp on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg34xx-sp.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <1>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <0>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg34xx-sp-old", "rg34xx-sp-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg34xx_sp_timing>;
++
++		rg34xx_sp_timing: timing0 {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h-drm.dts
+new file mode 100644
+index 000000000..19ea1b87a
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg35xx-h on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg35xx-h.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg35xx-h-old", "rg35xx-h-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg35xx_h_timing>;
++
++		rg35xx_h_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
+index 08cb71ab2..43f818b65 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
+@@ -1,11 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+-/* rg35xx-plus on AW_DRM (test); panel controller init is left to u-boot */
++/* rg35xx-plus on AW_DRM (gen-drm-dts.py) */
+ #include "sun50i-h700-anbernic-rg35xx-plus.dts"
+-#include "sun50iw9-drm.dtsi"
+-
+-&disp {
+-	status = "disabled";
+-};
++#include "sun50i-h700-anbernic-drm.dtsi"
+ 
+ &rgb0 {
+ 	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
+@@ -15,6 +11,9 @@ &rgb0 {
+ };
+ 
+ &panel_rgb {
++	anbernic,panel-init = "rg35xx-plus-old", "rg35xx-plus-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
+ 	display-timings {
+ 		native-mode = <&rg35xx_plus_timing>;
+ 
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro-drm.dts
+new file mode 100644
+index 000000000..21f03ac4a
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg35xx-pro on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg35xx-pro.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg35xx-h-old", "rg35xx-h-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg35xx_pro_timing>;
++
++		rg35xx_pro_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <34>;
++			vback-porch = <10>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp-drm.dts
+new file mode 100644
+index 000000000..32cbb2c73
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg35xx-sp on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg35xx-sp.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg35xx-sp-old", "rg35xx-sp-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg35xx_sp_timing>;
++
++		rg35xx_sp_timing: timing0 {
++			clock-frequency = <48000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <726>;
++			hback-porch = <40>;
++			hsync-len = <8>;
++			vfront-porch = <38>;
++			vback-porch = <44>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h-drm.dts
+new file mode 100644
+index 000000000..a09eb8e9e
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg40xx-h on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg40xx-h.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg40xx-old", "rg40xx-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg40xx_h_timing>;
++
++		rg40xx_h_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <27>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v-drm.dts
+new file mode 100644
+index 000000000..760ca9954
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v-drm.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg40xx-v on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-rg40xx-v.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	anbernic,panel-init = "rg40xx-old", "rg40xx-boe";
++	anbernic,id-gpios = <&pio 4 6 GPIO_ACTIVE_HIGH>;
++
++	display-timings {
++		native-mode = <&rg40xx_v_timing>;
++
++		rg40xx_v_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <27>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select-drm.dts
+new file mode 100644
+index 000000000..99ea6f2ae
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select-drm.dts
+@@ -0,0 +1,258 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* select on AW_DRM (gen-drm-dts.py) */
++#include "sun50i-h700-anbernic-select.dts"
++#include "sun50i-h700-anbernic-drm.dtsi"
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++/* first boot: knulli-devsel switches these at runtime (anbernic_panel) */
++&panel_rgb {
++	anbernic,panel-init = "rg35xx-plus-old";
++
++	display-timings {
++		native-mode = <&rg35xx_plus_old>;
++
++		rg35xx_plus_old: rg35xx-plus-old {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg35xx_plus_boe: rg35xx-plus-boe {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg35xx_h_old: rg35xx-h-old {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg35xx_h_boe: rg35xx-h-boe {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg35xx_sp_old: rg35xx-sp-old {
++			clock-frequency = <48000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <726>;
++			hback-porch = <40>;
++			hsync-len = <8>;
++			vfront-porch = <38>;
++			vback-porch = <44>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg35xx_sp_boe: rg35xx-sp-boe {
++			clock-frequency = <48000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <726>;
++			hback-porch = <40>;
++			hsync-len = <8>;
++			vfront-porch = <38>;
++			vback-porch = <44>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg40xx_old: rg40xx-old {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <27>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg40xx_boe: rg40xx-boe {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <27>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <2>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg34xx_old: rg34xx-old {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <1>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg34xx_boe: rg34xx-boe {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <1>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <1>;
++		};
++
++		rg34xx_sp_old: rg34xx-sp-old {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <1>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <0>;
++		};
++
++		rg34xx_sp_boe: rg34xx-sp-boe {
++			clock-frequency = <26000000>;
++			hactive = <720>;
++			vactive = <480>;
++			hfront-porch = <54>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <36>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++			hv-clk-phase = <1>;
++			hv-sync-polarity = <3>;
++			lcd-frm = <0>;
++		};
++
++		rgcubexx: rgcubexx {
++			clock-frequency = <48000000>;
++			hactive = <720>;
++			vactive = <720>;
++			hfront-porch = <294>;
++			hback-porch = <44>;
++			hsync-len = <2>;
++			vfront-porch = <15>;
++			vback-porch = <15>;
++			vsync-len = <5>;
++			hsync-active = <0>;
++			vsync-active = <0>;
++			hv-clk-phase = <0>;
++			hv-sync-polarity = <0>;
++			lcd-frm = <1>;
++		};
++
++		rg28xx: rg28xx {
++			clock-frequency = <24000000>;
++			hactive = <480>;
++			vactive = <640>;
++			hfront-porch = <50>;
++			hback-porch = <50>;
++			hsync-len = <6>;
++			vfront-porch = <20>;
++			vback-porch = <20>;
++			vsync-len = <6>;
++			hsync-active = <0>;
++			vsync-active = <0>;
++			hv-clk-phase = <0>;
++			hv-sync-polarity = <0>;
++			lcd-frm = <0>;
++		};
++	};
++};
+-- 
+2.43.0

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:04:39 +0000
+Subject: [PATCH] h700:
+ 0015-disp2-wait-for-pinctrl-before-the-cold-boot-lcd-enable
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.c | 46 +++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+index 4ec1f2bc6..387ed650f 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+@@ -19,6 +19,7 @@
+ #include <linux/sunxi_dramfreq.h>
+ #endif
+ #include <linux/version.h>
++#include <linux/of_platform.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/reset.h>
+ #include <linux/dma-heap.h>
+@@ -2026,6 +2027,40 @@ int disp_device_set_config(struct disp_init_para *init,
+ 		return bsp_disp_device_set_config(screen_id, &config);
+ }
+ 
++/*
++ * On a cold boot start_work enables the lcd: pin config, the panel's gpios,
++ * the backlight.  On sun50iw9 the pio driver comes up later than disp (its
++ * probe defers until other drivers have bound), so all of that would fail
++ * silently and the screen would stay dark until the next open flow.  Wait
++ * for pinctrl, but without holding the workqueue: other init code flushes
++ * it, and pinctrl only re-probes once those drivers bind.
++ */
++static bool disp_pinctrl_ready(void)
++{
++	struct device_node *np;
++	struct platform_device *pio;
++	bool ready;
++
++	np = of_find_compatible_node(NULL, NULL, "allwinner,sun50iw9-pinctrl");
++	if (!np)
++		return true;
++	pio = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pio)
++		return false;
++	ready = pio->dev.driver != NULL;
++	put_device(&pio->dev);
++	return ready;
++}
++
++static void start_work(struct work_struct *work);
++static void start_retry(struct work_struct *work)
++{
++	start_work(&g_disp_drv.start_work);
++}
++static DECLARE_DELAYED_WORK(start_retry_work, start_retry);
++static int start_retries;
++
+ static void start_work(struct work_struct *work)
+ {
+ 	int num_screens;
+@@ -2039,6 +2074,17 @@ static void start_work(struct work_struct *work)
+ 		msleep(20);
+ 	}
+ 	if (count >= 5)
++	if (g_disp_drv.para.boot_info.sync == 0 && !disp_pinctrl_ready() &&
++	    start_retries < 400) {
++		start_retries++;
++		schedule_delayed_work(&start_retry_work, msecs_to_jiffies(50));
++		return;
++	}
++	if (start_retries) {
++		pr_info("%s: waited %d ms for pinctrl\n", __func__,
++			start_retries * 50);
++		start_retries = 0;
++	}
+ 		DE_WARN("timeout\n");
+ 
+ 	for (screen_id = 0; screen_id < num_screens; screen_id++) {
+-- 
+2.43.0
+

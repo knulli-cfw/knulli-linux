@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:04:40 +0000
+Subject: [PATCH] h700: 0027-disp2-lcd-dark-across-the-cold-boot-re-init
+
+---
+ .../video/sunxi/disp2/disp/de/disp_lcd.c       | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
+index 4a3e79ccd..e17dc9c4c 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
+@@ -882,6 +882,15 @@ static s32 lcd_clk_config(struct disp_device *lcd)
+ 	}
+ 	dsi_rate = pll_rate / clk_info.dsi_div;
+ 
++	/* U-Boot leaves the tcon on pll-video0-4x, which cannot go below 288 MHz */
++	if (lcdp->clk_parent &&
++	    !strcmp(__clk_get_name(lcdp->clk_parent), "pll-video0-4x")) {
++		struct clk *p = clk_get_parent(lcdp->clk_parent);
++
++		if (p && !clk_set_parent(lcdp->clk_tcon_lcd, p))
++			lcdp->clk_parent = p;
++	}
++
+ 	if (lcdp->clk_parent) {
+ 		clk_set_rate(lcdp->clk_parent, pll_rate);
+ 		pll_rate_set = clk_get_rate(lcdp->clk_parent);
+@@ -2271,6 +2280,15 @@ static s32 disp_lcd_enable(struct disp_device *lcd)
+ 		lcdp->lcd_panel_fun.cfg_open_flow(lcd->disp);
+ 	else
+ 		DE_WARN("lcd_panel_fun[%d].cfg_open_flow is NULL\n", lcd->disp);
++	/* dark until the open flow's backlight step: the re-init stops the tcon */
++	if (lcdp->panel_info.lcd_pwm_used) {
++		if (!lcdp->pwm_info.dev)
++			lcdp->pwm_info.dev =
++				disp_sys_pwm_request(lcdp->panel_info.lcd_pwm_ch);
++		lcdp->pwm_info.duty_ns = 0;
++		disp_sys_pwm_config(lcdp->pwm_info.dev, 0,
++				    lcdp->pwm_info.period_ns);
++	}
+ 
+ 	for (i = 0; i < lcdp->open_flow.func_num; i++) {
+ 		if (lcdp->open_flow.func[i].func) {
+-- 
+2.43.0
+

@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:24:27 +0000
+Subject: [PATCH] h700: aw_drm dts (de 3.3 -> tcon_lcd0 -> rgb0 -> panel), rgb
+ hv clk phase/polarity/frm from dt
+
+---
+ .../sun50i-h700-anbernic-rg35xx-plus-drm.dts  |  35 +++++
+ .../boot/dts/allwinner/sun50iw9-drm.dtsi      | 146 ++++++++++++++++++
+ bsp/drivers/drm/sunxi_drm_rgb.c               |   5 +
+ 3 files changed, 186 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
+new file mode 100644
+index 000000000..08cb71ab2
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus-drm.dts
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* rg35xx-plus on AW_DRM (test); panel controller init is left to u-boot */
++#include "sun50i-h700-anbernic-rg35xx-plus.dts"
++#include "sun50iw9-drm.dtsi"
++
++&disp {
++	status = "disabled";
++};
++
++&rgb0 {
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	hv-clk-phase = <2>;
++	hv-sync-polarity = <3>;
++	lcd-frm = <1>;
++};
++
++&panel_rgb {
++	display-timings {
++		native-mode = <&rg35xx_plus_timing>;
++
++		rg35xx_plus_timing: timing0 {
++			clock-frequency = <24000000>;
++			hactive = <640>;
++			vactive = <480>;
++			hfront-porch = <84>;
++			hback-porch = <26>;
++			hsync-len = <20>;
++			vfront-porch = <25>;
++			vback-porch = <11>;
++			vsync-len = <4>;
++			hsync-active = <1>;
++			vsync-active = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+new file mode 100644
+index 000000000..9230ff0b3
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/* sun50iw9 (h616/h700) display pipeline for AW_DRM: DE 3.3 -> tcon_lcd0 -> rgb0 */
++
++/ {
++	soc@3000000 {
++		sunxi_drm: sunxi-drm {
++			compatible = "allwinner,sunxi-drm";
++			fb_base = <0>;
++			status = "okay";
++		};
++
++		de: de@1000000 {
++			compatible = "allwinner,display-engine-v330";
++			iommus = <&mmu_aw 0 1>;
++			reg = <0x0 0x01000000 0x0 0x400000>;
++			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_DE>, <&ccu CLK_BUS_DE>;
++			clock-names = "clk_de", "clk_bus_de";
++			resets = <&ccu RST_BUS_DE>;
++			reset-names = "rst_bus_de";
++			chn_cfg_mode = <1>;
++			status = "okay";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				disp0: port@0 {
++					reg = <0>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					disp0_out_tcon0: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&tcon0_in_disp0>;
++					};
++				};
++			};
++		};
++
++		vo0: vo0@6510000 {
++			compatible = "allwinner,tcon-top0";
++			reg = <0x0 0x06510000 0x0 0x1000>;
++			clocks = <&ccu CLK_BUS_DISPLAY_IF_TOP>;
++			clock-names = "clk_bus_dpss_top";
++			resets = <&ccu RST_BUS_DISPLAY_IF_TOP>;
++			reset-names = "rst_bus_dpss_top";
++			status = "okay";
++		};
++
++		dlcd0: tcon0@6511000 {
++			compatible = "allwinner,tcon-lcd";
++			reg = <0x0 0x06511000 0x0 0x1000>;
++			interrupts = <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_TCON_LCD0>, <&ccu CLK_BUS_TCON_LCD0>;
++			clock-names = "clk_tcon", "clk_bus_tcon";
++			resets = <&ccu RST_BUS_TCON_LCD0>;
++			reset-names = "rst_bus_tcon";
++			top = <&vo0>;
++			status = "okay";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				tcon0_in: port@0 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <0>;
++
++					tcon0_in_disp0: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&disp0_out_tcon0>;
++					};
++				};
++
++				tcon0_out: port@1 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <1>;
++
++					tcon0_out_rgb0: endpoint@3 {
++						reg = <3>;
++						remote-endpoint = <&rgb0_in_tcon0>;
++					};
++				};
++			};
++		};
++
++		rgb0: rgb0@0001000 {
++			compatible = "allwinner,rgb0";
++			reg = <0>;
++			pinctrl-names = "active", "sleep";
++			pinctrl-0 = <&v_rgb24_0>;
++			pinctrl-1 = <&v_rgb24_1>;
++			status = "okay";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				rgb0_in: port@0 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <0>;
++
++					rgb0_in_tcon0: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&tcon0_out_rgb0>;
++					};
++				};
++
++				rgb0_out: port@1 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <1>;
++
++					rgb0_out_panel: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&panel_in_rgb0>;
++					};
++				};
++			};
++		};
++	};
++
++	panel_backlight: backlight {
++		compatible = "pwm-backlight";
++		pwms = <&pwm 0 20000 0>;
++		brightness-levels = <0 255>;
++		num-interpolated-steps = <255>;
++		default-brightness-level = <127>;
++	};
++
++	panel_rgb: panel {
++		compatible = "sunxi-rgb";
++		backlight = <&panel_backlight>;
++		status = "okay";
++
++		port {
++			panel_in_rgb0: endpoint {
++				remote-endpoint = <&rgb0_out_panel>;
++			};
++		};
++	};
++};
+diff --git a/bsp/drivers/drm/sunxi_drm_rgb.c b/bsp/drivers/drm/sunxi_drm_rgb.c
+index cab353e47..8462c9a7f 100644
+--- a/bsp/drivers/drm/sunxi_drm_rgb.c
++++ b/bsp/drivers/drm/sunxi_drm_rgb.c
+@@ -403,6 +403,11 @@ s32 sunxi_rgb_parse_dt(struct device *dev)
+ 		DRM_ERROR("fail to get rgb_pclk\n");
+ 	}
+ 
++	/* disp2 lcd_hv_clk_phase / lcd_hv_sync_polarity / lcd_frm */
++	of_property_read_u32(dev->of_node, "hv-clk-phase", &rgb->rgb_para.hv_clk_phase);
++	of_property_read_u32(dev->of_node, "hv-sync-polarity", &rgb->rgb_para.hv_sync_polarity);
++	of_property_read_u32(dev->of_node, "lcd-frm", (u32 *)&rgb->rgb_para.lcd_frm);
++
+ 	return 0;
+ }
+ static int sunxi_drm_rgb_bind(struct device *dev, struct device *master, void *data)
+-- 
+2.43.0
+

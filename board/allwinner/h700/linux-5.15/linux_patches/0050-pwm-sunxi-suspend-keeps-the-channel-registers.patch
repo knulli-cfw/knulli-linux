@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] pwm-sunxi: suspend keeps the channel registers (backlight inverted after resume)
+
+---
+ bsp/drivers/pwm/pwm-sunxi.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/bsp/drivers/pwm/pwm-sunxi.c b/bsp/drivers/pwm/pwm-sunxi.c
+index a702540f5..b30b1a9c4 100644
+--- a/bsp/drivers/pwm/pwm-sunxi.c
++++ b/bsp/drivers/pwm/pwm-sunxi.c
+@@ -94,6 +94,7 @@ struct sunxi_pwm_chip {
+ 	struct sunxi_pwm_hw_data *data;
+ 	u32 *regs_backup;
+ 	u32 *pm_regs_offset;
++	u32 ch_backup[16][3];	/* pair clock, pcr, ppr: lost in the suspend reset */
+ 	int irq;
+ 	int index;
+ 	wait_queue_head_t wait;
+@@ -254,12 +255,26 @@ static inline void sunxi_pwm_save_regs(struct sunxi_pwm_chip *chip)
+ 
+ 	for (i = 0; i < chip->data->pm_regs_num; i++)
+ 		chip->regs_backup[i] = readl(chip->base + chip->pm_regs_offset[i]);
++	for (i = 0; i < chip->pwm_chip.npwm && i < 16; i++) {
++		chip->ch_backup[i][0] = readl(chip->base + sunxi_pwm_regs[i >> 1]);
++		chip->ch_backup[i][1] = readl(chip->base + chip->data->pcr_base_offset +
++					      i * PWM_REG_UNIFORM_OFFSET);
++		chip->ch_backup[i][2] = readl(chip->base + chip->data->ppr_base_offset +
++					      i * PWM_REG_UNIFORM_OFFSET);
++	}
+ }
+ 
+ static inline void sunxi_pwm_restore_regs(struct sunxi_pwm_chip *chip)
+ {
+ 	int i;
+ 
++	for (i = 0; i < chip->pwm_chip.npwm && i < 16; i++) {
++		writel(chip->ch_backup[i][0], chip->base + sunxi_pwm_regs[i >> 1]);
++		writel(chip->ch_backup[i][1], chip->base + chip->data->pcr_base_offset +
++		       i * PWM_REG_UNIFORM_OFFSET);
++		writel(chip->ch_backup[i][2], chip->base + chip->data->ppr_base_offset +
++		       i * PWM_REG_UNIFORM_OFFSET);
++	}
+ 	for (i = 0; i < chip->data->pm_regs_num; i++)
+ 		writel(chip->regs_backup[i], chip->base + chip->pm_regs_offset[i]);
+ }
+-- 
+2.43.0
+

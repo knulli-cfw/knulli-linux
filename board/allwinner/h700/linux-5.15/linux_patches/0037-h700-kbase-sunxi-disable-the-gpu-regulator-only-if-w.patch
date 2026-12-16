@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:01:20 +0000
+Subject: [PATCH] h700: kbase sunxi: disable the gpu regulator only if we
+ enabled it
+
+---
+ .../platform/sunxi/mali_kbase_config_sunxi.c       | 14 ++++++++------
+ .../gpu/arm/midgard/platform/sunxi/platform.h      |  1 +
+ 2 files changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/mali_kbase_config_sunxi.c b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/mali_kbase_config_sunxi.c
+index 7e59168be..1cfb399ab 100644
+--- a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/mali_kbase_config_sunxi.c
++++ b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/mali_kbase_config_sunxi.c
+@@ -581,9 +581,10 @@ static int sunxi_pm_callback_power_on(struct kbase_device *kbdev)
+ #ifdef CONFIG_REGULATOR
+ 	if (sunxi_data->independent_power
+ 		&& !regulator_is_enabled(kbdev->regulators[0])) {
+-		if (regulator_enable(kbdev->regulators[0])) {
++		if (regulator_enable(kbdev->regulators[0]))
+ 			dev_err(kbdev->dev, "sunxi gpu enable regulator err...\n");
+-		}
++		else
++			sunxi_data->rglt_on = true;
+ 	}
+ #endif
+ #elif defined(CONFIG_ARCH_SUN50IW12)
+@@ -630,10 +631,11 @@ static void sunxi_pm_callback_power_off(struct kbase_device *kbdev)
+ 	sunxi_data->power_on = false;
+ #if defined(CONFIG_ARCH_SUN50IW9)
+ #ifdef CONFIG_REGULATOR
+-	if (sunxi_data->independent_power) {
+-		if (regulator_disable(kbdev->regulators[0])) {
+-			dev_err(kbdev->dev, "sunxi gpu enable regulator err...\n");
+-		}
++	if (sunxi_data->independent_power && sunxi_data->rglt_on) {
++		if (regulator_disable(kbdev->regulators[0]))
++			dev_err(kbdev->dev, "sunxi gpu disable regulator err...\n");
++		else
++			sunxi_data->rglt_on = false;
+ 	}
+ #endif
+ #elif defined(CONFIG_ARCH_SUN50IW12)
+diff --git a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/platform.h b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/platform.h
+index 7106e4d09..bfa6474ff 100644
+--- a/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/platform.h
++++ b/bsp/modules/gpu/mali-bifrost/driver/drivers/gpu/arm/midgard/platform/sunxi/platform.h
+@@ -47,6 +47,7 @@ struct sunxi_data {
+ 	bool sence_ctrl;
+ 	struct mutex sunxi_lock;
+ 	bool power_on;
++	bool rglt_on;	/* regulator_enable() is ours to undo */
+ 	bool clk_on;
+ 	unsigned long max_freq;
+ 	unsigned long max_u_volt;
+-- 
+2.43.0
+

@@ -1,0 +1,694 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:47:49 +0000
+Subject: [PATCH] h700: 0008+0026 on the 5.15 codec; sound DT props in 5.15
+ form, LINEOUT routes to the _PIN widgets
+
+---
+ .../sun50i-h700-anbernic-rg-cubexx.dts        |  12 +-
+ .../allwinner/sun50i-h700-anbernic-rg-sp.dts  |  12 +-
+ .../allwinner/sun50i-h700-anbernic-rg28xx.dts |  12 +-
+ .../sun50i-h700-anbernic-rg34xx-sp.dts        |  12 +-
+ .../allwinner/sun50i-h700-anbernic-rg34xx.dts |  12 +-
+ .../sun50i-h700-anbernic-rg35xx-h.dts         |  12 +-
+ .../sun50i-h700-anbernic-rg35xx-plus.dts      |  12 +-
+ .../sun50i-h700-anbernic-rg35xx-pro.dts       |  12 +-
+ .../sun50i-h700-anbernic-rg35xx-sp.dts        |  12 +-
+ .../sun50i-h700-anbernic-rg40xx-h.dts         |  12 +-
+ .../sun50i-h700-anbernic-rg40xx-v.dts         |  12 +-
+ .../allwinner/sun50i-h700-anbernic-select.dts |  12 +-
+ .../dts/allwinner/sun50i-h700-anbernic.dtsi   |   8 +-
+ arch/arm64/boot/dts/allwinner/sun50iw9.dtsi   |  74 ++++++------
+ .../sound/platform/snd_sun50iw9_codec.c       | 111 +++++++++++++++++-
+ .../sound/platform/snd_sun50iw9_codec.h       |  10 ++
+ 16 files changed, 232 insertions(+), 115 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx.dts
+index 884b078a2..34792154f 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-cubexx.dts
+@@ -382,12 +382,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp.dts
+index 881a5d3d6..ef0de1384 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg-sp.dts
+@@ -365,12 +365,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dts
+index 8b2b1e15a..eaf92f41d 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dts
+@@ -336,12 +336,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp.dts
+index 03535a366..a38bc76cb 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx-sp.dts
+@@ -366,12 +366,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx.dts
+index 1105e7bc5..45cc39606 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg34xx.dts
+@@ -337,12 +337,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h.dts
+index 66f9e315d..b3ae4740a 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-h.dts
+@@ -354,12 +354,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus.dts
+index ebfc0d5eb..f970749b4 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-plus.dts
+@@ -355,12 +355,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro.dts
+index cc4385fbe..45a5838d7 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-pro.dts
+@@ -354,12 +354,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
+index a67788a3c..d02d9a0d5 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
+@@ -356,12 +356,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h.dts
+index 640637b54..f4d027dd6 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-h.dts
+@@ -382,12 +382,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v.dts
+index 082f64635..fca01c63a 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg40xx-v.dts
+@@ -380,12 +380,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select.dts
+index 6012d3047..072502d5d 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-select.dts
+@@ -376,12 +376,12 @@ &btlpm {
+  * cldo1; PI3 is the headphone jack, high when a plug is in (kernel patch
+  * 0008 mutes the amplifier while it is). */
+ &codec {
+-	lineout_vol = <0x1f>;
+-	tx_hub_en;
+-	pa_pin_max = <1>;
+-	pa_pin_0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
+-	pa_pin_level_0 = <1>;
+-	pa_pin_msleep_0 = <100>;
++	lineout-vol = <0x1f>;
++	tx-hub-en;
++	pa-pin-max = <1>;
++	pa-pin-0 = <&pio 8 5 GPIO_ACTIVE_HIGH>; /* PI5 */
++	pa-pin-level-0 = <1>;
++	pa-pin-msleep-0 = <100>;
+ 	pa-supply = <&v_cldo1>;
+ 	hp-det-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>; /* PI3 */
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+index c6c821e47..092c03794 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+@@ -2864,10 +2864,10 @@ &ahub_dam_mach {
+ };
+ 
+ &ahub1_plat {
+-	tdm_num = <1>;
+-	tx_pin = <0>;
+-	rx_pin = <0>;
+-	dai_type = "hdmi";
++	tdm-num = <1>;
++	tx-pin = <0>;
++	rx-pin = <0>;
++	dai-type = "hdmi";
+ 	status = "okay";
+ };
+ 
+diff --git a/arch/arm64/boot/dts/allwinner/sun50iw9.dtsi b/arch/arm64/boot/dts/allwinner/sun50iw9.dtsi
+index 2cc3132ed..f19b0a091 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50iw9.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50iw9.dtsi
+@@ -1325,12 +1325,12 @@ codec:codec@5096000 {
+ 		codec_plat:codec_plat {
+ 			#sound-dai-cells = <0>;
+ 			compatible	= "allwinner,sunxi-snd-plat-aaudio";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <128>;
+-			dac_txdata	= <0x05096020>;
+-			adc_txdata	= <0x05096040>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <128>;
++			dac-txdata	= <0x05096020>;
++			adc-txdata	= <0x05096040>;
+ 			dmas		= <&dma 6>, <&dma 6>;
+ 			dma-names	= "tx", "rx";
+ 			status = "disabled";
+@@ -1341,8 +1341,8 @@ codec_mach:codec_mach {
+ 			soundcard-mach,name = "audiocodec";
+ 			soundcard-mach,playback-only;
+ 			soundcard-mach,pin-switches = "LINEOUT";
+-			soundcard-mach,routing = "LINEOUT", "LINEOUTL",
+-						 "LINEOUT", "LINEOUTR";
++			soundcard-mach,routing = "LINEOUT", "LINEOUTL_PIN",
++						 "LINEOUT", "LINEOUTR_PIN";
+ 			status = "disabled";
+ 			soundcard-mach,cpu {
+ 				sound-dai = <&codec_plat>;
+@@ -1368,10 +1368,10 @@ spdif_plat:spdif_plat@5093000 {
+ 			pll-fs		= <4>;	/* 22.5792M & 24.576M * pll-fs */
+ 			dmas		= <&dma 2>, <&dma 2>;
+ 			dma-names	= "tx", "rx";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <64>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <64>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -1419,52 +1419,52 @@ soundcard-mach,codec {
+ 		ahub0_plat:ahub0_plat {
+ 			#sound-dai-cells = <0>;
+ 			compatible	= "allwinner,sunxi-snd-plat-ahub";
+-			apb_num		= <0>;	/* for dma port 3 */
++			apb-num		= <0>;	/* for dma port 3 */
+ 			dmas		= <&dma 3>, <&dma 3>;
+ 			dma-names	= "tx", "rx";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <128>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <128>;
+ 			status		= "disabled";
+ 		};
+ 
+ 		ahub1_plat:ahub1_plat {
+ 			#sound-dai-cells = <0>;
+ 			compatible	= "allwinner,sunxi-snd-plat-ahub";
+-			apb_num		= <1>;	/* for dma port 4 */
++			apb-num		= <1>;	/* for dma port 4 */
+ 			dmas		= <&dma 4>, <&dma 4>;
+ 			dma-names	= "tx", "rx";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <128>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <128>;
+ 			status		= "disabled";
+ 		};
+ 
+ 		ahub2_plat:ahub2_plat {
+ 			#sound-dai-cells = <0>;
+ 			compatible	= "allwinner,sunxi-snd-plat-ahub";
+-			apb_num		= <2>;	/* for dma port 5 */
++			apb-num		= <2>;	/* for dma port 5 */
+ 			dmas		= <&dma 5>, <&dma 5>;
+ 			dma-names	= "tx", "rx";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <128>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <128>;
+ 			status		= "disabled";
+ 		};
+ 
+ 		ahub3_plat:ahub3_plat {
+ 			#sound-dai-cells = <0>;
+ 			compatible	= "allwinner,sunxi-snd-plat-ahub";
+-			apb_num		= <2>;	/* for dma port 5 */
++			apb-num		= <2>;	/* for dma port 5 */
+ 			dmas		= <&dma 5>, <&dma 5>;
+ 			dma-names	= "tx", "rx";
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
+-			tx_fifo_size	= <128>;
+-			rx_fifo_size	= <128>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
++			tx-fifo-size	= <128>;
++			rx-fifo-size	= <128>;
+ 			status		= "disabled";
+ 		};
+ 
+@@ -1522,8 +1522,8 @@ spdif:spdif@5094000{
+ 			clock-names = "pll_audio", "spdif", "spdif_bus";
+ 			resets = <&ccu RST_BUS_SPDIF>;
+ 			clk_parent	= <0x1>;
+-			playback_cma	= <128>;
+-			capture_cma	= <128>;
++			playback-cma	= <128>;
++			capture-cma	= <128>;
+ 			device_type = "spdif";
+ 			dmas = <&dma 2>, <&dma 2>;
+ 			dma-names = "tx", "rx";
+@@ -1554,10 +1554,10 @@ dmic:dmic@5095000{
+ 			clock-names = "pll_audio", "dmic", "dmic_bus";
+ 			resets = <&ccu RST_BUS_DMIC>;
+ 			clk_parent	= <0x1>;
+-			capture_cma	= <256>;
+-			data_vol	= <0xB0>;
++			capture-cma	= <256>;
++			data-vol	= <0xB0>;
+ 			dmic_rxsync_en	= <0x0>;
+-			rx_chmap	= <0x76543210>;
++			rx-chmap	= <0x76543210>;
+ 			device_type = "dmic";
+ 			dmas = <&dma 7>;
+ 			dma-names = "rx";
+diff --git a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+index d983ae41a..616231877 100644
+--- a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
++++ b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+@@ -25,6 +25,7 @@
+ #include <linux/regmap.h>
+ #include <linux/of_address.h>
+ #include <linux/of_gpio.h>
++#include <linux/gpio/consumer.h>
+ #include <sound/soc.h>
+ #include <sound/jack.h>
+ #include <sound/tlv.h>
+@@ -427,6 +428,38 @@ static void sunxi_ramp_event(struct sunxi_codec *codec, int event)
+ 	}
+ }
+ 
++static void sunxi_pa_update(struct sunxi_codec *codec)
++{
++	bool on;
++
++	mutex_lock(&codec->pa_mutex);
++	on = codec->lineout_on && !codec->hp_in;
++	if (on != codec->pa_on) {
++		if (on)
++			snd_sunxi_pa_pin_enable(codec->pa_cfg, codec->pa_pin_max);
++		else
++			snd_sunxi_pa_pin_disable(codec->pa_cfg, codec->pa_pin_max);
++		codec->pa_on = on;
++	}
++	mutex_unlock(&codec->pa_mutex);
++}
++
++static void sunxi_lineout_set(struct sunxi_codec *codec, bool on)
++{
++	codec->lineout_on = on;
++	sunxi_pa_update(codec);
++}
++
++static int sunxi_hp_jack_status_check(void *data)
++{
++	struct sunxi_codec *codec = data;
++
++	codec->hp_in = gpiod_get_value_cansleep(codec->hp_jack_gpio.desc);
++	sunxi_pa_update(codec);
++
++	return codec->hp_in ? SND_JACK_HEADPHONE : 0;
++}
++
+ static int sunxi_lineout_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
+ {
+ 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+@@ -441,8 +474,11 @@ static int sunxi_lineout_event(struct snd_soc_dapm_widget *w, struct snd_kcontro
+ 		regmap_update_bits(regmap, AC_DAC_REG,
+ 				   (0x1 << LINEOUTL_EN) | (0x1 << LINEOUTR_EN),
+ 				   (0x1 << LINEOUTL_EN) | (0x1 << LINEOUTR_EN));
++		sunxi_lineout_set(codec, true);
+ 		break;
+ 	case SND_SOC_DAPM_PRE_PMD:
++		/* amp off before the lineout drops */
++		sunxi_lineout_set(codec, false);
+ 		sunxi_ramp_event(codec, event);
+ 		regmap_update_bits(regmap, AC_DAC_REG,
+ 				   (0x1 << LINEOUTL_EN) | (0x1 << LINEOUTR_EN),
+@@ -601,6 +637,26 @@ static int sunxi_internal_codec_probe(struct snd_soc_component *component)
+ 	sunxi_jack_gpio.pdev = codec->pdev;
+ 	snd_sunxi_jack_init(&sunxi_jack_port);
+ 
++	/* headphone jack, optional */
++	if (of_find_property(component->dev->of_node, "hp-det-gpios", NULL)) {
++		struct snd_soc_jack_gpio *jg = &codec->hp_jack_gpio;
++
++		jg->name = "hp-det";
++		jg->report = SND_JACK_HEADPHONE;
++		jg->debounce_time = 150;
++		jg->gpiod_dev = component->dev;
++		jg->data = codec;
++		jg->jack_status_check = sunxi_hp_jack_status_check;
++		ret = snd_soc_card_jack_new(component->card, "Headphone",
++					    SND_JACK_HEADPHONE, &codec->hp_jack, NULL, 0);
++		if (ret)
++			SND_LOG_ERR("headphone jack new failed\n");
++		else if (snd_soc_jack_add_gpios(&codec->hp_jack, 1, jg))
++			SND_LOG_ERR("headphone jack gpio failed\n");
++		else
++			codec->hp_jack_added = true;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -610,6 +666,10 @@ static void sunxi_internal_codec_remove(struct snd_soc_component *component)
+ 
+ 	SND_LOG_DEBUG("\n");
+ 
++	if (codec->hp_jack_added) {
++		snd_soc_jack_free_gpios(&codec->hp_jack, 1, &codec->hp_jack_gpio);
++		codec->hp_jack_added = false;
++	}
+ 	snd_sunxi_pa_pin_remove(codec->pa_cfg, codec->pa_pin_max);
+ 
+ 	snd_sunxi_jack_exit(&sunxi_jack_port);
+@@ -623,7 +683,7 @@ static int sunxi_internal_codec_suspend(struct snd_soc_component *component)
+ 	SND_LOG_DEBUG("\n");
+ 
+ 	snd_sunxi_save_reg(regmap, sunxi_reg_labels);
+-	snd_sunxi_pa_pin_disable(codec->pa_cfg, codec->pa_pin_max);
++	sunxi_lineout_set(codec, false);
+ 	snd_sunxi_rglt_disable(&codec->rglt);
+ 	snd_sunxi_clk_disable(&codec->clk);
+ 
+@@ -638,7 +698,7 @@ static int sunxi_internal_codec_resume(struct snd_soc_component *component)
+ 
+ 	SND_LOG_DEBUG("\n");
+ 
+-	snd_sunxi_pa_pin_disable(codec->pa_cfg, codec->pa_pin_max);
++	sunxi_lineout_set(codec, false);
+ 	ret = snd_sunxi_clk_enable(&codec->clk);
+ 	if (ret) {
+ 		SND_LOG_ERR("clk enable failed\n");
+@@ -1155,8 +1215,39 @@ static int sunxi_internal_codec_dev_probe(struct platform_device *pdev)
+ 	/* dts_params init */
+ 	snd_sunxi_dts_params_init(pdev, dts);
+ 
++	/* the amp and jack pins may sit on a gpio controller not up yet */
++	{
++		struct gpio_desc *desc;
++
++		desc = devm_gpiod_get_optional(dev, "hp-det", GPIOD_IN);
++		if (IS_ERR(desc)) {
++			ret = PTR_ERR(desc);
++			goto err_pa_supply;
++		}
++		if (desc)
++			devm_gpiod_put(dev, desc);
++		if (of_get_named_gpio(np, "pa-pin-0", 0) == -EPROBE_DEFER) {
++			ret = -EPROBE_DEFER;
++			goto err_pa_supply;
++		}
++	}
++
+ 	/* pa_pin init */
+ 	codec->pa_cfg = snd_sunxi_pa_pin_init(pdev, &codec->pa_pin_max);
++	mutex_init(&codec->pa_mutex);
++
++	/* amp rail, optional; stays up, the pa pin switches the amp */
++	codec->pa_supply = devm_regulator_get_optional(dev, "pa");
++	if (IS_ERR(codec->pa_supply)) {
++		ret = PTR_ERR(codec->pa_supply);
++		codec->pa_supply = NULL;
++		if (ret == -EPROBE_DEFER)
++			goto err_pa_supply;
++	}
++	if (codec->pa_supply && regulator_enable(codec->pa_supply)) {
++		SND_LOG_ERR("pa supply enable failed\n");
++		codec->pa_supply = NULL;
++	}
+ 
+ 	/* alsa component register */
+ 	ret = snd_soc_register_component(dev,
+@@ -1184,6 +1275,10 @@ static int sunxi_internal_codec_dev_probe(struct platform_device *pdev)
+ 	return 0;
+ 
+ err_register_component:
++	if (codec->pa_supply)
++		regulator_disable(codec->pa_supply);
++	snd_sunxi_pa_pin_exit(codec->pa_cfg, codec->pa_pin_max);
++err_pa_supply:
+ 	snd_sunxi_rglt_exit(rglt);
+ err_regulator_init:
+ 	snd_sunxi_clk_exit(clk);
+@@ -1216,6 +1311,8 @@ static int sunxi_internal_codec_dev_remove(struct platform_device *pdev)
+ 	snd_sunxi_clk_exit(clk);
+ 	snd_sunxi_rglt_exit(rglt);
+ 	snd_sunxi_pa_pin_exit(codec->pa_cfg, codec->pa_pin_max);
++	if (codec->pa_supply)
++		regulator_disable(codec->pa_supply);
+ 
+ 	/* sunxi codec custom info free */
+ 	devm_kfree(dev, codec);
+@@ -1226,6 +1323,15 @@ static int sunxi_internal_codec_dev_remove(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/* amp off before reboot or poweroff drops the rails */
++static void sunxi_internal_codec_dev_shutdown(struct platform_device *pdev)
++{
++	struct sunxi_codec *codec = dev_get_drvdata(&pdev->dev);
++
++	if (codec)
++		sunxi_lineout_set(codec, false);
++}
++
+ static const struct of_device_id sunxi_internal_codec_of_match[] = {
+ 	{ .compatible = "allwinner," DRV_NAME, },
+ 	{},
+@@ -1240,6 +1346,7 @@ static struct platform_driver sunxi_internal_codec_driver = {
+ 	},
+ 	.probe	= sunxi_internal_codec_dev_probe,
+ 	.remove	= sunxi_internal_codec_dev_remove,
++	.shutdown = sunxi_internal_codec_dev_shutdown,
+ };
+ 
+ int __init sunxi_internal_codec_dev_init(void)
+diff --git a/bsp/drivers/sound/platform/snd_sun50iw9_codec.h b/bsp/drivers/sound/platform/snd_sun50iw9_codec.h
+index fac4f857e..e78b3aef3 100644
+--- a/bsp/drivers/sound/platform/snd_sun50iw9_codec.h
++++ b/bsp/drivers/sound/platform/snd_sun50iw9_codec.h
+@@ -184,6 +184,16 @@ struct sunxi_codec {
+ 	unsigned int pa_pin_max;
+ 	struct snd_sunxi_pacfg *pa_cfg;
+ 
++	/* amp follows LINEOUT unless a headphone is in */
++	struct regulator *pa_supply;
++	struct mutex pa_mutex;
++	bool lineout_on;
++	bool hp_in;
++	bool pa_on;
++	struct snd_soc_jack hp_jack;
++	struct snd_soc_jack_gpio hp_jack_gpio;
++	bool hp_jack_added;
++
+ 	/* debug */
+ 	char module_name[32];
+ 	struct snd_sunxi_dump dump;
+-- 
+2.43.0
+

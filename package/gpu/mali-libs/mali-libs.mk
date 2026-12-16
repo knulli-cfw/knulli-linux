@@ -15,7 +15,7 @@ MALI_LIBS_LICENSE_FILES = END_USER_LICENCE_AGREEMENT.txt
 MALI_LIBS_INSTALL_STAGING = YES
 
 MALI_LIBS_PROVIDES =
-MALI_LIBS_DEPENDENCIES = libdrm host-patchelf
+MALI_LIBS_DEPENDENCIES = libdrm host-patchelf host-python3
 
 ifeq ($(BR2_PACKAGE_MALI_LIBS_PROVIDES_EGL),y)
 MALI_LIBS_PROVIDES += libegl
@@ -37,6 +37,13 @@ endif
 ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_RK3588),y)
 MALI_LIBS_GPU = valhall-g610
 MALI_LIBS_VERSION_GPU = g29p1
+else ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_H700),y)
+# h700 G31 has no AFBC (AFBC_FEATURES 0x10001); the blob is patched below
+MALI_LIBS_GPU = bifrost-g31
+MALI_LIBS_VERSION_GPU = g29p1
+define MALI_LIBS_NO_AFBC
+    $(HOST_DIR)/bin/python3 $(MALI_LIBS_PKGDIR)/patch-libmali-noafbc.py $(@D)/build-hook/libmali-blob.so.1
+endef
 else
 # Default to G52 (covers RK3566/RK3568)
 MALI_LIBS_GPU = bifrost-g52
@@ -109,7 +116,9 @@ define MALI_LIBS_BUILD_CMDS
     # the renamed copy so they record the blob's file name, not libmali.so.1.
     mkdir -p $(@D)/build-hook
     cp $(@D)/lib/$(MALI_LIBS_ARCH)/$(MALI_LIBS_SO_NAME) $(@D)/build-hook/libmali-blob.so.1
+    $(MALI_LIBS_NO_AFBC)
     $(HOST_DIR)/bin/patchelf --set-soname libmali-blob.so.1 $(@D)/build-hook/libmali-blob.so.1
+    $(HOST_DIR)/bin/python3 $(MALI_LIBS_PKGDIR)/fix-libmali-build-id.py $(@D)/build-hook/libmali-blob.so.1
 
     # Route the blob's drmModeGetResources to the hook's knlModeGetResources (drmconn.c).
     off=$$(LC_ALL=C grep -a -o -b -P '\x00drmModeGetResources\x00' $(@D)/build-hook/libmali-blob.so.1 | cut -d: -f1); \
@@ -172,7 +181,8 @@ endef
 
 # The blob's own Vulkan WSI layer presents only through Weston's
 # mali_buffer_sharing; vulkan-wsi-layer, built from source, replaces it.
-ifneq ($(BR2_PACKAGE_VULKAN_WSI_LAYER),y)
+# h700 presents through the blob's own VK_KHR_display.
+ifeq ($(BR2_PACKAGE_VULKAN_WSI_LAYER)$(BR2_PACKAGE_BATOCERA_TARGET_H700),)
 define MALI_LIBS_INSTALL_WSI
     $(INSTALL) -D -m 0755 \
         $(@D)/data/vulkan/lib/$(MALI_LIBS_WSI_ARCH)/libVkLayer_window_system_integration.so \

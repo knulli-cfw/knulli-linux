@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:36:51 +0000
+Subject: [PATCH] h700: disp2 rcq: enable the DE iommu on the first kernel
+ layer apply
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/de/disp_manager.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_manager.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_manager.c
+index 5bbc3b292..dd5357117 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_manager.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_manager.c
+@@ -3040,6 +3040,10 @@ static s32 disp_mgr_apply(struct disp_manager *mgr)
+ 	mgrp->applied = true;
+ 	spin_unlock_irqrestore(&mgr_data_lock, flags);
+ 
++	/* kernel layers use iovas; covers a panel u-boot left lit */
++	if (lyr_drity && mgrp->enabled && !mgrp->iommu_en_flag)
++		mgr->enable_iommu(mgr, true);
++
+ 	if (mgr->reg_protect)
+ 		mgr->reg_protect(mgr, true);
+ 	if (mgr_dirty)
+-- 
+2.43.0
+

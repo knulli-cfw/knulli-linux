@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:00:40 +0000
+Subject: [PATCH] a133:
+ 0005-video-sunxi-disp2-find-the-shared-headers-in-an-in-tree-build
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/Makefile | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/Makefile b/bsp/drivers/video/sunxi/disp2/disp/Makefile
+index 035bcc6fb..aad767e8f 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/Makefile
++++ b/bsp/drivers/video/sunxi/disp2/disp/Makefile
+@@ -88,3 +88,5 @@ disp-$(CONFIG_EINK_PANEL_USED) += de/disp_eink_manager.o \
+ disp-objs += $(obj_low)
+ disp-$(CONFIG_AW_DISP2_PQ) += pq/drv_pq.o pq/pq_common.o
+ ccflags-y += -DDYNAMIC_DEBUG_MODULE
++# de/ and lcd/ include headers from this directory (implicit only with O=)
++ccflags-y += -I$(srctree)/$(src)
+-- 
+2.43.0
+

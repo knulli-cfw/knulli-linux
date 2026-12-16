@@ -1,7 +1,8 @@
 /*
  * knulli-devsel: first-boot device selection for the single H700 image.
  *
- * Left/Right switches the panel live, A then A confirms a readable one, then
+ * Left/Right switches the panel live (disp2 lcd_panel, or the AW_DRM panel's
+ * anbernic_panel), A then A confirms a readable one, then
  * a menu of the devices with that panel.  Writes nothing to /boot: the choice
  * goes to an RTC general purpose register as a one-shot for U-Boot, which
  * boots /extlinux/try-<index>.conf once.  Exit 0 with the device on stdout.
@@ -35,6 +36,9 @@
 #define CONFIRM_MS 2000
 #define BLANK_MS 3000
 #define LCD_PANEL "/sys/class/disp/disp/attr/lcd_panel"
+#define LCD_PANEL_DRM "/sys/bus/platform/devices/panel/anbernic_panel"
+static const char *lcd_panel = LCD_PANEL;
+static bool drm;
 /* RTC GPR 7 (kernel: GPR 0 access check, GPR 6 reboot flag), read by U-Boot */
 #define RTC_BASE 0x07000000
 #define RTC_TRY_OFF 0x11c
@@ -222,8 +226,8 @@ static int wait_key(const std::vector<int> &fds, int timeout_ms)
 	}
 }
 
-/* backlight off after BLANK_MS idle (sunxi /dev/disp); the key that wakes
- * it is swallowed */
+/* backlight off after BLANK_MS idle (sunxi /dev/disp, or bl_power under
+ * AW_DRM); the key that wakes it is swallowed */
 #define DISP_LCD_SET_BRIGHTNESS 0x102
 #define DISP_LCD_GET_BRIGHTNESS 0x103
 #define DISP_LCD_BACKLIGHT_ENABLE 0x104
@@ -241,11 +245,28 @@ struct Blanker {
 		close(fd);
 		return r;
 	}
+	static void bl_power(int v)
+	{
+		DIR *d = opendir("/sys/class/backlight");
+		struct dirent *e;
+		while (d && (e = readdir(d))) {
+			if (e->d_name[0] == '.')
+				continue;
+			std::ofstream f(std::string("/sys/class/backlight/") + e->d_name + "/bl_power");
+			f << v << std::endl;
+		}
+		if (d)
+			closedir(d);
+	}
 	void set(bool o)
 	{
 		if (o == off)
 			return;
 		off = o;
+		if (drm) {
+			bl_power(o ? 4 : 0);
+			return;
+		}
 		if (o) {
 			long l = disp(DISP_LCD_GET_BRIGHTNESS);
 			level = l > 0 ? l : 128;
@@ -291,13 +312,19 @@ struct Ui {
 	/* (re)open the SDL surface at the size of the panel that is up now:
 	 * SDL sets the fb geometry, the disp layer follows the fb.  A portrait
 	 * panel (rg28xx) is drawn landscape and rotated 90 degrees left. */
-	bool mode(int pw, int ph)
+	bool mode(int pw, int ph, bool reinit = false)
 	{
-		if (screen && pw == w && ph == h)
+		if (screen && pw == w && ph == h && !reinit)
 			return true;
 		if (font) TTF_CloseFont(font);
 		if (big) TTF_CloseFont(big);
 		if (canvas) { SDL_FreeSurface(canvas); canvas = NULL; }
+		/* kms: the switched panel's mode only shows up on a fresh probe */
+		if (reinit) {
+			SDL_QuitSubSystem(SDL_INIT_VIDEO);
+			SDL_InitSubSystem(SDL_INIT_VIDEO);
+			SDL_ShowCursor(SDL_DISABLE);
+		}
 		screen = SDL_SetVideoMode(pw, ph, 32, SDL_SWSURFACE);
 		if (!screen || screen->w != pw) {
 			SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -354,11 +381,11 @@ static std::string sysfs_read(const char *path)
 /* re-init the lcd with another panel's timings and init table */
 static bool set_panel(const std::string &name)
 {
-	std::ofstream f(LCD_PANEL);
+	std::ofstream f(lcd_panel);
 	f << name << std::endl;
 	f.close();
 	if (!f) {
-		std::cerr << "knulli-devsel: " << LCD_PANEL << " <- " << name << " failed\n";
+		std::cerr << "knulli-devsel: " << lcd_panel << " <- " << name << " failed\n";
 		return false;
 	}
 	std::cerr << "knulli-devsel: panel " << name << "\n";
@@ -428,7 +455,10 @@ int main(int argc, char **argv)
 
 	/* the panel that is up now: the lcd0 node of the select DT (= the first
 	 * entry, with the id pin deciding the variant) unless already switched */
-	std::string applied = sysfs_read(LCD_PANEL);
+	drm = access(LCD_PANEL_DRM, W_OK) == 0;
+	if (drm)
+		lcd_panel = LCD_PANEL_DRM;
+	std::string applied = sysfs_read(lcd_panel);
 	size_t cur = 0;
 	for (size_t i = 0; i < panels.size(); i++)
 		if (panels[i].name == applied)
@@ -460,11 +490,12 @@ int main(int argc, char **argv)
 			else if (code == K_RIGHT || code == K_DOWN) cur = (cur + 1) % panels.size();
 			else continue;
 			const Panel &n = panels[cur];
-			if (n.name != applied && set_panel(n.name)) {
+			bool switched = n.name != applied && set_panel(n.name);
+			if (switched) {
 				applied = n.name;
 				haptic.pulse(n.group, 80);
 			}
-			ui.mode(n.w, n.h);
+			ui.mode(n.w, n.h, switched && drm);
 		}
 
 		/* 2. confirm (an A meant for a screen that was not readable) */

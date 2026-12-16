@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:04:36 +0000
+Subject: [PATCH] h700: disp2 fb_core: fbset geometry follows into the layer
+ (0020); fb0_alloc_* headroom for hdmi
+
+---
+ .../dts/allwinner/sun50i-h700-anbernic.dtsi   |  3 +++
+ bsp/drivers/video/sunxi/disp2/disp/fb_core.c  | 27 +++++++++++++++++--
+ .../video/sunxi/disp2/disp/fb_platform.c      | 16 +++++++++++
+ .../video/sunxi/disp2/disp/fb_platform.h      |  1 +
+ bsp/drivers/video/sunxi/disp2/disp/fb_top.c   |  4 +++
+ bsp/drivers/video/sunxi/disp2/disp/fb_top.h   |  2 ++
+ 6 files changed, 51 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+index fa2f52d56..b1c53a41a 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+@@ -2749,6 +2749,9 @@ &disp {
+ 	fb0_map = <0 1 0 16>;
+ 	fb0_width = <0>;
+ 	fb0_height = <0>;
++	/* room for the hdmi 1280x720 fbset of knulli-resolution */
++	fb0_alloc_width = <1280>;
++	fb0_alloc_height = <720>;
+ };
+ 
+ &lcd0 {
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_core.c b/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
+index 534d7044f..3f6d27374 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
+@@ -117,6 +117,21 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ static int sunxi_fb_check_var(struct fb_var_screeninfo *var,
+ 			      struct fb_info *info)
+ {
++	if (!var->xres || !var->yres)
++		return -EINVAL;
++	/* the fb format is fixed */
++	var->bits_per_pixel = info->var.bits_per_pixel;
++	var->red = info->var.red;
++	var->green = info->var.green;
++	var->blue = info->var.blue;
++	var->transp = info->var.transp;
++	if (var->xres_virtual < var->xres)
++		var->xres_virtual = var->xres;
++	if (var->yres_virtual < var->yres)
++		var->yres_virtual = var->yres;
++	if ((u64)var->xres_virtual * var->yres_virtual * var->bits_per_pixel / 8 >
++	    info->fix.smem_len)
++		return -EINVAL;
+ 	platform_fb_check_rotate(&var->rotate);
+ 	return 0;
+ }
+@@ -124,6 +139,9 @@ static int sunxi_fb_check_var(struct fb_var_screeninfo *var,
+ static int sunxi_fb_set_par(struct fb_info *info)
+ {
+ 	fb_debug_inf("fb %d set rot %d\n", info->node, info->var.rotate);
++	/* fbset changes the geometry: follow it in the layer */
++	info->fix.line_length = info->var.xres_virtual * info->var.bits_per_pixel / 8;
++	platform_fb_set_geometry(info->par, &info->var);
+ 	return platform_fb_set_rotate(info->par, info->var.rotate);
+ }
+ 
+@@ -258,6 +276,7 @@ int fb_core_init(struct fb_create_info *create)
+ 	char *virtual_addr;
+ 	struct fb_info *info;
+ 	unsigned long long device_addr;
++	unsigned int size;
+ 	platform_fb_init(&create->fb_share);
+ 	bpp = platform_format_get_bpp(create->fb_share.format);
+ 	fb_infos = kmalloc(sizeof(*fb_infos) * create->fb_share.fb_num, GFP_KERNEL | __GFP_ZERO);
+@@ -277,8 +296,11 @@ int fb_core_init(struct fb_create_info *create)
+ 		width = create->fb_each[i].width;
+ 		height = create->fb_each[i].height;
+ 		platform_fb_init_for_each(info->par, &create->fb_each[i], &info->pseudo_palette, i);
+-		ret = platform_fb_memory_alloc(info->par, &virtual_addr, &device_addr,
+-						width * height * FB_BUFFER_CNT * bpp / 8);
++		size = width * height;
++		if (create->fb_each[i].alloc_width * create->fb_each[i].alloc_height > size)
++			size = create->fb_each[i].alloc_width * create->fb_each[i].alloc_height;
++		size = size * FB_BUFFER_CNT * bpp / 8;
++		ret = platform_fb_memory_alloc(info->par, &virtual_addr, &device_addr, size);
+ 		if (ret == -1) {
+ 			fb_debug_inf("platform_fb_memory_alloc fail\n");
+ 			goto alloc_err;
+@@ -288,6 +310,7 @@ int fb_core_init(struct fb_create_info *create)
+ 		info->flags = 0;
+ 		fb_init_var(info->par, &info->var, create->fb_share.format, width, height);
+ 		fb_init_fix(&info->fix, device_addr, width * info->var.bits_per_pixel / 8, height * FB_BUFFER_CNT);
++		info->fix.smem_len = size;
+ 		register_framebuffer(info);
+ 		platform_fb_g2d_rot_init(info->par);
+ 		platform_fb_init_logo(info->par, &info->var);
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+index baa532c1b..7ab7349e9 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+@@ -336,6 +336,22 @@ int platform_get_physical_size(void *hw_info, struct fb_var_screeninfo *var)
+ 	return 0;
+ }
+ 
++int platform_fb_set_geometry(void *hw_info, const struct fb_var_screeninfo *var)
++{
++	struct fb_hw_info *info = hw_info;
++
++	mutex_lock(&info->lock);
++	info->fb_info.width = var->xres;
++	info->fb_info.height = var->yres;
++	info->config.info.fb.size[0].width = var->xres_virtual;
++	info->config.info.fb.size[0].height = var->yres;
++	info->config.info.fb.crop.x = 0;
++	info->config.info.fb.crop.width = ((long long)var->xres) << 32;
++	info->config.info.fb.crop.height = ((long long)var->yres) << 32;
++	mutex_unlock(&info->lock);
++	return 0;
++}
++
+ int platform_update_fb_output(void *hw_info, const struct fb_var_screeninfo *var)
+ {
+ 	struct fb_hw_info *info = hw_info;
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.h b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.h
+index 5d4145109..287f8953d 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.h
+@@ -40,6 +40,7 @@ int platform_fb_exit_for_each(void *hw_info);
+ int platform_fb_post_exit(void);
+ bool platform_fb_check_rotate(__u32 *fb_rotate);
+ int platform_fb_set_rotate(void *hw_info, int rot);
++int platform_fb_set_geometry(void *hw_info, const struct fb_var_screeninfo *var);
+ int platform_swap_rb_order(struct fb_info *info, bool swap);
+ struct dma_buf *platform_fb_get_dmabuf(void *hw_info);
+ 
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_top.c b/bsp/drivers/video/sunxi/disp2/disp/fb_top.c
+index 44892b17e..553e030ea 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_top.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_top.c
+@@ -184,6 +184,10 @@ static int sunxi_get_fb_config(struct device *dev, struct fb_create_info *info)
+ 		info->fb_each[i].width = disp_boot_para_parse(name);
+ 		sprintf(name, "fb%d_height", i);
+ 		info->fb_each[i].height = disp_boot_para_parse(name);
++		sprintf(name, "fb%d_alloc_width", i);
++		info->fb_each[i].alloc_width = disp_boot_para_parse(name);
++		sprintf(name, "fb%d_alloc_height", i);
++		info->fb_each[i].alloc_height = disp_boot_para_parse(name);
+ 
+ 		hw_id = info->fb_each[i].map.hw_display;
+ 		if (info->fb_each[i].width == 0 &&
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_top.h b/bsp/drivers/video/sunxi/disp2/disp/fb_top.h
+index 517fa4e4d..11624b89e 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_top.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_top.h
+@@ -50,6 +50,8 @@ struct fb_map {
+ struct fb_init_info_each {
+ 	u32 width;
+ 	u32 height;
++	u32 alloc_width;	/* fbset may grow the fb up to this */
++	u32 alloc_height;
+ 	struct fb_map map;
+ 	bool logo_display;
+ 	bool g2d_rot_used;
+-- 
+2.43.0
+

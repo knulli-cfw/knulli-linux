@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:01:01 +0000
+Subject: [PATCH] h700: dts: keep dcdc4 on (5.15 disables unused rails)
+
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+index 092c03794..fa2f52d56 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+@@ -2658,6 +2658,11 @@ &v_cldo4 {
+ 	regulator-max-microvolt = <3300000>;
+ };
+ 
++/* no consumer in the tree; 5.4 left it on, 5.15 switches unused rails off */
++&v_dcdc4 {
++	regulator-always-on;
++};
++
+ &sdc0 {
+ 	pinctrl-0 = <&v_sdc0_0>;
+ 	cd-gpios = <&pio 5 6 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; /* PF6 */
+-- 
+2.43.0
+

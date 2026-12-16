@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:04:38 +0000
+Subject: [PATCH] h700: 0002-disp2-read-uboot-boot-state-through-the-disp-alias
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.c | 25 ++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+index de1f65b40..4ec1f2bc6 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+@@ -1184,6 +1184,25 @@ static struct attribute_group disp_attribute_group = {
+ 	.attrs = disp_attributes
+ };
+ 
++/*
++ * U-Boot records the boot display state (boot_disp, fb_base, boot_fb0, ...)
++ * on the node its "disp" alias names.  When U-Boot and the kernel do not share
++ * that node, read the state from U-Boot's one.
++ */
++static struct device_node *disp_boot_para_node(void)
++{
++	static struct device_node *np;
++
++	if (!np) {
++		np = of_find_node_by_path("disp");
++		if (!np || !of_find_property(np, "boot_disp", NULL)) {
++			of_node_put(np);
++			np = g_disp_drv.dev->of_node;
++		}
++	}
++	return np;
++}
++
+ unsigned int disp_boot_para_parse(const char *name)
+ {
+ 	unsigned int value = 0;
+@@ -1193,7 +1212,7 @@ unsigned int disp_boot_para_parse(const char *name)
+ 	    return 0;
+ 	}
+ 
+-	if (of_property_read_u32(g_disp_drv.dev->of_node, name, &value) < 0)
++	if (of_property_read_u32(disp_boot_para_node(), name, &value) < 0)
+ 		DE_INFO("of_property_read disp.%s fail\n", name);
+ 
+ 	DE_INFO("%s:0x%x\n", name, value);
+@@ -1215,7 +1234,7 @@ unsigned int disp_boot_para_parse_array(const char *name, unsigned int *value,
+ {
+ 	unsigned int ret = 0;
+ 
+-	ret = of_property_read_u32_array(g_disp_drv.dev->of_node, name,
++	ret = of_property_read_u32_array(disp_boot_para_node(), name,
+ 							  value, count);
+ 	if (ret)
+ 		DE_WARN("of_property_read_array disp.%s fail\n", name);
+@@ -1229,7 +1248,7 @@ const char *disp_boot_para_parse_str(const char *name)
+ {
+ 	const char *str;
+ 
+-	if (!of_property_read_string(g_disp_drv.dev->of_node, name, &str))
++	if (!of_property_read_string(disp_boot_para_node(), name, &str))
+ 		return str;
+ 
+ 	DE_INFO("of_property_read_string disp.%s fail\n", name);
+-- 
+2.43.0
+

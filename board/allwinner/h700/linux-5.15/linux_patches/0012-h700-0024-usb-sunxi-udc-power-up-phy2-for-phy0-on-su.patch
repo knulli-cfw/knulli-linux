@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:03:58 +0000
+Subject: [PATCH] h700: 0024-usb-sunxi-udc-power-up-phy2-for-phy0-on-sun50iw9
+
+---
+ bsp/drivers/usb/sunxi_usb/udc/sunxi_udc.c | 38 +++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/bsp/drivers/usb/sunxi_usb/udc/sunxi_udc.c b/bsp/drivers/usb/sunxi_usb/udc/sunxi_udc.c
+index cb64edda3..1b417f008 100644
+--- a/bsp/drivers/usb/sunxi_usb/udc/sunxi_udc.c
++++ b/bsp/drivers/usb/sunxi_usb/udc/sunxi_udc.c
+@@ -4003,6 +4003,40 @@ static int sunxi_udc_is_enable(struct platform_device *pdev)
+ 	return is_enable;
+ }
+ 
++#if defined(CONFIG_ARCH_SUN50IW9)
++/* phy0 needs phy2 out of siddq, as mainline's needs_phy2_siddq */
++static void sunxi_udc_power_phy2(struct platform_device *pdev)
++{
++	struct clk *clk_phy2, *clk_bus;
++	struct reset_control *rst_phy2, *rst_bus;
++	void __iomem *pmu2;
++	u32 val;
++
++	clk_phy2 = devm_clk_get(&pdev->dev, "phy2");
++	clk_bus = devm_clk_get(&pdev->dev, "bus_ehci2");
++	rst_phy2 = devm_reset_control_get_shared(&pdev->dev, "phy2");
++	rst_bus = devm_reset_control_get_shared(&pdev->dev, "ehci2");
++	pmu2 = of_iomap(pdev->dev.of_node, 2);
++	if (IS_ERR(clk_phy2) || IS_ERR(clk_bus) || IS_ERR(rst_phy2)
++			|| IS_ERR(rst_bus) || !pmu2) {
++		dev_warn(&pdev->dev, "no phy2 resources, phy0 may stay down\n");
++		if (pmu2)
++			iounmap(pmu2);
++		return;
++	}
++
++	clk_prepare_enable(clk_phy2);
++	reset_control_deassert(rst_phy2);
++	clk_prepare_enable(clk_bus);
++	reset_control_deassert(rst_bus);
++
++	val = readl(pmu2 + 0x10);
++	val &= ~(0x1 << 3);
++	writel(val, pmu2 + 0x10);
++	iounmap(pmu2);
++}
++#endif
++
+ static int sunxi_get_udc_resource(struct platform_device *pdev,
+ 		sunxi_udc_io_t *sunxi_udc_io)
+ {
+@@ -4052,6 +4086,10 @@ static int sunxi_get_udc_resource(struct platform_device *pdev,
+ 	if (retval != 0)
+ 		sunxi_udc_io->phy_range = -1;
+ 
++#if defined(CONFIG_ARCH_SUN50IW9)
++	sunxi_udc_power_phy2(pdev);
++#endif
++
+ 	charger_mode = of_property_read_bool(pdev->dev.of_node, "charger_mode");
+ 
+ 	return 0;
+-- 
+2.43.0
+

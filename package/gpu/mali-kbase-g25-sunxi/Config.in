@@ -1,0 +1,10 @@
+config BR2_PACKAGE_MALI_KBASE_G25_SUNXI
+	bool "mali-kbase-g25-sunxi"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Rockchip's bifrost kbase g25p0 (from the rk3326 6.1 kernel) with a
+	  sun50iw9 platform layer, built out of tree. Matches the g29p1 blob
+	  in mali-libs.
+
+comment "mali-kbase-g25-sunxi needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL

@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] pm: mem_sleep_default is an early param
+
+---
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index 13d905dd3..1fbe65dc2 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -190,9 +190,10 @@ static int __init mem_sleep_default_setup(char *str)
+ 			break;
+ 		}
+ 
+-	return 1;
++	return 0;
+ }
+-__setup("mem_sleep_default=", mem_sleep_default_setup);
++/* early: psci sets the suspend ops from setup_arch */
++early_param("mem_sleep_default", mem_sleep_default_setup);
+ 
+ /**
+  * suspend_set_ops - Set the global suspend method table.
+-- 
+2.43.0

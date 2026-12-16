@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:00:42 +0000
+Subject: [PATCH] a133: 0009-misc-sunxi-addr-format-address-bytes-as-unsigned
+
+---
+ bsp/drivers/misc/sunxi-addr/sunxi-addr.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/bsp/drivers/misc/sunxi-addr/sunxi-addr.c b/bsp/drivers/misc/sunxi-addr/sunxi-addr.c
+index 6fa110920..e3e4bfb6c 100644
+--- a/bsp/drivers/misc/sunxi-addr/sunxi-addr.c
++++ b/bsp/drivers/misc/sunxi-addr/sunxi-addr.c
+@@ -152,8 +152,8 @@ static int get_addr_by_name(int fmt, char *addr, char *name)
+ 
+ 	if (fmt == ADDR_FMT_STR)
+ 		sprintf(addr, "%02X:%02X:%02X:%02X:%02X:%02X",
+-				t->addr[0], t->addr[1], t->addr[2],
+-				t->addr[3], t->addr[4], t->addr[5]);
++				(u8)t->addr[0], (u8)t->addr[1], (u8)t->addr[2],
++				(u8)t->addr[3], (u8)t->addr[4], (u8)t->addr[5]);
+ 	else
+ 		memcpy(addr, t->addr, ADDR_VAL_LEN);
+ 
+@@ -312,8 +312,8 @@ static ssize_t summary_show(struct class *class,
+ 		ret += sprintf(&buffer[ret],
+ 			"%4s  %d   %d  %02X:%02X:%02X:%02X:%02X:%02X\n",
+ 			info[i].name,   info[i].type_def, info[i].type_cur,
+-			info[i].addr[0], info[i].addr[1], info[i].addr[2],
+-			info[i].addr[3], info[i].addr[4], info[i].addr[5]);
++			(u8)info[i].addr[0], (u8)info[i].addr[1], (u8)info[i].addr[2],
++			(u8)info[i].addr[3], (u8)info[i].addr[4], (u8)info[i].addr[5]);
+ 	}
+ 	return ret;
+ }
+-- 
+2.43.0
+

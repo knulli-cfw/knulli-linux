@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:55:26 +0000
+Subject: [PATCH] kbase: sunxi platform, rockchip opp guards, 5.15 pm ops
+
+---
+ .../gpu/arm/bifrost/mali_kbase_core_linux.c   |   4 +-
+ drivers/gpu/arm/bifrost/mali_kbase_defs.h     |   4 +
+ drivers/gpu/arm/bifrost/platform/sunxi/Kbuild |   3 +
+ .../sunxi/mali_kbase_config_platform.h        |   8 +
+ .../platform/sunxi/mali_kbase_config_sunxi.c  | 138 ++++++++++++++++++
+ 5 files changed, 164 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/gpu/arm/bifrost/platform/sunxi/Kbuild
+ create mode 100644 drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_platform.h
+ create mode 100644 drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_sunxi.c
+
+diff --git a/drivers/gpu/arm/bifrost/mali_kbase_core_linux.c b/drivers/gpu/arm/bifrost/mali_kbase_core_linux.c
+index 46c91c6..c0f5e55 100644
+--- a/drivers/gpu/arm/bifrost/mali_kbase_core_linux.c
++++ b/drivers/gpu/arm/bifrost/mali_kbase_core_linux.c
+@@ -110,7 +110,9 @@
+ #include <mali_kbase_config.h>
+ 
+ #include <linux/pm_opp.h>
++#ifdef CONFIG_ARCH_ROCKCHIP
+ #include <soc/rockchip/rockchip_opp_select.h>
++#endif
+ #include <linux/pm_runtime.h>
+ 
+ #include <tl/mali_kbase_timeline.h>
+@@ -6009,7 +6011,7 @@ static int kbase_device_runtime_idle(struct device *dev)
+ /* The power management operations for the platform driver.
+  */
+ static const struct dev_pm_ops kbase_pm_ops = {
+-	SYSTEM_SLEEP_PM_OPS(kbase_device_suspend,
++	SET_SYSTEM_SLEEP_PM_OPS(kbase_device_suspend,
+ 			    kbase_device_resume)
+ #ifdef KBASE_PM_RUNTIME
+ 	.runtime_suspend = kbase_device_runtime_suspend,
+diff --git a/drivers/gpu/arm/bifrost/mali_kbase_defs.h b/drivers/gpu/arm/bifrost/mali_kbase_defs.h
+index a4c0dbc..7228771 100755
+--- a/drivers/gpu/arm/bifrost/mali_kbase_defs.h
++++ b/drivers/gpu/arm/bifrost/mali_kbase_defs.h
+@@ -63,7 +63,9 @@
+ #include <arbiter/mali_kbase_arbiter_defs.h>
+ 
+ #include <linux/memory_group_manager.h>
++#ifdef CONFIG_ARCH_ROCKCHIP
+ #include <soc/rockchip/rockchip_opp_select.h>
++#endif
+ 
+ #include <linux/atomic.h>
+ #include <linux/mempool.h>
+@@ -1207,7 +1209,9 @@ struct kbase_device {
+ 	struct list_head kctx_list;
+ 	struct mutex kctx_list_lock;
+ 
++#ifdef CONFIG_ARCH_ROCKCHIP
+ 	struct rockchip_opp_info opp_info;
++#endif
+ 	bool is_runtime_resumed;
+ 	unsigned long current_nominal_freq;
+ 	struct monitor_dev_info *mdev_info;
+diff --git a/drivers/gpu/arm/bifrost/platform/sunxi/Kbuild b/drivers/gpu/arm/bifrost/platform/sunxi/Kbuild
+new file mode 100644
+index 0000000..553a961
+--- /dev/null
++++ b/drivers/gpu/arm/bifrost/platform/sunxi/Kbuild
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0
++bifrost_kbase-y += \
++	platform/$(MALI_PLATFORM_DIR)/mali_kbase_config_sunxi.o
+diff --git a/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_platform.h b/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_platform.h
+new file mode 100644
+index 0000000..0cf8538
+--- /dev/null
++++ b/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_platform.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* sun50iw9 (H616/H700) glue */
++#define POWER_MANAGEMENT_CALLBACKS (&sunxi_pm_callbacks)
++extern struct kbase_pm_callback_conf sunxi_pm_callbacks;
++#define PLATFORM_FUNCS (&sunxi_platform_funcs)
++extern struct kbase_platform_funcs_conf sunxi_platform_funcs;
++#define CLK_RATE_TRACE_OPS (NULL)
++#define AUTO_SUSPEND_DELAY (100)
+diff --git a/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_sunxi.c b/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_sunxi.c
+new file mode 100644
+index 0000000..233dc24
+--- /dev/null
++++ b/drivers/gpu/arm/bifrost/platform/sunxi/mali_kbase_config_sunxi.c
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: GPL-2.0
++/* sun50iw9 (H616/H700) glue: gpu0 clock, bus reset, PRCM power-off gate */
++#include <mali_kbase.h>
++#include <mali_kbase_config.h>
++#include <linux/clk.h>
++#include <linux/io.h>
++#include <linux/pm_opp.h>
++#include <linux/regulator/consumer.h>
++#include <linux/reset.h>
++
++#define GPU_POWEROFF_GATING_REG 0x07010254
++#define SUNXI_DEF_FREQ 600000000UL
++#define SUNXI_DEF_UVOLT 900000UL
++
++/* DT clocks: 0 pll_gpu, 1 gpu0, 2 gpu1 (bak), 3 bus */
++struct sunxi_ctx {
++	void __iomem *gating;
++	struct reset_control *reset;
++	struct regulator *supply;
++	bool clk_on;
++};
++
++static struct kbase_platform_config dummy_platform_config;
++
++struct kbase_platform_config *kbase_get_platform_config(void)
++{
++	return &dummy_platform_config;
++}
++
++static void sunxi_gate(struct sunxi_ctx *c, bool gate)
++{
++	u32 val = readl(c->gating);
++
++	writel(gate ? (val | 1) : (val & ~1u), c->gating);
++}
++
++static int sunxi_platform_init(struct kbase_device *kbdev)
++{
++	unsigned long freq = ULONG_MAX, uvolt = SUNXI_DEF_UVOLT;
++	struct dev_pm_opp *opp;
++	struct sunxi_ctx *c;
++	int err;
++
++	if (kbdev->nr_clocks < 4)
++		return -ENODEV;
++
++	c = devm_kzalloc(kbdev->dev, sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++
++	c->gating = devm_ioremap(kbdev->dev, GPU_POWEROFF_GATING_REG, 4);
++	if (!c->gating)
++		return -ENOMEM;
++
++	c->reset = devm_reset_control_get(kbdev->dev, NULL);
++	if (IS_ERR(c->reset))
++		return PTR_ERR(c->reset);
++
++	opp = dev_pm_opp_find_freq_floor(kbdev->dev, &freq);
++	if (IS_ERR(opp)) {
++		freq = SUNXI_DEF_FREQ;
++	} else {
++		uvolt = dev_pm_opp_get_voltage(opp);
++		dev_pm_opp_put(opp);
++	}
++
++	c->supply = devm_regulator_get_optional(kbdev->dev, "gpu");
++	if (IS_ERR(c->supply)) {
++		if (PTR_ERR(c->supply) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		c->supply = NULL;
++	}
++	if (c->supply) {
++		err = regulator_set_voltage(c->supply, uvolt, uvolt);
++		if (err)
++			dev_warn(kbdev->dev, "gpu supply %lu uV: %d\n", uvolt, err);
++		err = regulator_enable(c->supply);
++		if (err)
++			return err;
++	}
++
++	clk_set_rate(kbdev->clocks[0], freq);
++	clk_set_parent(kbdev->clocks[1], kbdev->clocks[0]);
++	clk_set_rate(kbdev->clocks[1], freq);
++	clk_enable(kbdev->clocks[3]);
++
++	kbdev->platform_context = c;
++	dev_info(kbdev->dev, "sunxi: %lu MHz, %lu mV\n", clk_get_rate(kbdev->clocks[1]) / 1000000,
++		 uvolt / 1000);
++	return 0;
++}
++
++static void sunxi_platform_term(struct kbase_device *kbdev)
++{
++	struct sunxi_ctx *c = kbdev->platform_context;
++
++	if (!c)
++		return;
++	clk_disable(kbdev->clocks[3]);
++	if (c->supply)
++		regulator_disable(c->supply);
++	kbdev->platform_context = NULL;
++}
++
++struct kbase_platform_funcs_conf sunxi_platform_funcs = {
++	.platform_init_func = sunxi_platform_init,
++	.platform_term_func = sunxi_platform_term,
++};
++
++static int sunxi_power_on(struct kbase_device *kbdev)
++{
++	struct sunxi_ctx *c = kbdev->platform_context;
++
++	if (c->clk_on)
++		return 0;
++	sunxi_gate(c, false);
++	reset_control_deassert(c->reset);
++	clk_enable(kbdev->clocks[1]);
++	c->clk_on = true;
++	return 1;
++}
++
++static void sunxi_power_off(struct kbase_device *kbdev)
++{
++	struct sunxi_ctx *c = kbdev->platform_context;
++
++	if (!c->clk_on)
++		return;
++	clk_disable(kbdev->clocks[1]);
++	reset_control_assert(c->reset);
++	sunxi_gate(c, true);
++	c->clk_on = false;
++}
++
++struct kbase_pm_callback_conf sunxi_pm_callbacks = {
++	.power_on_callback = sunxi_power_on,
++	.power_off_callback = sunxi_power_off,
++};
+-- 
+2.43.0
+

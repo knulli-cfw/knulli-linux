@@ -11,6 +11,8 @@ wifi_mac() {
     snum=$(sed -n 's/.*\bsnum=\([0-9a-fA-F]*\).*/\1/p' /proc/cmdline)
     if [ -z "${snum}" ]; then
         chipid=$(sed -n 's/^sunxi_chipid *: *//p' /sys/class/sunxi_info/sys_info 2>/dev/null)
+        # 5.15 BSP: no sunxi_chipid line, the same SID words are sunxi_serial
+        [ -n "${chipid}" ] || chipid=$(sed -n 's/^sunxi_serial *: *//p' /sys/class/sunxi_info/sys_info 2>/dev/null)
         [ ${#chipid} -eq 32 ] && snum=$(printf '%x%x%x' \
             $(( 0x$(echo "${chipid}" | cut -c9-16) >> 16 )) \
             0x$(echo "${chipid}" | cut -c17-24) 0x$(echo "${chipid}" | cut -c25-32))

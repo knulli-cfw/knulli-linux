@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:03:56 +0000
+Subject: [PATCH] h700:
+ 0020-disp2-fb-follow-the-fb-size-and-output-size-on-pan_display
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/dev_fb.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c b/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
+index 37af9348d..02707fdc8 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
+@@ -681,6 +681,24 @@ static int sunxi_fb_pan_display(struct fb_var_screeninfo *var,
+ 				    ((long long)var->xres) << 32;
+ 				config.info.fb.crop.height =
+ 				    ((long long)(var->yres / buffer_num)) << 32;
++				/* there is no set_par: fbset only changes var,
++				 * so follow the new fb size here and fill the
++				 * output that is active now (lcd or hdmi) */
++				{
++					unsigned int sw = 0, sh = 0;
++
++					config.info.fb.size[0].width = var->xres;
++					config.info.fb.size[0].height = var->yres;
++					config.info.fb.size[1] = config.info.fb.size[0];
++					config.info.fb.size[2] = config.info.fb.size[0];
++					if (!bsp_disp_get_display_size(sel, &sw, &sh)
++					    && sw && sh) {
++						config.info.screen_win.x = 0;
++						config.info.screen_win.y = 0;
++						config.info.screen_win.width = sw;
++						config.info.screen_win.height = sh;
++					}
++				}
+ 
+ #if IS_ENABLED(CONFIG_AW_DISP2_FB_ROTATION_SUPPORT)
+ 				if (mgr->rot_sw && mgr->rot_sw->apply) {
+-- 
+2.43.0
+

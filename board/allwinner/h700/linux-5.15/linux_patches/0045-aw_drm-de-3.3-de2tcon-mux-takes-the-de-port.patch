@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aw_drm: de 3.3 de2tcon mux takes the de port, not the tcon
+
+---
+ bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
+index 8e2cd1dff..621dfc3a1 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
+@@ -509,7 +509,8 @@ static int de_top_set_de2tcon_mux(struct de_top_handle *hdl, u32 disp, u32 tcon)
+ 	reg_base = hdl->cinfo.de_reg_base + hdl->private->dsc->de2tcon_mux_offset;
+ 	reg_val = readl(reg_base);
+ 	if (hdl->private->dsc->de2tcon_mux_2bit) {
+-		writel(SET_BITS(disp << 1, 2, reg_val, tcon), reg_base);
++		/* de33x: the field is the de output port; tcon_top picks the tcon */
++		writel(SET_BITS(disp << 1, 2, reg_val, disp), reg_base);
+ 		return 0;
+ 	}
+ 	reg_val = SET_BITS(shift, width, reg_val, tcon);
+-- 
+2.43.0
+

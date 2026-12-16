@@ -67,11 +67,14 @@ cp "${BINARIES_DIR}/Image"  "${BOOT}/Image"						|| exit 1
 cp "${BINARIES_DIR}/initrd" "${BOOT}/initrd"						|| exit 1
 cp "${BINARIES_DIR}"/sun50i-h700-anbernic-*.dtb "${BOOT}/dtb/"				|| exit 1
 entry() {
+	fdt="sun50i-h700-anbernic-$1.dtb"
+	# AW_DRM: the -drm dtb is the kernel's, the plain one u-boot's
+	[ -f "${BOOT}/dtb/sun50i-h700-anbernic-$1-drm.dtb" ] && fdt="sun50i-h700-anbernic-$1-drm.dtb"
 	echo ""
 	echo "label $1"
 	echo "  kernel /Image"
 	echo "  initrd /initrd"
-	echo "  fdt /dtb/sun50i-h700-anbernic-$1.dtb"
+	echo "  fdt /dtb/${fdt}"
 	echo "  append loglevel=3 console=ttyS0,115200 vt.global_cursor_default=0 label=KNULLI rootwait elevator=noop"
 }
 {
@@ -79,7 +82,9 @@ entry() {
 	echo "default select"
 	echo "timeout 0"
 	for dtb in "${BOOT}"/dtb/sun50i-h700-anbernic-*.dtb; do
-		dev=$(basename "${dtb}" .dtb); entry "${dev#sun50i-h700-anbernic-}"
+		dev=$(basename "${dtb}" .dtb)
+		case "${dev}" in *-drm) continue ;; esac
+		entry "${dev#sun50i-h700-anbernic-}"
 	done
 } > "${BOOT}/extlinux/extlinux.conf"							|| exit 1
 # one-shot entries for U-Boot (knulli-devsel): try-<hex index in h700-devices.conf>

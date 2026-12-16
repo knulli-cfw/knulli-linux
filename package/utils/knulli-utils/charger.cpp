@@ -260,6 +260,8 @@ static void presentOnFramebuffer(SDL_Surface *frame) {
                    (unsigned char *)conv->pixels + (size_t)y * conv->pitch, (size_t)w * 4);
         SDL_UnlockSurface(conv);
         munmap(fb, len);
+        /* drm fbdev emulation scans out only after a pan */
+        ioctl(fd, FBIOPAN_DISPLAY, &v);
     }
     if (conv)
         SDL_FreeSurface(conv);

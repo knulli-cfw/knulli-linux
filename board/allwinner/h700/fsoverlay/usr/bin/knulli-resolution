@@ -32,8 +32,50 @@ set_fb() {
     fbset -g "$want_x" "$want_y" "$want_vx" "$want_vy" "$want_bpp"
 }
 
+# AW_DRM: sdl, retroarch and the blob read /var/run/drmConn and drmMode
+DRM=/dev/dri/card0
+
+drm_list() {
+    knulli-drminfo "$DRM" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+:'
+}
+
+# drm_index <connector> [WxH]: "conn mode" of the first match
+drm_index() {
+    drm_list | grep -E "^[0-9]+\.[0-9]+:$1 ${2:-[0-9]+x[0-9]+} " | head -n 1 | \
+        sed -e 's/^\([0-9]*\)\.\([0-9]*\):.*/\1 \2/'
+}
+
+set_output_drm() {
+    case "$1" in
+        hdmi)
+            case "$(knulli-settings-get global.videooutput)" in
+                hdmi-480p)  RES=640x480 ;;
+                hdmi-1080p) RES=1920x1080 ;;
+                *)          RES=1280x720 ;;
+            esac
+            set -- $(drm_index HDMIA "$RES")
+            [ -n "$1" ] || set -- $(drm_index HDMIA)
+            BL=4
+            ;;
+        *)
+            set -- $(drm_index DPI)
+            BL=0
+            ;;
+    esac
+    [ -n "$1" ] || set -- 0 0
+    echo "$1" > /var/run/drmConn
+    echo "$2" > /var/run/drmMode
+    for b in /sys/class/backlight/*/bl_power; do
+        [ -w "$b" ] && echo "$BL" > "$b"
+    done
+}
+
 set_output() {
     OUTPUT=$1
+    if [ -e "$DRM" ]; then
+        set_output_drm "$OUTPUT"
+        return
+    fi
     case "$OUTPUT" in
         hdmi)
             VIDEO=$(knulli-settings-get global.videooutput)
@@ -109,7 +151,12 @@ case "${ACTION}" in
         fi
         ;;
     "currentResolution")
-        if [ "$BOARD" = "rg28xx" ]; then
+        if [ -e "$DRM" ]; then
+            read -r CONN 2>/dev/null < /var/run/drmConn
+            read -r MODE 2>/dev/null < /var/run/drmMode
+            drm_list | grep -E "^${CONN:-0}\.${MODE:-0}:" | head -n 1 | \
+                awk '{ split($2, r, "x"); if (r[1] < r[2]) print r[2] "x" r[1]; else print $2 }'
+        elif [ "$BOARD" = "rg28xx" ]; then
             fbset | grep "geometry" | awk '{print $3"x"$2}'
         else
             fbset | grep "geometry" | awk '{print $2"x"$3}'

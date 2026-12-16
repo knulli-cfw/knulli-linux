@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:05:54 +0000
+Subject: [PATCH] h700: 0021-disp2-lcd-switch-the-panel-parameters-at-runtime
+ (ported)
+
+---
+ .../video/sunxi/disp2/disp/de/disp_display.c  | 11 ++++
+ .../video/sunxi/disp2/disp/de/disp_display.h  |  1 +
+ .../video/sunxi/disp2/disp/de/disp_lcd.c      | 53 ++++++++++++++-----
+ .../video/sunxi/disp2/disp/de/disp_lcd.h      |  1 +
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.c | 44 +++++++++++++++
+ .../video/sunxi/disp2/disp/disp_sys_intf.c    | 30 ++++++++++-
+ .../video/sunxi/disp2/disp/disp_sys_intf.h    |  2 +
+ .../sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c  | 10 +---
+ 8 files changed, 129 insertions(+), 23 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
+index efa3fffab..e5c4796a0 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
+@@ -1972,6 +1972,17 @@ s32 bsp_disp_get_tv_registered(void)
+ 	return gdisp.tv_registered;
+ }
+ 
++s32 disp_lcd_reload_panel(struct disp_device *lcd);
++
++s32 bsp_disp_lcd_reload_panel(u32 disp)
++{
++	struct disp_device *lcd = disp_get_lcd(disp);
++
++	if (lcd == NULL)
++		return -1;
++	return disp_lcd_reload_panel(lcd);
++}
++
+ s32 bsp_disp_lcd_backlight_enable(u32 disp)
+ {
+ 	s32 ret = -1;
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.h b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.h
+index 1d933afdd..f043c52f3 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.h
+@@ -107,6 +107,7 @@ s32 bsp_disp_tv_set_hpd(u32 state);
+ /* lcd */
+ s32 bsp_disp_lcd_set_panel_funs(char *name, struct disp_lcd_panel_fun *lcd_cfg);
+ s32 bsp_disp_lcd_backlight_enable(u32 disp);
++s32 bsp_disp_lcd_reload_panel(u32 disp);
+ s32 bsp_disp_lcd_backlight_disable(u32 disp);
+ s32 bsp_disp_lcd_pwm_enable(u32 disp);
+ s32 bsp_disp_lcd_pwm_disable(u32 disp);
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
+index dd37a8d86..f1db5edae 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.c
+@@ -3438,6 +3438,44 @@ static s32 disp_lcd_timing_config(struct disp_video_timings *timings,
+ 	return 0;
+ }
+ 
++/* panel parameters and timings: at init and on a runtime panel switch */
++static void lcd_load_panel(struct disp_device *lcd, int lcd_index)
++{
++	struct disp_lcd_private_data *lcdp = disp_lcd_get_priv(lcd);
++
++	{
++		if (lcd_param == NULL)
++			lcd_parse_panel_para(lcd_index, &lcdp->panel_info);
++		else
++			pq_lcd_parse_panel_para(lcdp);
++		lcdp->panel_extend_info.lcd_cmap_en = lcdp->panel_info.lcd_cmap_en;
++		lcdp->panel_extend_info.lcd_gamma_en = lcdp->panel_info.lcd_gamma_en;
++		if (lcdp->panel_extend_info.lcd_gamma_en ||
++		    lcdp->panel_extend_info.lcd_cmap_en)
++			lcdp->panel_extend_dirty = 1;
++
++		disp_lcd_timing_config(&lcd->timings, &lcdp->panel_info);
++	}
++}
++
++s32 disp_lcd_reload_panel(struct disp_device *lcd)
++{
++	struct disp_lcd_private_data *lcdp = disp_lcd_get_priv(lcd);
++	int was_enabled;
++
++	if ((lcd == NULL) || (lcdp == NULL)) {
++		DE_WARN("NULL hdl\n");
++		return DIS_FAIL;
++	}
++	was_enabled = disp_lcd_is_enabled(lcd) == 1;
++	if (was_enabled && lcd->disable)
++		lcd->disable(lcd);
++	lcd_load_panel(lcd, lcd->disp);
++	if (was_enabled && lcd->enable)
++		return lcd->enable(lcd);
++	return 0;
++}
++
+ static s32 disp_lcd_init(struct disp_device *lcd, int lcd_index)
+ {
+ 	struct disp_lcd_private_data *lcdp = disp_lcd_get_priv(lcd);
+@@ -3454,19 +3492,8 @@ static s32 disp_lcd_init(struct disp_device *lcd, int lcd_index)
+ 
+ 	lcd_regulator_get_wrap(&lcdp->lcd_cfg);
+ 
+-	if (disp_lcd_is_used(lcd)) {
+-		if (lcd_param == NULL)
+-			lcd_parse_panel_para(lcd_index, &lcdp->panel_info);
+-		else
+-			pq_lcd_parse_panel_para(lcdp);
+-		lcdp->panel_extend_info.lcd_cmap_en = lcdp->panel_info.lcd_cmap_en;
+-		lcdp->panel_extend_info.lcd_gamma_en = lcdp->panel_info.lcd_gamma_en;
+-		if (lcdp->panel_extend_info.lcd_gamma_en ||
+-		    lcdp->panel_extend_info.lcd_cmap_en)
+-			lcdp->panel_extend_dirty = 1;
+-
+-		disp_lcd_timing_config(&lcd->timings, &lcdp->panel_info);
+-	}
++	if (disp_lcd_is_used(lcd))
++		lcd_load_panel(lcd, lcd_index);
+ 	disp_lcd_bright_curve_init(lcd);
+ 
+ 	if (disp_lcd_is_used(lcd)) {
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.h b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.h
+index a2a9dfb71..034fe4cc9 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_lcd.h
+@@ -67,6 +67,7 @@ struct disp_lcd_cfg {
+ #define LCD_REG_COUNT 27
+ 
+ struct lcd_notify_tp {
++s32 disp_lcd_reload_panel(struct disp_device *lcd);
+ 	struct work_struct tp_work;
+ 	int blank;
+ };
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+index 52482e78e..66314eed2 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+@@ -762,6 +762,49 @@ static ssize_t disp_runtime_enable_store(struct device *dev,
+ 
+ static DEVICE_ATTR(runtime_enable, 0660,
+ 		   disp_runtime_enable_show, disp_runtime_enable_store);
++
++/* knulli: switch lcd0 to the panel node "knulli,panel-<name>" of the
++ * device tree ("default" = the lcd0 node) and re-init the panel */
++static char disp_lcd_panel_name[32] = "default";
++
++static ssize_t disp_lcd_panel_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%s\n", disp_lcd_panel_name);
++}
++
++static ssize_t disp_lcd_panel_store(struct device *dev,
++				    struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	char name[32], compat[64];
++	struct device_node *np;
++	size_t n = strcspn(buf, " \t\r\n");
++
++	if (n == 0 || n >= sizeof(name))
++		return -EINVAL;
++	memcpy(name, buf, n);
++	name[n] = 0;
++	if (!strcmp(name, "default")) {
++		compat[0] = 0;
++	} else {
++		snprintf(compat, sizeof(compat), "knulli,panel-%s", name);
++		np = of_find_compatible_node(NULL, NULL, compat);
++		if (!np) {
++			pr_warn("disp: no panel node %s\n", compat);
++			return -ENOENT;
++		}
++		of_node_put(np);
++	}
++	disp_sys_set_lcd0_compat(compat);
++	strlcpy(disp_lcd_panel_name, name, sizeof(disp_lcd_panel_name));
++	pr_info("disp: lcd0 panel -> %s\n", name);
++	if (bsp_disp_lcd_reload_panel(0))
++		return -EIO;
++	return count;
++}
++
++static DEVICE_ATTR(lcd_panel, 0660, disp_lcd_panel_show, disp_lcd_panel_store);
+ static ssize_t disp_color_temperature_show(struct device *dev,
+ 	struct device_attribute *attr, char *buf)
+ {
+@@ -1165,6 +1208,7 @@ static struct attribute *disp_attributes[] = {
+ 	&dev_attr_enhance_mode.attr,
+ 	&dev_attr_cvbs_enhacne_mode.attr,
+ 	&dev_attr_runtime_enable.attr,
++	&dev_attr_lcd_panel.attr,
+ 	&dev_attr_enhance_bright.attr,
+ 	&dev_attr_enhance_saturation.attr,
+ 	&dev_attr_enhance_contrast.attr,
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.c b/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.c
+index 8ace18f26..453ae4b38 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.c
+@@ -198,16 +198,42 @@ void disp_sys_disable_irq(u32 IrqNo)
+ 
+ #if IS_ENABLED(CONFIG_AW_DISP2)
+ /* type: 0:invalid, 1: int; 2:str, 3: gpio , 4, iommu master id*/
++/* knulli: the lcd0 panel parameters can be taken from another node at
++ * runtime (compatible "knulli,panel-<name>") so one device tree can carry
++ * every panel and the first boot can try them without rebooting */
++static char lcd0_compat_override[64];
++
++void disp_sys_set_lcd0_compat(const char *compat)
++{
++	if (compat && *compat)
++		strlcpy(lcd0_compat_override, compat,
++			sizeof(lcd0_compat_override));
++	else
++		lcd0_compat_override[0] = 0;
++}
++EXPORT_SYMBOL(disp_sys_set_lcd0_compat);
++
++struct device_node *disp_sys_lcd0_node(void)
++{
++	return of_find_compatible_node(NULL, NULL, lcd0_compat_override[0] ?
++				       lcd0_compat_override :
++				       "allwinner,sunxi-lcd0");
++}
++EXPORT_SYMBOL(disp_sys_lcd0_node);
++
+ int disp_sys_script_get_item(char *main_name, char *sub_name, int value[],
+ 			     int type)
+ {
+-	char compat[32];
++	char compat[64];
+ 	u32 len = 0;
+ 	struct device_node *node;
+ 	int ret = 0;
+ 	enum of_gpio_flags flags;
+ 
+-	len = sprintf(compat, "allwinner,sunxi-%s", main_name);
++	if (!strcmp(main_name, "lcd0") && lcd0_compat_override[0])
++		len = snprintf(compat, sizeof(compat), "%s", lcd0_compat_override);
++	else
++		len = sprintf(compat, "allwinner,sunxi-%s", main_name);
+ 	if (len > 32)
+ 		DE_WARN("size of mian_name is out of range\n");
+ 
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.h b/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.h
+index f672b4246..9608036ea 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/disp_sys_intf.h
+@@ -44,6 +44,8 @@ void disp_sys_disable_irq(u32 IrqNo);
+ void disp_sys_enable_irq(u32 IrqNo);
+ 
+ /* returns: 0:invalid, 1: int; 2:str, 3: gpio */
++void disp_sys_set_lcd0_compat(const char *compat);
++struct device_node *disp_sys_lcd0_node(void);
+ int disp_sys_script_get_item(char *main_name, char *sub_name, int value[],
+ 			     int count);
+ int disp_sys_script_get_item2(char *main_name, char *sub_name, char **value);
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c b/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
+index 89fbedc54..0931786fd 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/lcd/fog_fj035fhd05_v1.c
+@@ -78,20 +78,15 @@ static int anbernic_panel_type(void)
+ 
+ static const struct anbernic_panel *anbernic_panel_lookup(u32 sel)
+ {
+-	static const struct anbernic_panel *cached;
+ 	char names[64] = "";
+ 	const char *want;
+ 	unsigned int i;
+ 
+-	if (cached)
+-		return cached;
+-
+ 	if (panel_override && *panel_override) {
+ 		want = panel_override;
+ 	} else if (disp_sys_script_get_item("lcd0", "lcd_panel_init", (int *)names,
+ 				     2) == 2) {
+-		struct device_node *np = of_find_compatible_node(NULL, NULL,
+-						"allwinner,sunxi-lcd0");
++		struct device_node *np = disp_sys_lcd0_node();
+ 		int n = np ? of_property_count_strings(np, "lcd_panel_init") : 0;
+ 		int type = n > 1 ? anbernic_panel_type() : 0;
+ 
+@@ -124,8 +119,7 @@ static const struct anbernic_panel *anbernic_panel_lookup(u32 sel)
+ 	}
+ 	pr_info("fog_fj035fhd05_v1: panel init table %s\n",
+ 		anbernic_panels[i].name);
+-	cached = &anbernic_panels[i];
+-	return cached;
++	return &anbernic_panels[i];
+ }
+ 
+ /* one 9-bit word: D/C bit first, then the byte MSB first; SPI mode 0 */
+-- 
+2.43.0
+

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sat, 12 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aw_drm: pipe0 premul layer ignores pixel alpha
+
+---
+ .../drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl.c
+index f6785e755..f1d12e32e 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl.c
+@@ -461,7 +461,10 @@ static int de_ovl_v_apply_lay(struct de_ovl_handle *handle, const struct display
+ 			height = state->base.src_h >> 16;
+ 			x = state->base.src_x >> 16;
+ 			y = state->base.src_y >> 16;
+-			ignore_pixel_alpha = state->base.pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE;
++			/* premul over the black background on pipe0 = opaque */
++			ignore_pixel_alpha = state->base.pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE ||
++				(state->base.pixel_blend_mode == DRM_MODE_BLEND_PREMULTI &&
++				 !state->base.normalized_zpos);
+ 			alpha = state->base.alpha >> 8;
+ 		} else {
+ 			width = state->src_w[i - 1] >> 16;
+@@ -628,7 +631,10 @@ static int de_ovl_u_apply_lay(struct de_ovl_handle *handle, struct display_chann
+ 			height = state->base.src_h >> 16;
+ 			x = state->base.src_x >> 16;
+ 			y = state->base.src_y >> 16;
+-			ignore_pixel_alpha = state->base.pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE;
++			/* premul over the black background on pipe0 = opaque */
++			ignore_pixel_alpha = state->base.pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE ||
++				(state->base.pixel_blend_mode == DRM_MODE_BLEND_PREMULTI &&
++				 !state->base.normalized_zpos);
+ 			alpha = state->base.alpha >> 8;
+ 	} else {
+ 			width = state->src_w[i - 1] >> 16;
+-- 
+2.43.0
+

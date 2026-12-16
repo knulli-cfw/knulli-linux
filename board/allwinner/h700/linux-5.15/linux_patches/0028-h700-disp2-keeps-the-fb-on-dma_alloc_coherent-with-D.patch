@@ -1,0 +1,347 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 17:08:57 +0000
+Subject: [PATCH] h700: disp2 keeps the fb on dma_alloc_coherent with
+ DMABUF_HEAPS on (AW_DISP2_DMABUF_HEAPS); 0007 fb ioctl parts
+
+---
+ bsp/drivers/video/sunxi/Kconfig               |  8 +++
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.c | 10 +--
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.h |  2 +-
+ bsp/drivers/video/sunxi/disp2/disp/dev_fb.c   | 61 +++++++++++--------
+ .../video/sunxi/disp2/disp/fb_platform.c      | 14 ++---
+ 5 files changed, 55 insertions(+), 40 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/Kconfig b/bsp/drivers/video/sunxi/Kconfig
+index 670097632..ac2403aac 100644
+--- a/bsp/drivers/video/sunxi/Kconfig
++++ b/bsp/drivers/video/sunxi/Kconfig
+@@ -23,6 +23,14 @@ config AW_DISP2
+ 	help
+ 	  Display driver for sunxi based boards.
+ 
++config AW_DISP2_DMABUF_HEAPS
++	bool "Allocate the framebuffer from dma-buf heaps"
++	depends on AW_DISP2 && DMABUF_HEAPS
++	default n
++	help
++	  Needs the Android dma_heap_find() API.  Off: the framebuffer is
++	  dma_alloc_coherent memory, exported through FBIOGET_DMABUF.
++
+ config AW_DISP2_PQ
+ 	bool "Support PQ driver"
+ 	depends on (AW_DISP2)
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+index 66314eed2..774368765 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+@@ -1733,7 +1733,7 @@ void disp_free(void *virt_addr, void *phys_addr, u32 num_bytes)
+ 				  (dma_addr_t)phys_addr);
+ }
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ static int init_disp_ion_mgr(struct disp_ion_mgr *ion_mgr)
+ {
+ 	if (ion_mgr == NULL) {
+@@ -2979,7 +2979,7 @@ static s32 disp_exit(void)
+ static int disp_mem_request(int sel, u32 size)
+ {
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	u32 mem_start;
+ 	struct disp_ion_mem *p_ion_mem;
+ 	if (sel >= DISP_MEM_NUM || sel < 0 || !size) {
+@@ -3080,7 +3080,7 @@ static int disp_mem_release(int sel)
+ 		return -EINVAL;
+ 	}
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	if (!g_disp_mm[sel].info_base) {
+ 		DE_WARN("invalid param\n");
+ 		return -EINVAL;
+@@ -3753,7 +3753,7 @@ static int disp_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto out_dispose_mapping;
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	init_disp_ion_mgr(&g_disp_drv.ion_mgr);
+ #endif
+ 
+@@ -3804,7 +3804,7 @@ static int disp_remove(struct platform_device *pdev)
+ #endif
+ 	disp_exit();
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	deinit_disp_ion_mgr(&g_disp_drv.ion_mgr);
+ #endif
+ 
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.h b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.h
+index bd4f2bb66..932266d2d 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.h
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.h
+@@ -211,7 +211,7 @@ struct disp_drv_info {
+ 	bool b_lcd_enabled[DISP_SCREEN_NUM];
+ 	bool inited;		/* indicate driver if init */
+ 	struct disp_bsp_init_para para;
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	struct disp_ion_mgr ion_mgr;
+ #endif
+ };
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c b/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
+index 02707fdc8..3eb9144f9 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_fb.c
+@@ -100,7 +100,7 @@ s32 fb_draw_gray_pictures(char *base, u32 width, u32 height,
+ 
+ static int fb_map_video_memory(struct fb_info *info)
+ {
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	g_fbi.mem[info->node] =
+ 	    disp_ion_malloc(info->fix.smem_len, (u32 *)(&info->fix.smem_start));
+ 	if (g_fbi.mem[info->node])
+@@ -139,7 +139,7 @@ static inline void fb_unmap_video_memory(struct fb_info *info)
+ 	DE_INFO("screen_base=0x%p, smem=0x%p, len=0x%x\n",
+ 	      (void *)info->screen_base,
+ 	      (void *)info->fix.smem_start, info->fix.smem_len);
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	disp_ion_free((void *__force)info->screen_base,
+ 		  (void *)info->fix.smem_start, info->fix.smem_len);
+ #else
+@@ -820,15 +820,15 @@ static int sunxi_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
+ 	unsigned int off = vma->vm_pgoff << PAGE_SHIFT;
+ 
+ 	if (off < info->fix.smem_len) {
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 		return g_fbi.mem[info->node]->p_item->dmabuf->ops->mmap(
+ 		    g_fbi.mem[info->node]->p_item->dmabuf, vma);
+ 
+-#else /* CONFIG_DMABUF_HEAPS */
++#else /* CONFIG_AW_DISP2_DMABUF_HEAPS */
+ 		return dma_mmap_writecombine(g_fbi.dev, vma, info->screen_base,
+ 				info->fix.smem_start,
+ 				info->fix.smem_len);
+-#endif /* CONFIG_DMABUF_HEAPS */
++#endif /* CONFIG_AW_DISP2_DMABUF_HEAPS */
+ 	}
+ 
+ 	return -EINVAL;
+@@ -925,7 +925,7 @@ struct fb_dmabuf_export {
+ #define FBIO_GET_PHY_ADDR       0x4633
+ #define FBIOGET_DMABUF         _IOR('F', 0x21, struct fb_dmabuf_export)
+ 
+-#if !defined(CONFIG_DMABUF_HEAPS)
++#if !defined(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 
+ struct sunxi_dmabuf_info {
+ 	struct sg_table *s_sg_table;
+@@ -1083,11 +1083,11 @@ static struct dma_buf_ops sunxi_dma_buf_ops = {
+ };
+ #endif
+ 
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0) || !IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ static struct dma_buf *sunxi_share_dma_buf(struct fb_info *info)
+ {
+ 	struct dma_buf *dmabuf = NULL;
+-#if !defined(CONFIG_DMABUF_HEAPS)
++#if !defined(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+ 	struct sunxi_dmabuf_info *s_info;
+ #else
+@@ -1096,10 +1096,10 @@ static struct dma_buf *sunxi_share_dma_buf(struct fb_info *info)
+ 	if (info->fix.smem_start == 0 || info->fix.smem_len == 0)
+ 		return NULL;
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	handle = g_fbi.mem[info->node%SUNXI_FB_MAX]->handle;
+ 	dmabuf = ion_share_dma_buf(g_disp_drv.ion_mgr.client, handle);
+-#else /* CONFIG_DMABUF_HEAPS */
++#else /* CONFIG_AW_DISP2_DMABUF_HEAPS */
+ 	s_info = sunxi_info[info->node%SUNXI_FB_MAX];
+ 	if (s_info == NULL) {
+ 		s_info = kzalloc(sizeof(struct sunxi_dmabuf_info), GFP_KERNEL);
+@@ -1135,16 +1135,16 @@ static struct dma_buf *sunxi_share_dma_buf(struct fb_info *info)
+ 		kref_put(&s_info->ref, sunxi_info_free);
+ 		return dmabuf;
+ 	}
+-#endif /* CONFIG_DMABUF_HEAPS */
++#endif /* CONFIG_AW_DISP2_DMABUF_HEAPS */
+ 	return dmabuf;
+-#if !defined(CONFIG_DMABUF_HEAPS)
++#if !defined(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ ret_err:
+ 	DE_WARN("alloc mem err..\n");
+ 
+ 	return NULL;
+ #endif
+ }
+-#endif /* LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0) */
++#endif
+ 
+ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 			  unsigned long arg)
+@@ -1152,7 +1152,7 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 	long ret = 0;
+ 	void __user *argp = (void __user *)arg;
+ 	unsigned long karg[4];
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	void *get_phy_addr = NULL;
+ #endif
+ 	switch (cmd) {
+@@ -1210,12 +1210,14 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 			int fb_id = 0;	/* fb0 */
+ 			struct fb_info *fbinfo = g_fbi.fbinfo[fb_id];
+ 
+-			if ((!g_fbi.fb_enable[fb_id])
+-			    || (fbinfo != info)) {
+-				DE_WARN("fb%d already release ? or fb_info mismatch: fbinfo=0x%p, info=0x%p\n",
++			if (fbinfo != info) {
++				DE_WARN("fb%d fb_info mismatch: fbinfo=0x%p, info=0x%p\n",
+ 				      fb_id, fbinfo, info);
+-				return -1;
++				return -EINVAL;
+ 			}
++			/* already released, nothing to do */
++			if (!g_fbi.fb_enable[fb_id])
++				break;
+ 
+ 			DE_INFO("### FBIO_FREE ###\n");
+ 
+@@ -1238,12 +1240,14 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 			int fb_id = 0;	/* fb0 */
+ 			struct fb_info *fbinfo = g_fbi.fbinfo[fb_id];
+ 
+-			if (g_fbi.fb_enable[fb_id]
+-			    || (fbinfo != info)) {
+-				DE_WARN("fb%d already enable ? or fb_info mismatch: fbinfo=0x%p, info=0x%p\n",
+-						 fb_id, fbinfo, info);
+-				return -1;
++			if (fbinfo != info) {
++				DE_WARN("fb%d fb_info mismatch: fbinfo=0x%p, info=0x%p\n",
++					fb_id, fbinfo, info);
++				return -EINVAL;
+ 			}
++			/* already allocated, keep the buffer we have */
++			if (g_fbi.fb_enable[fb_id])
++				break;
+ 
+ 			DE_INFO("### FBIO_ALLOC ###\n");
+ 
+@@ -1268,7 +1272,7 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 				2 * sizeof(unsigned long)))
+ 			return -EFAULT;
+ 		}
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	if (argp == NULL) {
+ 		ret = disp_get_ion_fd((struct disp_ion_mem *)g_fbi.mem[info->node]);
+ 	} else {
+@@ -1283,7 +1287,7 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 				sizeof(dma_addr_t)))
+ 			return -EFAULT;
+ 		}
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	if (argp == NULL) {
+ 		get_phy_addr = disp_get_phy_addr((struct disp_ion_mem *)g_fbi.mem[info->node]);
+ 		return get_phy_addr == NULL ? -1 : 0;
+@@ -1302,13 +1306,16 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 		struct fb_dmabuf_export k_ret = {-1, 0};
+ 
+ 		ret = -1;
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0) || !IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 		dmabuf = sunxi_share_dma_buf(info);
+ #else
+ 		dmabuf = g_fbi.mem[info->node%SUNXI_FB_MAX]->p_item->dmabuf;
++		/* the fd takes over a reference, so take one for it */
++		if (!IS_ERR_OR_NULL(dmabuf))
++			get_dma_buf(dmabuf);
+ #endif
+ 		if (IS_ERR_OR_NULL(dmabuf))
+-			return PTR_ERR(dmabuf);
++			return dmabuf ? PTR_ERR(dmabuf) : -ENOMEM;
+ 
+ 		k_ret.fd = dma_buf_fd(dmabuf, O_CLOEXEC);
+ 		if (k_ret.fd < 0) {
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+index c9ae24d97..9693d0e59 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+@@ -26,7 +26,7 @@ struct fb_hw_info {
+ 	struct fb_init_info_each fb_info;
+ 	int size;
+ 	wait_queue_head_t *wait;
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	struct disp_ion_mem *ion_mem;
+ #else
+ 	struct disp_dma_mem dma_mem;
+@@ -361,7 +361,7 @@ int platform_fb_mmap(void *hw_info, struct vm_area_struct *vma)
+ 	unsigned int off = vma->vm_pgoff << PAGE_SHIFT;
+ 
+ 	if (off < info->size) {
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 		return info->ion_mem->p_item->dmabuf->ops->mmap(
+ 				info->ion_mem->p_item->dmabuf, vma);
+ 
+@@ -377,7 +377,7 @@ int platform_fb_mmap(void *hw_info, struct vm_area_struct *vma)
+ 
+ struct dma_buf *platform_fb_get_dmabuf(void *hw_info)
+ {
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	struct fb_hw_info *info = hw_info;
+ 	get_dma_buf(info->ion_mem->p_item->dmabuf);
+ 	return info->ion_mem->p_item->dmabuf;
+@@ -474,7 +474,7 @@ int logo_display_fb_no_rot(struct fb_hw_info *info, struct logo_info_fb *logo)
+ 	int src_crop_b = logo->crop_b;
+ 	int src_bpp = logo->bpp;
+ 
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	dst_addr = (char *)(info->ion_mem->vaddr);
+ #else
+ 	dst_addr = (char *)(info->dma_mem.virtual_addr);
+@@ -579,7 +579,7 @@ static int logo_display_fb_rot(struct fb_hw_info *info, struct logo_info_fb *log
+ 	dst_height = info->fb_info.height;
+ 	dst_width = info->fb_info.width;
+ 	dst_stride = info->fb_info.width * dst_bpp / 8;
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	dst_addr = (char *)(info->ion_mem->vaddr);
+ #else
+ 	dst_addr = (char *)(info->dma_mem.virtual_addr);
+@@ -745,7 +745,7 @@ int platform_fb_g2d_rot_init(void *hw_info)
+ int platform_fb_memory_alloc(void *hw_info, char **vir_addr, unsigned long long *device_addr, unsigned int size)
+ {
+ 	struct fb_hw_info *info = hw_info;
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	info->ion_mem = disp_ion_malloc(size, device_addr);
+ 	*vir_addr = info->ion_mem ? (char __iomem *)info->ion_mem->vaddr : NULL;
+ 	if (!(*vir_addr))
+@@ -767,7 +767,7 @@ int platform_fb_memory_alloc(void *hw_info, char **vir_addr, unsigned long long
+ int platform_fb_memory_free(void *hw_info)
+ {
+ 	struct fb_hw_info *info = hw_info;
+-#if IS_ENABLED(CONFIG_DMABUF_HEAPS)
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	disp_ion_free((void *__force)info->ion_mem->vaddr,
+ 		  (void *)info->ion_mem->p_item->dma_addr, info->size);
+ #else
+-- 
+2.43.0
+

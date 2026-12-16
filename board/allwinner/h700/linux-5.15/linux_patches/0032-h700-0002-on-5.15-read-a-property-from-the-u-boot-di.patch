@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:33:41 +0000
+Subject: [PATCH] h700: 0002 on 5.15: read a property from the u-boot disp node
+ only if it has it
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/dev_disp.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+index 774368765..b642d049a 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/dev_disp.c
+@@ -1234,7 +1234,7 @@ static struct attribute_group disp_attribute_group = {
+  * on the node its "disp" alias names.  When U-Boot and the kernel do not share
+  * that node, read the state from U-Boot's one.
+  */
+-static struct device_node *disp_boot_para_node(void)
++static struct device_node *disp_boot_para_node(const char *name)
+ {
+ 	static struct device_node *np;
+ 
+@@ -1245,6 +1245,9 @@ static struct device_node *disp_boot_para_node(void)
+ 			np = g_disp_drv.dev->of_node;
+ 		}
+ 	}
++	/* fb and output config live on the driver's own node */
++	if (!of_find_property(np, name, NULL))
++		return g_disp_drv.dev->of_node;
+ 	return np;
+ }
+ 
+@@ -1257,7 +1260,7 @@ unsigned int disp_boot_para_parse(const char *name)
+ 	    return 0;
+ 	}
+ 
+-	if (of_property_read_u32(disp_boot_para_node(), name, &value) < 0)
++	if (of_property_read_u32(disp_boot_para_node(name), name, &value) < 0)
+ 		DE_INFO("of_property_read disp.%s fail\n", name);
+ 
+ 	DE_INFO("%s:0x%x\n", name, value);
+@@ -1279,7 +1282,7 @@ unsigned int disp_boot_para_parse_array(const char *name, unsigned int *value,
+ {
+ 	unsigned int ret = 0;
+ 
+-	ret = of_property_read_u32_array(disp_boot_para_node(), name,
++	ret = of_property_read_u32_array(disp_boot_para_node(name), name,
+ 							  value, count);
+ 	if (ret)
+ 		DE_WARN("of_property_read_array disp.%s fail\n", name);
+@@ -1293,7 +1296,7 @@ const char *disp_boot_para_parse_str(const char *name)
+ {
+ 	const char *str;
+ 
+-	if (!of_property_read_string(disp_boot_para_node(), name, &str))
++	if (!of_property_read_string(disp_boot_para_node(name), name, &str))
+ 		return str;
+ 
+ 	DE_INFO("of_property_read_string disp.%s fail\n", name);
+-- 
+2.43.0
+

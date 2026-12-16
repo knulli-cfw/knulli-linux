@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aw_drm: h616 hdmi: tcon tv pad select, retune the tcon-tv0 pll
+
+---
+ .../sunxi_device/hardware/lowlevel_tcon/tcon_tv.h  |  1 +
+ .../hardware/lowlevel_tcon/tcon_tv_reg.c           |  7 ++++++
+ bsp/drivers/drm/sunxi_device/sunxi_tcon.c          | 25 ++++++++++++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv.h b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv.h
+index 83cd934ea..b2521312d 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv.h
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv.h
+@@ -29,6 +29,7 @@ u32 tcon_tv_get_cur_line(struct sunxi_tcon_tv *tcon);
+ 
+ s32 tcon_tv_open(struct sunxi_tcon_tv *tcon);
+ s32 tcon_tv_close(struct sunxi_tcon_tv *tcon);
++s32 tcon_tv_pad_sel(struct sunxi_tcon_tv *tcon, u32 sel);
+ s32 tcon_tv_set_reg_base(struct sunxi_tcon_tv *tcon, uintptr_t base);
+ s32 tcon_tv_src_select(struct sunxi_tcon_tv *tcon, enum __lcd_src_t src, unsigned int de_no);
+ s32 tcon_tv_src_get(struct sunxi_tcon_tv *tcon);
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv_reg.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv_reg.c
+index bc6206a00..b03d1c0d5 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv_reg.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_tv_reg.c
+@@ -103,6 +103,13 @@ s32 tcon_tv_open(struct sunxi_tcon_tv *tcon)
+ 	return 0;
+ }
+ 
++/* h616: hdmi ddc/hpd pads are routed through the tcon tv */
++s32 tcon_tv_pad_sel(struct sunxi_tcon_tv *tcon, u32 sel)
++{
++	tcon->reg->tcon_gctl.bits.pad_sel = sel;
++	return 0;
++}
++
+ s32 tcon_tv_close(struct sunxi_tcon_tv *tcon)
+ {
+ 	tcon->reg->tcon_tv_ctl.bits.tcon_tv_en = 0;
+diff --git a/bsp/drivers/drm/sunxi_device/sunxi_tcon.c b/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
+index 40abf2e3f..233332b2c 100644
+--- a/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
++++ b/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
+@@ -530,6 +530,21 @@ _sunxi_tcon_hdmi_set_rate(struct sunxi_tcon *hwtcon, unsigned long pclk)
+ 	if (!IS_ERR_OR_NULL(hwtcon->rst_bus_tcon))
+ 		reset_control_deassert(hwtcon->rst_bus_tcon);
+ 
++	/* tcon-tv0 only divides its pll: retune the pll when it can't reach pclk (disp2) */
++	rate_diff = clk_round_rate(hwtcon->mclk, pclk) - pclk;
++	if (rate_diff > 5000000 || rate_diff < -5000000) {
++		struct clk *parent = clk_get_parent(hwtcon->mclk);
++		unsigned long div, prate;
++
++		for (div = 1; parent && pclk * div <= 600000000; div++) {
++			prate = pclk * div;
++			rate_diff = clk_round_rate(parent, prate) - prate;
++			if (rate_diff < 5000000 && rate_diff > -5000000) {
++				clk_set_rate(parent, prate);
++				break;
++			}
++		}
++	}
+ 	clk_set_rate(hwtcon->mclk, pclk);
+ 	rate_diff = (pclk - clk_round_rate(hwtcon->mclk, pclk));
+ 	if (rate_diff != 0)
+@@ -542,6 +557,10 @@ _sunxi_tcon_hdmi_set_rate(struct sunxi_tcon *hwtcon, unsigned long pclk)
+ 	if (!IS_ERR_OR_NULL(hwtcon->mclk))
+ 		clk_prepare_enable(hwtcon->mclk);
+ 
++	/* the reset above cleared it */
++	if (IS_ENABLED(CONFIG_ARCH_SUN50IW9))
++		tcon_tv_pad_sel(&hwtcon->tcon_tv, 1);
++
+ 	return 0;
+ }
+ 
+@@ -612,6 +631,9 @@ int sunxi_tcon_hdmi_open(struct device *dev, u8 src)
+ 	if (!IS_ERR_OR_NULL(hwtcon->mclk))
+ 		clk_prepare_enable(hwtcon->mclk);
+ 
++	if (IS_ENABLED(CONFIG_ARCH_SUN50IW9))
++		tcon_tv_pad_sel(&hwtcon->tcon_tv, 1);
++
+ 	return 0;
+ }
+ 
+@@ -627,6 +649,9 @@ int sunxi_tcon_hdmi_close(struct device *dev)
+ 		return -1;
+ 	}
+ 
++	if (IS_ENABLED(CONFIG_ARCH_SUN50IW9))
++		tcon_tv_pad_sel(&hwtcon->tcon_tv, 0);
++
+ 	if (!IS_ERR_OR_NULL(hwtcon->mclk))
+ 		clk_disable_unprepare(hwtcon->mclk);
+ 
+-- 
+2.43.0
+

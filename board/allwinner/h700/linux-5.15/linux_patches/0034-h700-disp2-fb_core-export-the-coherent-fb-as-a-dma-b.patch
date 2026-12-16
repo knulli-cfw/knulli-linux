@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:39:52 +0000
+Subject: [PATCH] h700: disp2 fb_core: export the coherent fb as a dma-buf;
+ -ENODEV instead of 0 without one
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/fb_core.c  |  2 +-
+ .../video/sunxi/disp2/disp/fb_platform.c      | 94 ++++++++++++++++++-
+ 2 files changed, 93 insertions(+), 3 deletions(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_core.c b/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
+index f2e71e814..534d7044f 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_core.c
+@@ -93,7 +93,7 @@ static int sunxi_fb_ioctl(struct fb_info *info, unsigned int cmd,
+ 		dmabuf = sunxi_fb_get_dmabuf(info);
+ 
+ 		if (IS_ERR_OR_NULL(dmabuf))
+-			return PTR_ERR(dmabuf);
++			return dmabuf ? PTR_ERR(dmabuf) : -ENODEV;
+ 
+ 		k_ret.fd = dma_buf_fd(dmabuf, O_CLOEXEC);
+ 		if (k_ret.fd < 0) {
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+index 9693d0e59..baa532c1b 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/fb_platform.c
+@@ -15,6 +15,8 @@
+ #include "de/disp_manager.h"
+ #include "fb_g2d_rot.h"
+ #include <linux/memblock.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-mapping.h>
+ 
+ int platform_format_get_bpp(enum disp_pixel_format format);
+ struct disp_dma_mem {
+@@ -375,14 +377,102 @@ int platform_fb_mmap(void *hw_info, struct vm_area_struct *vma)
+ 	return -EINVAL;
+ }
+ 
++#if !IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
++/* dma-buf over the dma_alloc_coherent fb, for the mali fbdev winsys */
++struct fb_dmabuf_priv {
++	struct device *dev;
++	void *vaddr;
++	dma_addr_t daddr;
++	size_t size;
++};
++
++static int fb_dmabuf_attach(struct dma_buf *buf, struct dma_buf_attachment *att)
++{
++	struct fb_dmabuf_priv *p = buf->priv;
++	struct sg_table *sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
++
++	if (!sgt)
++		return -ENOMEM;
++	if (dma_get_sgtable(p->dev, sgt, p->vaddr, p->daddr, p->size)) {
++		kfree(sgt);
++		return -ENOMEM;
++	}
++	att->priv = sgt;
++	return 0;
++}
++
++static void fb_dmabuf_detach(struct dma_buf *buf, struct dma_buf_attachment *att)
++{
++	sg_free_table(att->priv);
++	kfree(att->priv);
++}
++
++static struct sg_table *fb_dmabuf_map(struct dma_buf_attachment *att,
++				      enum dma_data_direction dir)
++{
++	struct sg_table *sgt = att->priv;
++	int ret = dma_map_sgtable(att->dev, sgt, dir, 0);
++
++	return ret ? ERR_PTR(ret) : sgt;
++}
++
++static void fb_dmabuf_unmap(struct dma_buf_attachment *att,
++			    struct sg_table *sgt, enum dma_data_direction dir)
++{
++	dma_unmap_sgtable(att->dev, sgt, dir, 0);
++}
++
++static int fb_dmabuf_mmap(struct dma_buf *buf, struct vm_area_struct *vma)
++{
++	struct fb_dmabuf_priv *p = buf->priv;
++
++	return dma_mmap_wc(p->dev, vma, p->vaddr, p->daddr, p->size);
++}
++
++static void fb_dmabuf_release(struct dma_buf *buf)
++{
++	kfree(buf->priv);
++}
++
++static const struct dma_buf_ops fb_dmabuf_ops = {
++	.attach = fb_dmabuf_attach,
++	.detach = fb_dmabuf_detach,
++	.map_dma_buf = fb_dmabuf_map,
++	.unmap_dma_buf = fb_dmabuf_unmap,
++	.mmap = fb_dmabuf_mmap,
++	.release = fb_dmabuf_release,
++};
++#endif
++
+ struct dma_buf *platform_fb_get_dmabuf(void *hw_info)
+ {
+-#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	struct fb_hw_info *info = hw_info;
++#if IS_ENABLED(CONFIG_AW_DISP2_DMABUF_HEAPS)
+ 	get_dma_buf(info->ion_mem->p_item->dmabuf);
+ 	return info->ion_mem->p_item->dmabuf;
++#else
++	DEFINE_DMA_BUF_EXPORT_INFO(exp);
++	struct fb_dmabuf_priv *p;
++	struct dma_buf *buf;
++
++	if (!info->dma_mem.virtual_addr)
++		return ERR_PTR(-ENODEV);
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return ERR_PTR(-ENOMEM);
++	p->dev = hw_private.fb_share.disp_dev;
++	p->vaddr = info->dma_mem.virtual_addr;
++	p->daddr = info->dma_mem.device_addr;
++	p->size = PAGE_ALIGN(info->size);
++	exp.ops = &fb_dmabuf_ops;
++	exp.size = p->size;
++	exp.flags = O_RDWR;
++	exp.priv = p;
++	buf = dma_buf_export(&exp);
++	if (IS_ERR(buf))
++		kfree(p);
++	return buf;
+ #endif
+-	return NULL;
+ }
+ 
+ void *fb_map_kernel(unsigned long phys_addr, unsigned long size)
+-- 
+2.43.0
+

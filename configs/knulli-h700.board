@@ -33,20 +33,20 @@ BR2_PACKAGE_MPV=y
 #BR2_PACKAGE_MTD=y
 
 ######
-# Kernel: orangepi 5.4 sun50iw9 BSP (orange-pi-5.4-sun50iw9, pinned).
+# Kernel: orangepi 5.15 BSP (a133's tree) with AW_DRM on DE 3.3.
 # Toolchain headers stay 4.9.
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_GIT=y
-BR2_LINUX_KERNEL_CUSTOM_REPO_URL="https://github.com/orangepi-xunlong/linux-orangepi.git"
-BR2_LINUX_KERNEL_CUSTOM_REPO_VERSION="3a4a29414d558664847202f4d8919b8ab8bcf4a8"
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner/h700/linux_patches"
+BR2_LINUX_KERNEL_CUSTOM_REPO_URL="https://github.com/orangepi-xunlong/linux-orangepi"
+BR2_LINUX_KERNEL_CUSTOM_REPO_VERSION="orange-pi-5.15-sun55iw3"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner/h700/linux-5.15/linux_patches"
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
-BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner/h700/linux-sunxi64-5.4.config"
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner/h700/linux-5.15/linux-h700-5.15.config"
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
-BR2_LINUX_KERNEL_INTREE_DTS_NAME="sunxi/sun50i-h700-anbernic-rg28xx sunxi/sun50i-h700-anbernic-rg34xx sunxi/sun50i-h700-anbernic-rg34xx-sp sunxi/sun50i-h700-anbernic-rg35xx-h sunxi/sun50i-h700-anbernic-rg35xx-plus sunxi/sun50i-h700-anbernic-rg35xx-pro sunxi/sun50i-h700-anbernic-rg35xx-sp sunxi/sun50i-h700-anbernic-rg40xx-h sunxi/sun50i-h700-anbernic-rg40xx-v sunxi/sun50i-h700-anbernic-rg-cubexx sunxi/sun50i-h700-anbernic-rg-sp sunxi/sun50i-h700-anbernic-select"
-BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner/h700/dts/*"
+# plain dtb: u-boot's boot package; -drm dtb: the kernel's
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="allwinner/sun50i-h700-anbernic-rg28xx allwinner/sun50i-h700-anbernic-rg28xx-drm allwinner/sun50i-h700-anbernic-rg34xx allwinner/sun50i-h700-anbernic-rg34xx-drm allwinner/sun50i-h700-anbernic-rg34xx-sp allwinner/sun50i-h700-anbernic-rg34xx-sp-drm allwinner/sun50i-h700-anbernic-rg35xx-h allwinner/sun50i-h700-anbernic-rg35xx-h-drm allwinner/sun50i-h700-anbernic-rg35xx-plus allwinner/sun50i-h700-anbernic-rg35xx-plus-drm allwinner/sun50i-h700-anbernic-rg35xx-pro allwinner/sun50i-h700-anbernic-rg35xx-pro-drm allwinner/sun50i-h700-anbernic-rg35xx-sp allwinner/sun50i-h700-anbernic-rg35xx-sp-drm allwinner/sun50i-h700-anbernic-rg40xx-h allwinner/sun50i-h700-anbernic-rg40xx-h-drm allwinner/sun50i-h700-anbernic-rg40xx-v allwinner/sun50i-h700-anbernic-rg40xx-v-drm allwinner/sun50i-h700-anbernic-rg-cubexx allwinner/sun50i-h700-anbernic-rg-cubexx-drm allwinner/sun50i-h700-anbernic-rg-sp allwinner/sun50i-h700-anbernic-rg-sp-drm allwinner/sun50i-h700-anbernic-select allwinner/sun50i-h700-anbernic-select-drm"
 BR2_KERNEL_HEADERS_VERSION=y
-BR2_PACKAGE_MALI_KBASE_SUNXI=y
+BR2_PACKAGE_MALI_KBASE_G25_SUNXI=y
 BR2_PACKAGE_RTL8821CS=y
 # buttons + sticks (analog mux on the gpadc) as one device
 BR2_PACKAGE_ROCKNIX_JOYPAD=y
@@ -76,9 +76,18 @@ BR2_TARGET_ROOTFS_EXT2_RESBLKS=5
 BR2_TARGET_ROOTFS_EXT2_MKFS_OPTIONS="-O ^64bit"
 BR2_TARGET_ROOTFS_EXT2_NONE=y
 
-BR2_PACKAGE_HAS_LIBMALI=y
-BR2_PACKAGE_PROVIDES_LIBMALI="mali-g31-fbdev"
-BR2_PACKAGE_MALI_G31_FBDEV=y
+# GPU: g29p1 blob (no-AFBC patched) on GBM/KMS
+BR2_PACKAGE_MALI_LIBS=y
+BR2_PACKAGE_MALI_LIBS_PROVIDES_EGL=y
+BR2_PACKAGE_MALI_LIBS_PROVIDES_GLES=y
+BR2_PACKAGE_MALI_LIBS_PROVIDES_GBM=y
+BR2_PACKAGE_SDL2_KMSDRM=y
+BR2_PACKAGE_SDL3_OPENGLES=y
+BR2_PACKAGE_SDL3_KMSDRM=y
+BR2_PACKAGE_BATOCERA_VULKAN=y
+BR2_PACKAGE_VULKAN_HEADERS=y
+BR2_PACKAGE_VULKAN_LOADER=y
+BR2_PACKAGE_VULKAN_TOOLS=y
 
 
 # ADB
@@ -119,7 +128,6 @@ BR2_PACKAGE_LIBRETRO_SUPER_DEVICE="h700"
 BR2_PACKAGE_KNULLI_EXTERNAL_EMULATORS=y
 BR2_PACKAGE_IPUTILS=y
 
-# 32-bit (armhf) runtime for the 32-bit emulators this 64-bit image ships.
-# Installed from armhf-cache/drop/h700, built by "make h700-armhf-drop".
+# 32-bit (armhf) runtime, built by "make h700-armhf-drop".
 BR2_PACKAGE_KNULLI_ARMHF_DROP=y
 BR2_PACKAGE_KNULLI_ARMHF_DROP_DEVICE="h700"

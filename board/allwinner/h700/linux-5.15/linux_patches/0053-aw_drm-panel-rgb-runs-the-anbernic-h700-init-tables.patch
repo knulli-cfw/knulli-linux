@@ -1,0 +1,392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aw_drm: panel-rgb runs the anbernic h700 init tables, switchable at runtime
+
+---
+diff --git a/bsp/drivers/drm/panel/panel-rgb.c b/bsp/drivers/drm/panel/panel-rgb.c
+index d81c1fbb5..d7ebe5227 100644
+--- a/bsp/drivers/drm/panel/panel-rgb.c
++++ b/bsp/drivers/drm/panel/panel-rgb.c
+@@ -15,6 +15,8 @@
+ #include <linux/slab.h>
+ #include <linux/delay.h>
+ #include <linux/version.h>
++#include <linux/of_gpio.h>
++#include <linux/mutex.h>
+ 
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_panel.h>
+@@ -24,6 +26,17 @@
+ #include <video/of_display_timing.h>
+ #include <video/videomode.h>
+ #include "panels.h"
++/* the vendor init tables, shared with the disp2 driver */
++#include "../../video/sunxi/disp2/disp/lcd/anbernic_panels.h"
++
++/* anbernic h700: 3-wire 9-bit spi on gpios, reset, power */
++enum { AN_SCK, AN_MOSI, AN_CS, AN_RESET, AN_POWER, AN_GPIOS };
++static const char * const an_gpio_names[AN_GPIOS] = {
++	"anbernic,sck", "anbernic,mosi", "anbernic,cs", "anbernic,reset", "anbernic,power",
++};
++static const enum gpiod_flags an_gpio_init[AN_GPIOS] = {
++	GPIOD_OUT_LOW, GPIOD_OUT_LOW, GPIOD_OUT_HIGH, GPIOD_OUT_HIGH, GPIOD_OUT_HIGH,
++};
+ 
+ #define POWER_MAX 3
+ #define GPIO_MAX 3
+@@ -49,6 +62,15 @@ struct panel_rgb {
+ 	struct gpio_desc *enable_gpio[GPIO_MAX];
+ 	struct gpio_desc *reset_gpio;
+ 	enum drm_panel_orientation orientation;
++
++	/* anbernic init tables (anbernic,panel-init) */
++	struct mutex an_lock;
++	struct gpio_desc *an_gpio[AN_GPIOS];
++	const struct anbernic_panel *an_panel, *an_default;
++	struct videomode an_default_mode;
++	s32 an_hv[3], an_default_hv[3];	/* clk phase, sync polarity, frm; -1: rgb0's */
++	bool an_ready;	/* boot loader brought it up */
++	bool an_on;
+ };
+ 
+ static void panel_rgb_sleep(unsigned int msec)
+@@ -63,6 +85,232 @@ static inline struct panel_rgb *to_panel_rgb(struct drm_panel *panel)
+ 	return container_of(panel, struct panel_rgb, panel);
+ }
+ 
++static const struct drm_panel_funcs panel_rgb_funcs;
++
++static void an_write_word(struct panel_rgb *rgb, bool data, u8 byte)
++{
++	u32 word = (data ? 0x100 : 0) | byte;
++	int bit;
++
++	gpiod_set_value(rgb->an_gpio[AN_CS], 0);
++	udelay(1);
++	for (bit = 8; bit >= 0; bit--) {
++		gpiod_set_value(rgb->an_gpio[AN_MOSI], (word >> bit) & 1);
++		udelay(1);
++		gpiod_set_value(rgb->an_gpio[AN_SCK], 1);
++		udelay(1);
++		gpiod_set_value(rgb->an_gpio[AN_SCK], 0);
++	}
++	udelay(1);
++	gpiod_set_value(rgb->an_gpio[AN_CS], 1);
++	udelay(1);
++}
++
++/* length byte, then command and parameters; length 0: delay in ms */
++static void an_run_cmds(struct panel_rgb *rgb, const u8 *cmds, u32 len)
++{
++	u32 i = 0, j;
++
++	while (i + 1 < len) {
++		u8 n = cmds[i];
++
++		if (n == 0) {
++			msleep(cmds[i + 1]);
++			i += 2;
++			continue;
++		}
++		if (i + 1 + n > len)
++			break;
++		an_write_word(rgb, false, cmds[i + 1]);
++		for (j = 1; j < n; j++)
++			an_write_word(rgb, true, cmds[i + 1 + j]);
++		i += 1 + n;
++	}
++}
++
++static void an_init(struct panel_rgb *rgb)
++{
++	gpiod_set_value(rgb->an_gpio[AN_SCK], 0);
++	gpiod_set_value(rgb->an_gpio[AN_CS], 1);
++	gpiod_set_value(rgb->an_gpio[AN_POWER], 1);
++	/* a panel the boot loader lit keeps its logo: no reset pulse */
++	if (!rgb->an_ready) {
++		gpiod_set_value(rgb->an_gpio[AN_RESET], 1);
++		msleep(15);
++		gpiod_set_value(rgb->an_gpio[AN_RESET], 0);
++		msleep(50);
++		gpiod_set_value(rgb->an_gpio[AN_RESET], 1);
++		msleep(100);
++	}
++	rgb->an_ready = false;
++	an_run_cmds(rgb, rgb->an_panel->cmds, rgb->an_panel->cmds_len);
++	msleep(20);
++	rgb->an_on = true;
++}
++
++static void an_exit(struct panel_rgb *rgb)
++{
++	an_write_word(rgb, false, 0x10);	/* enter sleep */
++	msleep(120);
++	gpiod_set_value(rgb->an_gpio[AN_RESET], 0);
++	gpiod_set_value(rgb->an_gpio[AN_POWER], 0);
++	rgb->an_on = false;
++}
++
++static const struct anbernic_panel *an_lookup(const char *name)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(anbernic_panels); i++)
++		if (!strcmp(anbernic_panels[i].name, name))
++			return &anbernic_panels[i];
++	return NULL;
++}
++
++/* a timing node named after the panel, with the rgb0 settings it needs */
++static int an_timing(struct panel_rgb *rgb, const char *name,
++		     struct videomode *vm, s32 *hv)
++{
++	struct device_node *np = of_get_child_by_name(rgb->dev->of_node, "display-timings");
++	struct device_node *t;
++	struct display_timing dt;
++	int ret = -ENOENT;
++
++	t = np ? of_get_child_by_name(np, name) : NULL;
++	if (t && !of_get_display_timing(np, name, &dt)) {
++		videomode_from_timing(&dt, vm);
++		hv[0] = hv[1] = hv[2] = -1;
++		of_property_read_u32(t, "hv-clk-phase", (u32 *)&hv[0]);
++		of_property_read_u32(t, "hv-sync-polarity", (u32 *)&hv[1]);
++		of_property_read_u32(t, "lcd-frm", (u32 *)&hv[2]);
++		ret = 0;
++	}
++	of_node_put(t);
++	of_node_put(np);
++	return ret;
++}
++
++static ssize_t anbernic_panel_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct panel_rgb *rgb = dev_get_drvdata(dev);
++
++	return sprintf(buf, "%s\n", rgb->an_panel->name);
++}
++
++/* "<table>" or "default": switch the init table (and timing, if the dt has one) */
++static ssize_t anbernic_panel_store(struct device *dev,
++				    struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	struct panel_rgb *rgb = dev_get_drvdata(dev);
++	const struct anbernic_panel *p;
++	struct videomode vm = rgb->an_default_mode;
++	s32 hv[3];
++	char name[32];
++
++	strscpy(name, buf, sizeof(name));
++	strim(name);
++	memcpy(hv, rgb->an_default_hv, sizeof(hv));
++	p = strcmp(name, "default") ? an_lookup(name) : rgb->an_default;
++	if (!p)
++		return -EINVAL;
++	if (p != rgb->an_default)
++		an_timing(rgb, name, &vm, hv);
++
++	mutex_lock(&rgb->an_lock);
++	rgb->an_panel = p;
++	rgb->video_mode = vm;
++	memcpy(rgb->an_hv, hv, sizeof(hv));
++	/* lit now: same timing needs no modeset, so send the table here */
++	if (rgb->an_on) {
++		rgb->an_ready = false;
++		an_init(rgb);
++	}
++	mutex_unlock(&rgb->an_lock);
++	dev_info(dev, "anbernic panel %s\n", p->name);
++	return count;
++}
++static DEVICE_ATTR_RW(anbernic_panel);
++
++/* rgb0 settings of the switched panel; false: keep rgb0's own */
++bool panel_rgb_get_hv_para(struct drm_panel *panel, u32 *clk_phase,
++			   u32 *sync_polarity, u32 *frm)
++{
++	struct panel_rgb *rgb;
++
++	if (!panel || panel->funcs != &panel_rgb_funcs)
++		return false;
++	rgb = to_panel_rgb(panel);
++	if (!rgb->an_panel || rgb->an_hv[0] < 0)
++		return false;
++	*clk_phase = rgb->an_hv[0];
++	*sync_polarity = rgb->an_hv[1];
++	*frm = rgb->an_hv[2];
++	return true;
++}
++EXPORT_SYMBOL(panel_rgb_get_hv_para);
++
++/* PE6-style generation pin: low = the second table */
++static int an_type(struct panel_rgb *rgb)
++{
++	int gpio = of_get_named_gpio(rgb->dev->of_node, "anbernic,id-gpios", 0);
++	int ret, level;
++
++	if (!gpio_is_valid(gpio))
++		return 0;
++	/* the pio hogs it for the pull: read it without owning it */
++	ret = gpio_request(gpio, "lcd_id");
++	if (!ret)
++		gpio_direction_input(gpio);
++	level = gpio_get_value(gpio);
++	if (!ret)
++		gpio_free(gpio);
++	return level ? 0 : 1;
++}
++
++static int an_probe(struct panel_rgb *rgb)
++{
++	struct device_node *np = rgb->dev->of_node;
++	struct device_node *lcd0;
++	const char *name;
++	int n, type = 0, i;
++
++	n = of_property_count_strings(np, "anbernic,panel-init");
++	if (n <= 0)
++		return 0;
++	if (n > 1)
++		type = an_type(rgb);
++	if (type >= n)
++		type = 0;
++	of_property_read_string_index(np, "anbernic,panel-init", type, &name);
++	rgb->an_panel = an_lookup(name);
++	if (!rgb->an_panel) {
++		dev_err(rgb->dev, "unknown anbernic panel %s\n", name);
++		return -EINVAL;
++	}
++	rgb->an_default = rgb->an_panel;
++	rgb->an_default_mode = rgb->video_mode;
++	rgb->an_hv[0] = rgb->an_hv[1] = rgb->an_hv[2] = -1;
++	memcpy(rgb->an_default_hv, rgb->an_hv, sizeof(rgb->an_hv));
++
++	for (i = 0; i < AN_GPIOS; i++) {
++		rgb->an_gpio[i] = devm_gpiod_get(rgb->dev, an_gpio_names[i], an_gpio_init[i]);
++		if (IS_ERR(rgb->an_gpio[i]))
++			return dev_err_probe(rgb->dev, PTR_ERR(rgb->an_gpio[i]),
++					     "%s gpio\n", an_gpio_names[i]);
++	}
++
++	/* knulli's u-boot marks the lcd0 node once it has run the table */
++	lcd0 = of_find_compatible_node(NULL, NULL, "allwinner,sunxi-lcd0");
++	rgb->an_ready = lcd0 && of_property_read_bool(lcd0, "knulli,panel-ready");
++	of_node_put(lcd0);
++
++	dev_info(rgb->dev, "anbernic panel %s (type %d)%s\n", name, type,
++		 rgb->an_ready ? ", lit by the boot loader" : "");
++	return device_create_file(rgb->dev, &dev_attr_anbernic_panel);
++}
++
+ static int panel_rgb_disable(struct drm_panel *panel)
+ {
+ 	struct panel_rgb *rgb = to_panel_rgb(panel);
+@@ -78,6 +326,13 @@ static int panel_rgb_unprepare(struct drm_panel *panel)
+ 	struct panel_rgb *rgb = to_panel_rgb(panel);
+ 	int i;
+ 
++	if (rgb->an_panel) {
++		mutex_lock(&rgb->an_lock);
++		if (rgb->an_on)
++			an_exit(rgb);
++		mutex_unlock(&rgb->an_lock);
++	}
++
+ 	for (i = GPIO_MAX; i > 0; i--) {
+ 		if (rgb->enable_gpio[i - 1]) {
+ 			gpiod_set_value_cansleep(rgb->enable_gpio[i - 1], 0);
+@@ -145,6 +400,12 @@ static int panel_rgb_prepare(struct drm_panel *panel)
+ 	if (rgb->delay.reset)
+ 		panel_rgb_sleep(rgb->delay.reset);
+ 
++	if (rgb->an_panel) {
++		mutex_lock(&rgb->an_lock);
++		an_init(rgb);
++		mutex_unlock(&rgb->an_lock);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -344,11 +605,17 @@ static int panel_rgb_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	rgb->dev = &pdev->dev;
++	mutex_init(&rgb->an_lock);
++	dev_set_drvdata(rgb->dev, rgb);
+ 
+ 	ret = panel_rgb_parse_dt(rgb);
+ 	if (ret < 0)
+ 		return ret;
+ 
++	ret = an_probe(rgb);
++	if (ret < 0)
++		return ret;
++
+ 
+ 	drm_panel_init(&rgb->panel, rgb->dev, &panel_rgb_funcs,
+ 					DRM_MODE_CONNECTOR_DPI);
+@@ -371,6 +638,8 @@ static int panel_rgb_remove(struct platform_device *pdev)
+ 	struct panel_rgb *rgb = dev_get_drvdata(&pdev->dev);
+ 
+ 	drm_panel_remove(&rgb->panel);
++	if (rgb->an_panel)
++		device_remove_file(rgb->dev, &dev_attr_anbernic_panel);
+ 
+ 				panel_rgb_disable(&rgb->panel);
+ 				panel_rgb_unprepare(&rgb->panel);
+diff --git a/bsp/drivers/drm/panel/panels.h b/bsp/drivers/drm/panel/panels.h
+index de73abb15..caadeaa11 100644
+--- a/bsp/drivers/drm/panel/panels.h
++++ b/bsp/drivers/drm/panel/panels.h
+@@ -57,6 +57,8 @@ int panel_rgb_regulator_enable(struct drm_panel *panel);
+ bool panel_rgb_is_support_backlight(struct drm_panel *panel);
+ int panel_rgb_get_backlight_value(struct drm_panel *panel);
+ void panel_rgb_set_backlight_value(struct drm_panel *panel, int brightness);
++bool panel_rgb_get_hv_para(struct drm_panel *panel, u32 *clk_phase,
++			   u32 *sync_polarity, u32 *frm);
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_PANEL_EDP_GENERAL)
+diff --git a/bsp/drivers/drm/sunxi_drm_rgb.c b/bsp/drivers/drm/sunxi_drm_rgb.c
+index 8462c9a7f..8928350ab 100644
+--- a/bsp/drivers/drm/sunxi_drm_rgb.c
++++ b/bsp/drivers/drm/sunxi_drm_rgb.c
+@@ -43,6 +43,7 @@ struct sunxi_drm_rgb {
+ 	struct sunxi_drm_device sdrm;
+ 	struct drm_display_mode mode;
+ 	struct disp_rgb_para rgb_para;
++	u32 hv_dt[3];	/* rgb0's own clk phase, sync polarity, frm */
+ 	bool bound;
+ 	bool sw_enable;
+ 	struct device *dev;
+@@ -188,6 +189,14 @@ void sunxi_drm_rgb_encoder_atomic_enable(struct drm_encoder *encoder,
+ 
+ 	DRM_INFO("[RGB] %s start\n", __FUNCTION__);
+ 	drm_mode_to_sunxi_video_timings(&rgb->mode, &rgb->rgb_para.timings);
++	/* a panel switched at runtime brings its own */
++	if (!panel_rgb_get_hv_para(rgb->sdrm.panel, &rgb->rgb_para.hv_clk_phase,
++				   &rgb->rgb_para.hv_sync_polarity,
++				   (u32 *)&rgb->rgb_para.lcd_frm)) {
++		rgb->rgb_para.hv_clk_phase = rgb->hv_dt[0];
++		rgb->rgb_para.hv_sync_polarity = rgb->hv_dt[1];
++		rgb->rgb_para.lcd_frm = rgb->hv_dt[2];
++	}
+ 
+ 	memset(&disp_cfg, 0, sizeof(struct disp_output_config));
+ 	memcpy(&disp_cfg.rgb_para, &rgb->rgb_para,
+@@ -407,6 +416,9 @@ s32 sunxi_rgb_parse_dt(struct device *dev)
+ 	of_property_read_u32(dev->of_node, "hv-clk-phase", &rgb->rgb_para.hv_clk_phase);
+ 	of_property_read_u32(dev->of_node, "hv-sync-polarity", &rgb->rgb_para.hv_sync_polarity);
+ 	of_property_read_u32(dev->of_node, "lcd-frm", (u32 *)&rgb->rgb_para.lcd_frm);
++	rgb->hv_dt[0] = rgb->rgb_para.hv_clk_phase;
++	rgb->hv_dt[1] = rgb->rgb_para.hv_sync_polarity;
++	rgb->hv_dt[2] = rgb->rgb_para.lcd_frm;
+ 
+ 	return 0;
+ }
+-- 
+2.43.0

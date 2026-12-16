@@ -32,6 +32,7 @@ n64:
   core:     parallel_n64
   options:
     parallel-n64-gfxplugin: gln64
+    retroarchcore.arq_n64_accuracy: fle
 n64dd:
   emulator: libretro
   core:     parallel_n64

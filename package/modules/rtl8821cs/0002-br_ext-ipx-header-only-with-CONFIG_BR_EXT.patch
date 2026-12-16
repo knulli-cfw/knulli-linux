@@ -1,0 +1,14 @@
+br_ext: include net/ipx.h only with CONFIG_BR_EXT (gone in 5.15)
+
+--- a/core/rtw_br_ext.c
++++ b/core/rtw_br_ext.c
+@@ -18,7 +18,9 @@
+ #ifdef __KERNEL__
+ 	#include <linux/if_arp.h>
+ 	#include <net/ip.h>
++#ifdef CONFIG_BR_EXT
+ 	#include <net/ipx.h>
++#endif
+ 	#include <linux/atalk.h>
+ 	#include <linux/udp.h>
+ 	#include <linux/if_pppox.h>

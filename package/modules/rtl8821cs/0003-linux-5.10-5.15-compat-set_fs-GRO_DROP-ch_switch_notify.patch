@@ -1,0 +1,142 @@
+os_dep: build on 5.15 (no set_fs, no GRO_DROP, ch_switch notify takes quiet)
+
+--- a/os_dep/osdep_service.c
++++ b/os_dep/osdep_service.c
+@@ -2411,6 +2411,19 @@
+ 	return 0;
+ }
+ 
++/* set_fs/get_fs are gone in 5.10+; kernel_read/write need neither */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
++typedef int rtw_mm_segment_t;
++#define rtw_get_fs()	0
++#define rtw_set_fs(x)	do { (void)(x); } while (0)
++#define rtw_set_fs_kernel()	do { } while (0)
++#else
++typedef mm_segment_t rtw_mm_segment_t;
++#define rtw_get_fs()	get_fs()
++#define rtw_set_fs(x)	set_fs(x)
++#define rtw_set_fs_kernel()	set_fs(KERNEL_DS)
++#endif
++
+ static int readFile(struct file *fp, char *buf, int len)
+ {
+ 	int rlen = 0, sum = 0;
+@@ -2497,18 +2510,18 @@
+ {
+ 	struct file *fp;
+ 	int ret = 0;
+-	mm_segment_t oldfs;
++	rtw_mm_segment_t oldfs;
+ 	char buf;
+ 
+ 	fp = filp_open(path, O_RDONLY, 0);
+ 	if (IS_ERR(fp))
+ 		ret = PTR_ERR(fp);
+ 	else {
+-		oldfs = get_fs();
++		oldfs = rtw_get_fs();
+ 		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+-		set_fs(KERNEL_DS);
++		rtw_set_fs_kernel();
+ 		#else
+-		set_fs(KERNEL_DS);
++		rtw_set_fs_kernel();
+ 		#endif
+ 
+ 		if (1 != readFile(fp, &buf, 1))
+@@ -2522,7 +2535,7 @@
+ 			#endif
+ 		}
+ 
+-		set_fs(oldfs);
++		rtw_set_fs(oldfs);
+ 		filp_close(fp, NULL);
+ 	}
+ 	return ret;
+@@ -2538,7 +2551,7 @@
+ static int retriveFromFile(const char *path, u8 *buf, u32 sz)
+ {
+ 	int ret = -1;
+-	mm_segment_t oldfs;
++	rtw_mm_segment_t oldfs;
+ 	struct file *fp;
+ 
+ 	if (path && buf) {
+@@ -2546,14 +2559,14 @@
+ 		if (0 == ret) {
+ 			RTW_INFO("%s openFile path:%s fp=%p\n", __FUNCTION__, path , fp);
+ 
+-			oldfs = get_fs();
++			oldfs = rtw_get_fs();
+ 			#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+-			set_fs(KERNEL_DS);
++			rtw_set_fs_kernel();
+ 			#else
+-			set_fs(KERNEL_DS);
++			rtw_set_fs_kernel();
+ 			#endif
+ 			ret = readFile(fp, buf, sz);
+-			set_fs(oldfs);
++			rtw_set_fs(oldfs);
+ 			closeFile(fp);
+ 
+ 			RTW_INFO("%s readFile, ret:%d\n", __FUNCTION__, ret);
+@@ -2577,7 +2590,7 @@
+ static int storeToFile(const char *path, u8 *buf, u32 sz)
+ {
+ 	int ret = 0;
+-	mm_segment_t oldfs;
++	rtw_mm_segment_t oldfs;
+ 	struct file *fp;
+ 
+ 	if (path && buf) {
+@@ -2585,14 +2598,14 @@
+ 		if (0 == ret) {
+ 			RTW_INFO("%s openFile path:%s fp=%p\n", __FUNCTION__, path , fp);
+ 
+-			oldfs = get_fs();
++			oldfs = rtw_get_fs();
+ 			#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+-			set_fs(KERNEL_DS);
++			rtw_set_fs_kernel();
+ 			#else
+-			set_fs(KERNEL_DS);
++			rtw_set_fs_kernel();
+ 			#endif
+ 			ret = writeFile(fp, buf, sz);
+-			set_fs(oldfs);
++			rtw_set_fs(oldfs);
+ 			closeFile(fp);
+ 
+ 			RTW_INFO("%s writeFile, ret:%d\n", __FUNCTION__, ret);
+--- a/os_dep/linux/recv_linux.c
++++ b/os_dep/linux/recv_linux.c
+@@ -406,8 +406,13 @@
+ 			So, we should prevent cloned SKB go into napi_gro_receive.
+ 		*/
+ 		if (pregistrypriv->en_gro && !skb_cloned(pskb)) {
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++			rtw_napi_gro_receive(&padapter->napi, pskb);
++			rx_ok = _TRUE;
++#else
+ 			if (rtw_napi_gro_receive(&padapter->napi, pskb) != GRO_DROP)
+ 				rx_ok = _TRUE;
++#endif
+ 			goto next;
+ 		}
+ #endif /* CONFIG_RTW_GRO */
+--- a/os_dep/linux/ioctl_cfg80211.c
++++ b/os_dep/linux/ioctl_cfg80211.c
+@@ -455,7 +455,11 @@
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
+ 	if (started) {
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0))
++		cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0, false);
++#else
+ 		cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0);
++#endif
+ 		goto exit;
+ 	}
+ #endif

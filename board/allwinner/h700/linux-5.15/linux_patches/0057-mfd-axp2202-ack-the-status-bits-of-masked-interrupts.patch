@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Mon, 14 Dec 2026 12:00:00 +0000
+Subject: [PATCH] mfd: axp2202: ack the status bits of masked interrupts
+
+---
+ bsp/drivers/power/mfd/axp2101.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/bsp/drivers/power/mfd/axp2101.c b/bsp/drivers/power/mfd/axp2101.c
+index 449d4464c..3bffe1926 100644
+--- a/bsp/drivers/power/mfd/axp2101.c
++++ b/bsp/drivers/power/mfd/axp2101.c
+@@ -1023,8 +1023,29 @@ static const struct regmap_irq_chip axp803_regmap_irq_chip = {
+ 	.num_regs		= 6,
+ };
+ 
++static struct regmap *axp2202_irq_regmap;
++
++/* the axp2202 latches masked events too and holds its irq until acked */
++static int axp2202_ack_masked(void *irq_drv_data)
++{
++	unsigned int sts, en;
++	int i;
++
++	if (!axp2202_irq_regmap)
++		return 0;
++	for (i = 0; i < 5; i++) {
++		if (regmap_read(axp2202_irq_regmap, AXP2202_IRQ0 + i, &sts) ||
++		    regmap_read(axp2202_irq_regmap, AXP2202_IRQ_EN0 + i, &en))
++			continue;
++		if (sts & ~en)
++			regmap_write(axp2202_irq_regmap, AXP2202_IRQ0 + i, sts & ~en);
++	}
++	return 0;
++}
++
+ static const struct regmap_irq_chip axp2202_regmap_irq_chip = {
+ 	.name			= "axp2202_irq_chip",
++	.handle_post_irq	= axp2202_ack_masked,
+ 	.status_base		= AXP2202_IRQ0,
+ 	.ack_base		= AXP2202_IRQ0,
+ 	.mask_base		= AXP2202_IRQ_EN0,
+@@ -3833,6 +3854,9 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
+ 	/*
+ 	 * on some board ex. qaqc test board, there's no interrupt for axp20x
+ 	 */
++	if (axp20x->regmap_irq_chip == &axp2202_regmap_irq_chip)
++		axp2202_irq_regmap = axp20x->regmap;
++
+ 	if (axp20x->irq) {
+ 		ret = regmap_add_irq_chip(axp20x->regmap, axp20x->irq,
+ 					  IRQF_ONESHOT | IRQF_SHARED, -1,

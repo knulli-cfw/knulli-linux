@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 19:21:51 +0000
+Subject: [PATCH] aw_drm: DE 3.3 (h616/h700): top, overlay, blender, csc and
+ scaler tables
+
+---
+ .../lowlevel_de/bld/de_bld_platform.c         | 80 ++++++++++++++++++-
+ .../lowlevel_de/csc/de_csc_platform.c         | 60 +++++++++++++-
+ .../hardware/lowlevel_de/de_top.c             | 43 +++++++++-
+ .../lowlevel_de/ovl/de_ovl_platform.c         | 66 ++++++++++++++-
+ .../lowlevel_de/scaler/de_scaler_platform.c   | 60 +++++++++++++-
+ .../hardware/lowlevel_de/sunxi_de.c           |  9 +++
+ 6 files changed, 311 insertions(+), 7 deletions(-)
+
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/bld/de_bld_platform.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/bld/de_bld_platform.c
+index dfc406c32..3fb632556 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/bld/de_bld_platform.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/bld/de_bld_platform.c
+@@ -342,8 +342,86 @@ static struct de_version_bld de352 = {
+ };
+ 
+ 
++/* de33x chn_cfg_mode 0/1/2, from disp2 de330_feat.c */
++static const struct de_bld_port_mux_mode de330_modes0[] = {
++		{
++			.name = "v0v1v2u0u1u2",
++			.mode_id = 0,
++			.channel_cnt = 6,
++			.channel_id[0] = VIDEO_CHANNEL_ID(0),
++			.channel_id[1] = VIDEO_CHANNEL_ID(1),
++			.channel_id[2] = VIDEO_CHANNEL_ID(2),
++			.channel_id[3] = UI_CHANNEL_ID(0),
++			.channel_id[4] = UI_CHANNEL_ID(1),
++			.channel_id[5] = UI_CHANNEL_ID(2),
++		},
++		{
++			.name = "v0v1u0u1",
++			.mode_id = 1,
++			.channel_cnt = 4,
++			.channel_id[0] = VIDEO_CHANNEL_ID(0),
++			.channel_id[1] = VIDEO_CHANNEL_ID(1),
++			.channel_id[2] = UI_CHANNEL_ID(0),
++			.channel_id[3] = UI_CHANNEL_ID(1),
++		},
++		{
++			.name = "v0u0u1",
++			.mode_id = 2,
++			.channel_cnt = 3,
++			.channel_id[0] = VIDEO_CHANNEL_ID(0),
++			.channel_id[1] = UI_CHANNEL_ID(0),
++			.channel_id[2] = UI_CHANNEL_ID(1),
++		},
++};
++
++static const struct de_bld_port_mux_mode de330_modes1[] = {
++		{
++			.name = "v2u2",
++			.mode_id = 1,
++			.channel_cnt = 2,
++			.channel_id[0] = VIDEO_CHANNEL_ID(2),
++			.channel_id[1] = UI_CHANNEL_ID(2),
++		},
++		{
++			.name = "v1v2u2",
++			.mode_id = 2,
++			.channel_cnt = 3,
++			.channel_id[0] = VIDEO_CHANNEL_ID(1),
++			.channel_id[1] = VIDEO_CHANNEL_ID(2),
++			.channel_id[2] = UI_CHANNEL_ID(2),
++		},
++};
++
++static struct de_bld_desc de330_bld0 = {
++	.name = "blender0",
++	.id = 0,
++	.disp_base = DE_DISP_BASE_OFFSET(DISP_BASE_V3XX, 0, DE_DISP_SIZE_V3XX),
++	.bld_offset = BLD_OFFSET_V3XX,
++	.mode_cnt = ARRAY_SIZE(de330_modes0),
++	.mode = de330_modes0,
++};
++
++static struct de_bld_desc de330_bld1 = {
++	.name = "blender1",
++	.id = 1,
++	.disp_base = DE_DISP_BASE_OFFSET(DISP_BASE_V3XX, 1, DE_DISP_SIZE_V3XX),
++	.bld_offset = BLD_OFFSET_V3XX,
++	.mode_cnt = ARRAY_SIZE(de330_modes1),
++	.mode = de330_modes1,
++};
++
++static struct de_bld_desc *de330_blds[] = {
++	&de330_bld0, &de330_bld1,
++};
++
++static struct de_version_bld de330 = {
++	.version = 0x330,
++	.bld_cnt = ARRAY_SIZE(de330_blds),
++	.bld = &de330_blds[0],
++};
++
+ static struct de_version_bld *de_version[] = {
+-	&de350, &de355, &de210, &de201, &de352,
++	&de350, &de355, &de210, &de201, &de352, &de330,
+ };
+ 
+ const struct de_bld_desc *get_bld_dsc(struct module_create_info *info)
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/csc/de_csc_platform.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/csc/de_csc_platform.c
+index d094d42cb..d6c369a68 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/csc/de_csc_platform.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/csc/de_csc_platform.c
+@@ -404,8 +404,66 @@ static struct de_version_csc de352 = {
+ 	.csc = de352_cscs,
+ };
+ 
++/* de33x: channel cscs only */
++static struct de_csc_desc de330_cscs[] = {
++	{
++		.name = "vch0_csc",
++		.cid.channel_id = 0,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++	{
++		.name = "vch1_csc",
++		.cid.channel_id = 1,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++	{
++		.name = "vch2_csc",
++		.cid.channel_id = 2,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++	{
++		.name = "uch0_csc",
++		.cid.channel_id = 3,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++	{
++		.name = "uch1_csc",
++		.cid.channel_id = 4,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++	{
++		.name = "uch2_csc",
++		.cid.channel_id = 5,
++		.cid.csc_id = 1,
++		.csc_bit_width = 10,
++		.type = CHANNEL_CSC,
++		.reg_offset = CHN_CCSC_OFFSET,
++	},
++};
++
++static struct de_version_csc de330 = {
++	.version = 0x330,
++	.csc_cnt = ARRAY_SIZE(de330_cscs),
++	.csc = de330_cscs,
++};
++
+ static struct de_version_csc *de_version[] = {
+-	&de350, &de355, &de210, &de201, &de352,
++	&de350, &de355, &de210, &de201, &de352, &de330,
+ };
+ 
+ const struct de_csc_desc *get_csc_desc(struct module_create_info *info)
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
+index c258b0d5a..8e2cd1dff 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/de_top.c
+@@ -88,6 +88,8 @@ struct de_top_desc {
+ 	u8 support_mbus_auto_clk;
+ 	u8 support_dfs;
+ 	u8 support_mbus_urgency;
++	u8 de2tcon_mux_2bit;	/* de33x: 2-bit fields, no conflict slot */
++	u8 no_clk_bit16;	/* de33x: never set bit 16 in clk/reset */
+ 	/* register info
+ 	   size: differnent reg offset
+ 	   shift: reg bit shift */
+@@ -223,6 +225,35 @@ static struct de_top_desc de350 = {
+ 	.set_chn2core_mux = de_top_set_chn2core_mux_v1,
+ };
+ 
++/* h616/h700/t507: de350's register map, from disp2 lowlevel_v33x */
++static struct de_top_desc de330 = {
++	.version = 0x330,
++	.support_channel_mux = 1,
++	.de2tcon_mux_2bit = 1,
++	.no_clk_bit16 = 1,
++	.de_reset_offset = DE_RESET_OFFSET,
++	.de_clk_offset = DE_CLK_OFFSET,
++	.disp_clk_shift = 1,
++	.mbus_clk_offset = DE_MBUS_CLOCK_OFFSET,
++	.glb_ctl_offset = RTMX_GLB_CTL_OFFSET,
++	.auto_clk_offset = RTMX_AUTO_CLK_OFFSET,
++	.auto_clk_disp_shift = 0,
++	.auto_clk_disp_size = 0x40,
++	.out_size_offset = RTMX_OUT_SIZE_OFFSET,
++	.de2tcon_mux_offset = DE2TCON_MUX_OFFSET,
++	.rcq_ctl_offset = RTMX_RCQ_CTL_OFFSET,
++	.rcq_header_laddr_offset = RTMX_RCQ_HEADER_LADDR_OFFSET,
++	.rtwb_mux_offset = DE_RTWB_MUX_OFFSET_V1,
++	.rtwb_timing_shift = 5,
++	.rtwb_self_wb_start_shift = 4,
++	.port2chn_mux_offset = DE_PORT2CHN_MUX_OFFSET_V1,
++	.busy_offset = RTMX_GLB_STS_OFFSET,
++	.query_state_with_clear = de_top_query_state_with_clear_v3xx,
++	.display_config = de_top_display_config_v2,
++	.check_finish = de_top_check_display_rcq_update_finish_with_clear,
++	.set_chn2core_mux = de_top_set_chn2core_mux_v1,
++};
++
+ static struct de_top_desc de355 = {
+ 	.version = 0x355,
+ 	.support_offline = 1 << ONE_FRAME_DELAY | 1 << CURRENT_FRAME,
+@@ -324,7 +355,7 @@ static struct de_top_desc de201 = {
+ };
+ 
+ static struct de_top_desc *de_version[] = {
+-	&de350, &de352, &de355, &de210, &de201,
++	&de350, &de352, &de355, &de210, &de201, &de330,
+ };
+ 
+ static inline union de_top_rcq_ctl_reg *get_de_top_reg(struct de_top_private *priv)
+@@ -376,15 +407,17 @@ static int __de_mod_clk_enable(struct de_top_handle *hdl, enum de_clk_id clk_no,
+ 	u32 size = hdl->private->dsc->disp_clk_shift;
+ 	u32 shift = size * clk_no;
+ 
++	u32 bit16 = hdl->private->dsc->no_clk_bit16 ? 0 : 0x10000;
++
+ 	reg_base = de_base + hdl->private->dsc->de_clk_offset;
+ 	reg_val = readl(reg_base);
+ 	reg_val = SET_BITS(shift, 1, reg_val, val);
+-	writel(reg_val | 0x10000, reg_base);
++	writel(reg_val | bit16, reg_base);
+ 
+ 	reg_base = de_base + hdl->private->dsc->de_reset_offset;
+ 	reg_val = readl(reg_base);
+ 	reg_val = SET_BITS(shift, 1, reg_val, val);
+-	writel(reg_val | 0x10000, reg_base);
++	writel(reg_val | bit16, reg_base);
+ 
+ 	return 0;
+ }
+@@ -475,6 +508,10 @@ static int de_top_set_de2tcon_mux(struct de_top_handle *hdl, u32 disp, u32 tcon)
+ 
+ 	reg_base = hdl->cinfo.de_reg_base + hdl->private->dsc->de2tcon_mux_offset;
+ 	reg_val = readl(reg_base);
++	if (hdl->private->dsc->de2tcon_mux_2bit) {
++		writel(SET_BITS(disp << 1, 2, reg_val, tcon), reg_base);
++		return 0;
++	}
+ 	reg_val = SET_BITS(shift, width, reg_val, tcon);
+ 
+ 	/* set conflict tcon mux to 0xf */
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl_platform.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl_platform.c
+index bd28f2e10..2a7661b6f 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl_platform.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/ovl/de_ovl_platform.c
+@@ -300,8 +300,72 @@ static struct de_version_ovl de352 = {
+ 	.ovl = de352_ovls,
+ };
+ 
++/* de33x: de350 without uch3 */
++static struct de_ovl_dsc de330_ovls[] = {
++	{
++		.name = "vch0",
++		.id = 0,
++		.type_hw_id = 0,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 0, DE_CHN_SIZE),
++		.type = OVL_TYPE_VI,
++	},
++	{
++		.name = "vch1",
++		.id = 1,
++		.type_hw_id = 1,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 1, DE_CHN_SIZE),
++		.type = OVL_TYPE_VI,
++	},
++	{
++		.name = "vch2",
++		.id = 2,
++		.type_hw_id = 2,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 2, DE_CHN_SIZE),
++		.type = OVL_TYPE_VI,
++	},
++	{
++		.name = "uch0",
++		.id = 3,
++		.type_hw_id = 0,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 6, DE_CHN_SIZE),
++		.type = OVL_TYPE_UI,
++	},
++	{
++		.name = "uch1",
++		.id = 4,
++		.type_hw_id = 1,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 7, DE_CHN_SIZE),
++		.type = OVL_TYPE_UI,
++	},
++	{
++		.name = "uch2",
++		.id = 5,
++		.type_hw_id = 2,
++		.layer_cnt = 4,
++		.channel_base = DE_CHN_BASE_OFFSET(DE_CHN_OFFSET_BASE,
++					0, 0, 8, DE_CHN_SIZE),
++		.type = OVL_TYPE_UI,
++	},
++};
++
++static struct de_version_ovl de330 = {
++	.version = 0x330,
++	.ovl_cnt = ARRAY_SIZE(de330_ovls),
++	.ovl = de330_ovls,
++};
++
+ static struct de_version_ovl *de_version[] = {
+-	&de350, &de355, &de210, &de201, &de352,
++	&de350, &de355, &de210, &de201, &de352, &de330,
+ };
+ 
+ const struct de_ovl_dsc *get_ovl_dsc(struct module_create_info *info)
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/scaler/de_scaler_platform.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/scaler/de_scaler_platform.c
+index 15cb6ff17..8ac289ac3 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/scaler/de_scaler_platform.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/scaler/de_scaler_platform.c
+@@ -278,8 +278,66 @@ static struct de_version_scaler de352 = {
+ 	.scaler = de352_scalers,
+ };
+ 
++/* de33x, from disp2 de330_feat.c */
++static struct de_scaler_dsc de330_scalers[] = {
++	{
++		.name = "vch0_vsu_ed",
++		.id = 0,
++		.type = DE_SCALER_TYPE_VSU_ED,
++		.line_buffer_yuv = 4096,
++		.line_buffer_rgb = 4096,
++		.line_buffer_yuv_ed = 4096,
++	},
++	{
++		.name = "vch1_vsu10",
++		.id = 1,
++		.type = DE_SCALER_TYPE_VSU10,
++		.line_buffer_yuv = 2048,
++		.line_buffer_rgb = 2048,
++		.line_buffer_yuv_ed = 2048,
++	},
++	{
++		.name = "vch2_vsu8",
++		.id = 2,
++		.type = DE_SCALER_TYPE_VSU8,
++		.line_buffer_yuv = 2048,
++		.line_buffer_rgb = 2048,
++		.line_buffer_yuv_ed = 2048,
++	},
++	{
++		.name = "uch0_vsu8",
++		.id = 3,
++		.type = DE_SCALER_TYPE_VSU8,
++		.line_buffer_yuv = 2048,
++		.line_buffer_rgb = 2048,
++		.line_buffer_yuv_ed = 2048,
++	},
++	{
++		.name = "uch1_vsu8",
++		.id = 4,
++		.type = DE_SCALER_TYPE_VSU8,
++		.line_buffer_yuv = 2048,
++		.line_buffer_rgb = 2048,
++		.line_buffer_yuv_ed = 2048,
++	},
++	{
++		.name = "uch2_vsu8",
++		.id = 5,
++		.type = DE_SCALER_TYPE_VSU8,
++		.line_buffer_yuv = 2048,
++		.line_buffer_rgb = 2048,
++		.line_buffer_yuv_ed = 2048,
++	},
++};
++
++static struct de_version_scaler de330 = {
++	.version = 0x330,
++	.scaler_cnt = ARRAY_SIZE(de330_scalers),
++	.scaler = de330_scalers,
++};
++
+ static struct de_version_scaler *de_version[] = {
+-	&de350, &de355, &de210, &de201, &de352,
++	&de350, &de355, &de210, &de201, &de352, &de330,
+ };
+ 
+ struct de_scaler_dsc *get_scaler_dsc(const struct module_create_info *info)
+diff --git a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
+index 9265d7454..bb4663c4d 100644
+--- a/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
++++ b/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de/sunxi_de.c
+@@ -1614,6 +1614,11 @@ static const struct de_match_data de350_data = {
+ 	.rcq_skip_read = true,
+ };
+ 
++static const struct de_match_data de330_data = {
++	.version = 0x330,
++	.update_mode = RCQ_MODE,
++};
++
+ static const struct de_match_data de355_data = {
+ 	.version = 0x355,
+ 	.update_mode = RCQ_MODE,
+@@ -1657,6 +1662,10 @@ static const struct of_device_id sunxi_de_match[] = {
+ 		.compatible = "allwinner,display-engine-v201",
+ 		.data = &de201_data,
+ 	},
++	{
++		.compatible = "allwinner,display-engine-v330",
++		.data = &de330_data,
++	},
+ 	{},
+ };
+ 
+-- 
+2.43.0
+

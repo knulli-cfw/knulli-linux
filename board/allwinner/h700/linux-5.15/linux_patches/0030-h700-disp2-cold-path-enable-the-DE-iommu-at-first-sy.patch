@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Fri, 11 Dec 2026 18:28:59 +0000
+Subject: [PATCH] h700: disp2 cold path: enable the DE iommu at first sync, not
+ while u-boot's layers scan out
+
+---
+ bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
+index e5c4796a0..79514504b 100644
+--- a/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
++++ b/bsp/drivers/video/sunxi/disp2/disp/de/disp_display.c
+@@ -545,7 +545,7 @@ s32 disp_init_connections(struct disp_bsp_init_para *para)
+ 			dispdev = disp_device_get(dev_index, DISP_OUTPUT_TYPE_LCD);
+ 			if ((dispdev) && (dispdev->set_manager))
+ 				dispdev->set_manager(dispdev, mgr);
+-			mgr->enable_iommu(mgr, true);
++			/* u-boot's layers may still scan out; iommu goes on at first sync */
+ 		}
+ 
+ #if IS_ENABLED(CONFIG_AW_DISP2_SUPPORT_ENAHNCE)
+-- 
+2.43.0
+

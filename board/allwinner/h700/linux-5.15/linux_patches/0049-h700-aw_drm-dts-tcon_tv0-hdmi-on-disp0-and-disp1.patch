@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] h700: aw_drm dts: tcon_tv0 -> hdmi on disp0 and disp1
+
+---
+ arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi | 94 ++++++++++++++++++++++++-
+ 1 file changed, 93 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+index ceb75f698..803995577 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50iw9-drm.dtsi
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+-/* sun50iw9 (h616/h700) display pipeline for AW_DRM: DE 3.3 -> tcon_lcd0 -> rgb0 */
++/* sun50iw9 (h616/h700) display pipeline for AW_DRM: DE 3.3 -> tcon_lcd0 -> rgb0, tcon_tv0 -> hdmi */
+ 
+ / {
+ 	soc@3000000 {
+@@ -34,6 +34,28 @@ disp0_out_tcon0: endpoint@0 {
+ 						reg = <0>;
+ 						remote-endpoint = <&tcon0_in_disp0>;
+ 					};
++
++					/* endpoint reg = tcon id: 2 is tv0 in tcon_top */
++					disp0_out_tv0: endpoint@2 {
++						reg = <2>;
++						remote-endpoint = <&tv0_in_disp0>;
++					};
++				};
++
++				disp1: port@1 {
++					reg = <1>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					disp1_out_tcon0: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&tcon0_in_disp1>;
++					};
++
++					disp1_out_tv0: endpoint@2 {
++						reg = <2>;
++						remote-endpoint = <&tv0_in_disp1>;
++					};
+ 				};
+ 			};
+ 		};
+@@ -72,6 +94,11 @@ tcon0_in_disp0: endpoint@0 {
+ 						reg = <0>;
+ 						remote-endpoint = <&disp0_out_tcon0>;
+ 					};
++
++					tcon0_in_disp1: endpoint@1 {
++						reg = <1>;
++						remote-endpoint = <&disp1_out_tcon0>;
++					};
+ 				};
+ 
+ 				tcon0_out: port@1 {
+@@ -87,6 +114,53 @@ tcon0_out_rgb0: endpoint@3 {
+ 			};
+ 		};
+ 
++		dtv0: tcon2@6515000 {
++			compatible = "allwinner,tcon-tv";
++			reg = <0x0 0x06515000 0x0 0x1000>;
++			interrupts = <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_TCON_TV0>, <&ccu CLK_BUS_TCON_TV0>;
++			clock-names = "clk_tcon", "clk_bus_tcon";
++			resets = <&ccu RST_BUS_TCON_TV0>;
++			reset-names = "rst_bus_tcon";
++			/* the mux never reparents; pll-video0 belongs to the panel */
++			assigned-clocks = <&ccu CLK_TCON_TV0>;
++			assigned-clock-parents = <&ccu CLK_PLL_VIDEO2>;
++			top = <&vo0>;
++			status = "okay";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				tv0_in: port@0 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <0>;
++
++					tv0_in_disp0: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&disp0_out_tv0>;
++					};
++
++					tv0_in_disp1: endpoint@1 {
++						reg = <1>;
++						remote-endpoint = <&disp1_out_tv0>;
++					};
++				};
++
++				tv0_out: port@1 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <1>;
++
++					tv0_out_hdmi: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&hdmi_in_tv0>;
++					};
++				};
++			};
++		};
++
+ 		rgb0: rgb0@0001000 {
+ 			compatible = "allwinner,rgb0";
+ 			reg = <0>;
+@@ -144,3 +218,21 @@ panel_in_rgb0: endpoint {
+ 		};
+ 	};
+ };
++
++&hdmi {
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		hdmi_in: port@0 {
++			#address-cells = <1>;
++			#size-cells = <0>;
++			reg = <0>;
++
++			hdmi_in_tv0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&tv0_out_hdmi>;
++			};
++		};
++	};
++};
+-- 
+2.43.0
+

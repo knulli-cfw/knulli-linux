@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: work <work@local>
+Date: Sun, 13 Dec 2026 12:00:00 +0000
+Subject: [PATCH] aw_drm: lcd tcon takes the de port back from a tcon tv
+
+---
+ bsp/drivers/drm/sunxi_device/sunxi_tcon.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/bsp/drivers/drm/sunxi_device/sunxi_tcon.c b/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
+index 5c83c9af3..40abf2e3f 100644
+--- a/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
++++ b/bsp/drivers/drm/sunxi_device/sunxi_tcon.c
+@@ -260,6 +260,9 @@ static int sunxi_tcon_dsi_mode_init(struct device *tcon_dev)
+ 			return -1;
+ 		}
+ 		tcon_lcd_src_select(&hwtcon->tcon_lcd, LCD_SRC_DE);
++		/* the de port may still point at a tcon tv */
++		if (hwtcon->tcon_top)
++			tcon_de_attach(hwtcon->id, hwtcon->tcon_ctrl.cfg.de_id);
+ //		tcon_dsi_open(&hwtcon->tcon_lcd, dsi_para);
+ 	}
+ 
+@@ -339,6 +342,9 @@ static int sunxi_tcon_lvds_mode_init(struct device *tcon_dev)
+ 			return -1;
+ 		}
+ 		tcon_lcd_src_select(&hwtcon->tcon_lcd, LCD_SRC_DE);
++		/* the de port may still point at a tcon tv */
++		if (hwtcon->tcon_top)
++			tcon_de_attach(hwtcon->id, hwtcon->tcon_ctrl.cfg.de_id);
+ 	}
+ 	sunxi_tcon_calc_judge_line(hwtcon, &lvds_para->timings);
+ 	if (hwtcon->pending_enable_vblank) {
+@@ -408,6 +414,9 @@ static int sunxi_tcon_rgb_mode_init(struct device *tcon_dev)
+ 			return -1;
+ 		}
+ 		tcon_lcd_src_select(&hwtcon->tcon_lcd, LCD_SRC_DE);
++		/* the de port may still point at a tcon tv */
++		if (hwtcon->tcon_top)
++			tcon_de_attach(hwtcon->id, hwtcon->tcon_ctrl.cfg.de_id);
+ 	}
+ 	sunxi_tcon_calc_judge_line(hwtcon, &rgb_para->timings);
+ 	if (hwtcon->pending_enable_vblank) {
+-- 
+2.43.0
+
