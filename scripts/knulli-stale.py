@@ -26,13 +26,17 @@ own tree only (no buildroot/batocera submodule changes):
 State is kept in a manifest (output/<board>/.knulli-stale/manifest.json).
 On check, changed inputs mark a package stale; staleness then propagates
 transitively through the reverse-dependency graph (from buildroot's own
-`show-info` output). Nothing is ever removed or rebuilt by this script --
-it only reports. A companion --apply mode (later) will emit the dirclean
-commands.
+`show-info` output). The check only reports -- it never removes or
+rebuilds anything.  The one destructive mode is the explicit
+--clean-orphans: it deletes build directories the package graph no longer
+knows about (packages removed from the config, renamed upstream, or
+leftovers of interrupted builds) -- nothing reads them and they pile up
+to tens of GB on long-lived boards.
 
 Usage:
   knulli-stale.py --repo REPO --board BOARD --output DIR --raw SHOW_INFO.raw
                   [--manifest PATH] [--refresh] [--mtime] [--json] [--all]
+                  [--clean-orphans]
 
   --raw      stdout of `make ... show-info` (the package graph JSON)
   --refresh  record the current state as the new baseline and exit
@@ -40,6 +44,9 @@ Usage:
              newer than the package's newest stamp are reported stale
   --json     machine-readable report on stdout
   --all      list every stale/affected package, not just the first 30
+  --clean-orphans
+             delete build dirs unknown to the package graph and exit;
+             the only destructive mode (preview via the normal check)
 
 Exit status: 0 = nothing stale, 1 = stale packages found, 2 = error.
 """
@@ -49,6 +56,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 from collections import defaultdict, deque
 
@@ -545,6 +553,65 @@ def propagate(stale_seeds, rgraph, built_names):
 # main
 # --------------------------------------------------------------------------
 
+def find_orphans(graph, built, outdir):
+    """Build dirs under <outdir>/build that no package claims.
+
+    `built` maps package name -> entry with a "stamp_dir" (packages with a
+    build directory on disk).  Virtual packages legitimately own (empty)
+    stamp dirs, and a few build directories belong to buildroot/knulli
+    infrastructure rather than to the package system -- neither is an
+    orphan.  Shared by the report (info line) and --clean-orphans, so the
+    preview and the cleanup can never disagree.
+    """
+    known_stamps = {p["stamp_dir"] for p in built.values()}
+    for info in graph.values():
+        if info.get("virtual") and info.get("stamp_dir"):
+            known_stamps.add(info["stamp_dir"])
+    build_root = os.path.join(outdir, "build")
+    orphans = []
+    if os.path.isdir(build_root):
+        for d in sorted(os.listdir(build_root)):
+            if d in ORPHAN_IGNORE or d.startswith(ORPHAN_IGNORE_PREFIXES):
+                continue
+            if os.path.join("build", d) in known_stamps:
+                continue
+            if os.path.isdir(os.path.join(build_root, d)):
+                orphans.append(d)
+    return orphans
+
+
+def dir_size(path):
+    """Total size of a directory tree in bytes (symlinks not followed)."""
+    total = 0
+    stack = [path]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+                else:
+                    total += e.stat(follow_symlinks=False).st_size
+            except OSError:
+                pass
+    return total
+
+
+def human_size(n):
+    f = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if f < 1024.0:
+            return "%d %s" % (n, unit) if unit == "B" else "%.1f %s" % (f, unit)
+        f /= 1024.0
+    return "%.1f TiB" % f
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -565,6 +632,10 @@ def main():
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--all", action="store_true", help="list every stale/affected package")
     ap.add_argument("--quiet", action="store_true", help="only the summary line")
+    ap.add_argument("--clean-orphans", action="store_true",
+                    help="delete build dirs unknown to the package graph and exit "
+                         "(removed/renamed packages, leftovers); destructive -- "
+                         "preview with the normal check first")
     args = ap.parse_args()
 
     repo = os.path.realpath(args.repo)
@@ -621,6 +692,46 @@ def main():
 
     if not built:
         raise SystemExit("error: no built packages found under %s/build" % outdir)
+
+    # ---- clean-orphans mode: delete build dirs the graph does not know ----
+    # Orphans are a graph-vs-disk question, so this is independent of the
+    # manifest: it also works on boards that were never baselined.  The
+    # empty-`built` guard above is the safety net against a failed or empty
+    # show-info capture (which would otherwise make every build dir look
+    # like an orphan); the Makefile target refreshes the graph immediately
+    # before invoking this.
+    if args.clean_orphans:
+        build_root = os.path.join(outdir, "build")
+        orphans = find_orphans(graph, built, outdir)
+        if not orphans:
+            print("%s: no orphan build dirs." % args.board)
+            return 0
+        freed = 0
+        failed = []
+        for d in orphans:
+            full = os.path.join(build_root, d)
+            size = dir_size(full)
+            try:
+                shutil.rmtree(full)
+            except OSError as e:
+                # e.g. dirs built as root by an older docker invocation
+                # without -u -- report and keep going, never abort the
+                # board's cleanup over one stubborn dir
+                failed.append(d)
+                print("FAILED %-45s %s" % (d, e))
+                if isinstance(e, PermissionError):
+                    print("      not owned by you (built as root?); remove "
+                          "with:  sudo rm -rf %s" % full)
+                continue
+            freed += size
+            print("removed %-45s %9s" % (d, human_size(size)))
+        if failed:
+            print("%s: %d of %d orphan dir(s) NOT removed (see above)"
+                  % (args.board, len(failed), len(orphans)))
+            return 1
+        print("%s: removed %d orphan build dir(s), %s freed"
+              % (args.board, len(orphans), human_size(freed)))
+        return 0
 
     mkindex = MkIndex(repo)
 
@@ -733,25 +844,9 @@ def main():
     removed = sorted(set(old) - set(current))
     added = sorted(set(current) - set(old))
 
-    # orphan build dirs: present on disk, unknown to the graph.
-    # Virtual packages legitimately own (empty) stamp dirs, and a few
-    # build directories belong to buildroot/knulli infrastructure rather
-    # than to the package system -- neither is an orphan.
-    known_stamps = {p["stamp_dir"] for p in current.values()}
-    for _name, info in graph.items():
-        if info.get("virtual") and info.get("stamp_dir"):
-            known_stamps.add(info["stamp_dir"])
-    build_root = os.path.join(outdir, "build")
-    orphans = []
-    if os.path.isdir(build_root):
-        for d in sorted(os.listdir(build_root)):
-            rel = os.path.join("build", d)
-            if rel in known_stamps:
-                continue
-            if d in ORPHAN_IGNORE or d.startswith(ORPHAN_IGNORE_PREFIXES):
-                continue
-            if os.path.isdir(os.path.join(build_root, d)):
-                orphans.append(d)
+    # orphan build dirs: present on disk, unknown to the graph (see
+    # find_orphans -- same list --clean-orphans removes)
+    orphans = find_orphans(graph, current, outdir)
 
     config_changed = manifest.get("config_sha") != sha256_bytes(
         stable_config_text(config_text).encode())

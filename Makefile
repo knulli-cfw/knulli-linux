@@ -219,6 +219,16 @@ endef
 %-stale-refresh: knulli-docker-image %-supported
 	@$(call stale_run,$*,--refresh)
 
+# Remove orphan build dirs: dirs under output/<board>/build that the current
+# package graph does not know about -- packages removed from the config,
+# renamed upstream, or leftovers of interrupted builds.  Nothing reads them;
+# they are pure disk hogs (tens of GB on long-lived boards).  Destructive,
+# so the graph is regenerated first (a stale graph must never delete a live
+# package dir) and the script aborts when the graph yields no built
+# packages.  Preview what would go with `make <board>-stale` (info line).
+%-orphans-clean: knulli-docker-image %-supported
+	@$(call stale_run,$*,--clean-orphans)
+
 define stale_run
 	@mkdir -p $(OUTPUT_DIR)/$1/.knulli-stale
 	@echo "*** Collecting package graph (buildroot show-info)..."
