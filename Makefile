@@ -4,6 +4,8 @@ OUTPUT_DIR     ?= $(PROJECT_DIR)/output
 CCACHE_DIR     ?= $(PROJECT_DIR)/buildroot-ccache
 LOCAL_MK       ?= $(PROJECT_DIR)/knulli.mk
 EXTRA_OPTS     ?=
+STALE_ARGS     ?=
+REBUILD        ?=
 DOCKER_OPTS    ?=
 MAKE_JLEVEL    ?= $(shell nproc)
 BATCH_MODE     ?=
@@ -58,19 +60,25 @@ else # DIRECT_BUILD
 	DOCKER_REPO    ?= knulli
 	IMAGE_NAME     ?= knulli-build
 
+# docker run options shared by every build-env invocation ($* is the board).
+# Split out from RUN_DOCKER so targets that capture command output can run
+# without the -t TTY flag (docker refuses -t when stdout is not a terminal).
+define RUN_DOCKER_OPTS
+--init --rm \
+	-e HOME \
+	-v $(PROJECT_DIR):/build \
+	-v $(DL_DIR):/build/buildroot/dl \
+	-v $(OUTPUT_DIR)/$*:/$* \
+	-v $(CCACHE_DIR):$(HOME)/.buildroot-ccache \
+	-w /$* \
+	-v /etc/passwd:/etc/passwd:ro \
+	-v /etc/group:/etc/group:ro \
+	-u $(UID):$(GID) \
+	$(DOCKER_OPTS)
+endef
+
 define RUN_DOCKER
-	$(DOCKER) run -t --init --rm \
-		-e HOME \
-		-v $(PROJECT_DIR):/build \
-		-v $(DL_DIR):/build/buildroot/dl \
-		-v $(OUTPUT_DIR)/$*:/$* \
-		-v $(CCACHE_DIR):$(HOME)/.buildroot-ccache \
-		-w /$* \
-		-v /etc/passwd:/etc/passwd:ro \
-		-v /etc/group:/etc/group:ro \
-		-u $(UID):$(GID) \
-		$(DOCKER_OPTS) \
-		$(DOCKER_REPO)/$(IMAGE_NAME)
+	$(DOCKER) run -t $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME)
 endef
 
 define MAKE_BUILDROOT
@@ -148,7 +156,42 @@ dl-dir:
 	@$(MAKE_BUILDROOT) knulli-$*_defconfig
 
 %-build: knulli-docker-image %-config ccache-dir dl-dir
+ifeq ($(REBUILD),1)
+	@$(call auto_rebuild_plan,$*)
+endif
 	@$(MAKE_BUILDROOT) $(CMD)
+	@# keep the staleness manifest in step with what was just built; never
+	@# fatal -- a refresh problem must not fail an otherwise good build
+	@-$(MAKE) $*-stale-refresh
+
+# REBUILD=1: before building, dirclean the packages whose inputs changed
+# since the last recorded state, plus their transitive dependents, so the
+# build that follows rebuilds exactly the stale set -- no hand-picked
+# -rebuild/-dirclean lists.  Opt-in because dirclean is destructive; a
+# failing staleness check never blocks the build (warning, then build as
+# usual).  Enable permanently by setting REBUILD in knulli.mk or the env.
+# Optional second argument scopes the plan to a package and its dependency
+# closure (used by %-pkg); see scripts/knulli-stale.py --plan-for.
+define auto_rebuild_plan
+	@mkdir -p $(OUTPUT_DIR)/$1/.knulli-stale
+	@$(if $(DIRECT_BUILD), \
+		$(MAKE_BUILDROOT) show-info, \
+		$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
+			make O=/$1 BR2_EXTERNAL=/build -C /build/buildroot show-info) \
+		> $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
+		|| echo "warning: show-info capture failed; skipping auto-rebuild"
+	@plan=$$(python3 $(PROJECT_DIR)/scripts/knulli-stale.py \
+		--repo $(PROJECT_DIR) --board $1 \
+		--output $(OUTPUT_DIR)/$1 \
+		--raw $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
+		--plan $(if $2,--plan-for $2)) || { echo "warning: staleness check failed; building without auto-rebuild"; plan=; }; \
+	if [ -n "$$plan" ]; then \
+		args=; \
+		for p in $$plan; do args="$$args $$p-dirclean"; done; \
+		echo "*** auto-rebuild: dircleaning$$args"; \
+		$(MAKE_BUILDROOT) $$args; \
+	fi
+endef
 
 %-source: knulli-docker-image %-config ccache-dir dl-dir
 	@$(MAKE_BUILDROOT) source
@@ -162,6 +205,34 @@ dl-dir:
 # force -j1 or graph-depends python script will bail
 %-graph-depends: knulli-docker-image %-config ccache-dir dl-dir
 	@$(MAKE_BUILDROOT) -j1 BR2_GRAPH_OUT=svg graph-depends
+
+# Staleness report: compare every built package's inputs (.mk, Config.in,
+# patches, .config slice) against a recorded manifest and report what is
+# stale plus everything that depends on it.  Read-only; for the automatic
+# variant see REBUILD above and docs/stale-check.md.  Run in the
+# same mode (docker or DIRECT_BUILD) as the last build -- the board .config
+# pins the build-env paths.  See scripts/knulli-stale.py.
+# Extra script flags via STALE_ARGS, e.g.  make a133-stale STALE_ARGS=--all
+%-stale: knulli-docker-image %-supported
+	@$(call stale_run,$*)
+
+%-stale-refresh: knulli-docker-image %-supported
+	@$(call stale_run,$*,--refresh)
+
+define stale_run
+	@mkdir -p $(OUTPUT_DIR)/$1/.knulli-stale
+	@echo "*** Collecting package graph (buildroot show-info)..."
+	@$(if $(DIRECT_BUILD), \
+		$(MAKE_BUILDROOT) show-info, \
+		$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
+			make O=/$1 BR2_EXTERNAL=/build -C /build/buildroot show-info) \
+		> $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw
+	@python3 $(PROJECT_DIR)/scripts/knulli-stale.py \
+		--repo $(PROJECT_DIR) --board $1 \
+		--output $(OUTPUT_DIR)/$1 \
+		--raw $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
+		$2 $(STALE_ARGS)
+endef
 
 %-shell: knulli-docker-image output-dir-% _check_docker
 	$(if $(BATCH_MODE),$(if $(CMD),,$(error "not supported in BATCH_MODE if CMD not specified!")),)
@@ -336,10 +407,24 @@ ARMHF_DROP_CACHE   = $(PROJECT_DIR)/armhf-cache
 %-cleanbuild: %-clean %-build
 	@echo
 
-%-pkg:
+%-pkg: knulli-docker-image %-config ccache-dir dl-dir
 	$(if $(PKG),,$(error "PKG not specified!"))
-
-	@$(MAKE) $*-build CMD=$(PKG)
+ifeq ($(REBUILD),1)
+	@# force a shallow rebuild of PKG only: buildroot removes its build and
+	@# install stamps (source tree kept) and recompiles -- picks up edits made
+	@# inside output/<board>/build/$(PKG)-*.  No staleness check, no manifest
+	@# refresh: recipe inputs are untouched, so the baseline stays valid.
+	@$(MAKE_BUILDROOT) $(PKG)-rebuild
+else
+	@# change-driven: dirclean PKG's stale set (its own recipe changed, or a
+	@# dependency's did -- transitively) and rebuild; no-op when nothing in
+	@# PKG's dependency closure changed.
+	@$(call auto_rebuild_plan,$*,$(PKG))
+	@$(MAKE_BUILDROOT) $(PKG)
+	@# the plan acted on recipe drift -- re-record the baseline so the next
+	@# check does not report the just-rebuilt packages as stale again
+	@-$(MAKE) $*-stale-refresh
+endif
 
 %-webserver: output-dir-%
 	$(if $(wildcard $(OUTPUT_DIR)/$*/images/knulli/*),,$(error "$* not built!"))
