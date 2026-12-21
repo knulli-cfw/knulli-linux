@@ -1,0 +1,1302 @@
+Mod profiles, cheats and 3GX plugins, with checks of their files.
+
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the LICENSE.txt file included.
+ 
+ #include "core/file_sys/peel_mods.h"
++#include "core/file_sys/peel_plugin.h"
+ #include <algorithm>
+ #include <list>
+ #include <numeric>
+@@ -541,8 +542,18 @@ static void setup_memory_maps() {
+ }
+ 
+ static bool do_load_game() {
++    {
++        std::scoped_lock guard(FileSys::PeelMods::lock);
++        FileSys::PeelMods::status = FileSys::PeelMods::started = {};
++    }
+     const Core::System::ResultStatus load_result{
+         Core::System::GetInstance().Load(*emu_instance->emu_window, LibRetro::settings.file_path)};
++    if (load_result != Core::System::ResultStatus::Success) {
++        const auto refusal = FileSys::PeelMods::Refusal();
++        NoteLoadError(load_result, refusal.empty()
++                                       ? Core::System::GetInstance().GetStatusDetails()
++                                       : refusal);
++    }
+ 
+     switch (load_result) {
+     case Core::System::ResultStatus::Success:
+@@ -564,6 +575,10 @@ static bool do_load_game() {
+         LibRetro::DisplayMessage(
+             "Error loading the specified application as it is GBA Virtual Console");
+         return false;
++    case Core::System::ResultStatus::ErrorLoader_ErrorPatches:
++    case Core::System::ResultStatus::ErrorLoader_ErrorPatchesInvalidTitle:
++        LibRetro::DisplayMessage(("Not started: " + FileSys::PeelMods::Refusal()).c_str());
++        return false;
+     case Core::System::ResultStatus::ErrorNotInitialized:
+         LibRetro::DisplayMessage("CPUCore not initialized");
+         return false;
+@@ -579,6 +594,21 @@ static bool do_load_game() {
+     u64 program_id{};
+     Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id);
+     FileSys::PeelMods::title = FileSys::GetModId(program_id);
++    {
++        peel_plugin_status plugin;
++        {
++            std::scoped_lock guard(FileSys::PeelPlugin::lock);
++            plugin = FileSys::PeelPlugin::status;
++        }
++        if (plugin.state == PEEL_PLUGIN_FAILED) {
++            const std::string text =
++                std::string("3GX not loaded: ") + FileSys::PeelPlugin::ReasonText(plugin.reason);
++            LOG_WARNING(Frontend, "{}", text);
++            LibRetro::DisplayMessage(text.c_str());
++        } else if (plugin.state == PEEL_PLUGIN_PENDING) {
++            LOG_WARNING(Frontend, "3GX selected but the title's program did not start it");
++        }
++    }
+     Core::System::GetInstance().GPU().ApplyPerProgramSettings(program_id);
+ 
+     if (Settings::values.use_disk_shader_cache) {
+@@ -735,6 +765,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+         std::scoped_lock guard(FileSys::PeelMods::lock);
+         FileSys::PeelMods::session.clear();
+         FileSys::PeelMods::title = 0;
++        FileSys::PeelMods::status = FileSys::PeelMods::started = {};
+     }
+     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
+     Common::PeelExit::Phase(PEEL_PHASE_LOADING);
+@@ -749,6 +780,10 @@ bool retro_load_game(const struct retro_game_info* info) {
+ #endif
+ 
+     UpdateSettings();
++    // Peel: one 3GX file for this start, or none (r30)
++    Settings::values.plugin_loader_enabled.SetValue(
++        FileSys::PeelPlugin::Select(std::getenv("PEEL_3GX")));
++    Settings::values.allow_plugin_loader.SetValue(false);
+     PeelTitles::HoldForGame();
+ 
+     // If using HW rendering, don't actually load the game here. azahar wants
+diff --git a/src/core/cheats/gateway_cheat.cpp b/src/core/cheats/gateway_cheat.cpp
+--- a/src/core/cheats/gateway_cheat.cpp
++++ b/src/core/cheats/gateway_cheat.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <fstream>
+ #include <functional>
+@@ -144,13 +145,19 @@ static inline void JokerOp(const GatewayCheat::CheatLine& line, State& state,
+     }
+ }
+ 
+-static inline void PatchOp(const GatewayCheat::CheatLine& line, State& state, Core::System& system,
++/// Returns false, writing nothing, when the code claims more data lines than follow it.
++static inline bool PatchOp(const GatewayCheat::CheatLine& line, State& state, Core::System& system,
+                            const Kernel::Process& process,
+                            std::span<const GatewayCheat::CheatLine> cheat_lines) {
+     if (state.if_flag > 0) {
+         // Skip over the additional patch lines
+         state.current_line_nr += static_cast<int>(std::ceil(line.value / 8.0));
+-        return;
++        return true;
++    }
++    // Each following line holds 8 bytes of data
++    const std::size_t data_lines = (std::size_t{line.value} + 7) / 8;
++    if (data_lines > cheat_lines.size() - state.current_line_nr - 1) {
++        return false;
+     }
+     u32 num_bytes = line.value;
+     u32 addr = line.address + state.offset;
+@@ -180,6 +187,19 @@ static inline void PatchOp(const GatewayCheat::CheatLine& line, State& state, Co
+         num_bytes -= 1;
+         bit_offset += 8;
+     }
++    return true;
++}
++
++/// Lines one run of a cheat may execute beyond a single pass over its code. A loop with a mistyped
++/// repeat count stops there instead of holding the emulation thread for minutes.
++constexpr std::size_t MaxLoopLines = 0x100000;
++
++static void StopCheat(const std::string& name, const char* reason) {
++    // Cheats run several times a second; one line in the log is enough
++    static std::atomic<bool> logged{false};
++    if (!logged.exchange(true)) {
++        LOG_ERROR(Core_Cheats, "Cheat '{}' stopped: {}", name, reason);
++    }
+ }
+ 
+ GatewayCheat::CheatLine::CheatLine(const std::string& line) {
+@@ -252,8 +272,14 @@ void GatewayCheat::Execute(Core::System& system, u32 process_id) const {
+         memory.Write32(*process, addr, value);
+     };
+ 
++    const std::size_t line_budget = cheat_lines.size() + MaxLoopLines;
++    std::size_t lines_run = 0;
+     for (state.current_line_nr = 0; state.current_line_nr < cheat_lines.size();
+          state.current_line_nr++) {
++        if (++lines_run > line_budget) {
++            StopCheat(name, "its loop runs too long");
++            return;
++        }
+         auto line = cheat_lines[state.current_line_nr];
+         if (state.if_flag > 0) {
+             switch (line.type) {
+@@ -273,7 +299,10 @@ void GatewayCheat::Execute(Core::System& system, u32 process_id) const {
+                 // EXXXXXXX YYYYYYYY
+                 // Copies YYYYYYYY bytes from (current code location + 8) to [XXXXXXXX + offset].
+                 // We need to call this here to skip the additional patch lines
+-                PatchOp(line, state, system, *process, cheat_lines);
++                if (!PatchOp(line, state, system, *process, cheat_lines)) {
++                    StopCheat(name, "a patch code is longer than the lines after it");
++                    return;
++                }
+                 break;
+             case CheatType::Terminator:
+                 // D0000000 00000000 - ENDIF
+@@ -429,7 +458,10 @@ void GatewayCheat::Execute(Core::System& system, u32 process_id) const {
+         case CheatType::Patch: {
+             // EXXXXXXX YYYYYYYY
+             // Copies YYYYYYYY bytes from (current code location + 8) to [XXXXXXXX + offset].
+-            PatchOp(line, state, system, *process, cheat_lines);
++            if (!PatchOp(line, state, system, *process, cheat_lines)) {
++                StopCheat(name, "a patch code is longer than the lines after it");
++                return;
++            }
+             break;
+         }
+         }
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -37,6 +37,7 @@
+ #include "core/core_timing.h"
+ #include "core/dumping/backend.h"
+ #include "core/file_sys/ncch_container.h"
++#include "core/file_sys/peel_mods.h"
+ #include "core/frontend/image_interface.h"
+ #ifdef ENABLE_GDBSTUB
+ #include "core/gdbstub/gdbstub.h"
+@@ -55,6 +56,8 @@
+ #include "core/hle/service/gsp/gsp_gpu.h"
+ #include "core/hle/service/ir/ir_rst.h"
+ #include "core/hle/service/mic/mic_u.h"
++#include "core/file_sys/peel_mods.h"
++#include "core/file_sys/peel_plugin.h"
+ #include "core/hle/service/plgldr/plgldr.h"
+ #include "core/hle/service/service.h"
+ #include "core/hle/service/sm/sm.h"
+@@ -444,6 +447,8 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
+ 
+     u64_le program_id = 0;
+     app_loader->ReadProgramId(program_id);
++    // Peel: the first title loaded since retro_load_game is the one PEEL_3GX is for
++    FileSys::PeelPlugin::Arm(FileSys::GetModId(program_id));
+     if (restore_plugin_context.has_value() && restore_plugin_context->is_enabled &&
+         restore_plugin_context->use_user_load_parameters) {
+         if (restore_plugin_context->user_load_parameters.low_title_Id ==
+@@ -565,7 +570,15 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
+     LoadAMTitles();
+ 
+     std::shared_ptr<Kernel::Process> process;
++    {
++        std::scoped_lock guard(FileSys::PeelMods::lock);
++        FileSys::PeelMods::status = FileSys::PeelMods::started = {};
++    }
+     const Loader::ResultStatus load_result{app_loader->Load(process)};
++    {
++        std::scoped_lock guard(FileSys::PeelMods::lock);
++        FileSys::PeelMods::started = FileSys::PeelMods::status;
++    }
+     if (Loader::ResultStatus::Success != load_result) {
+         LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
+         System::Shutdown();
+diff --git a/src/core/file_sys/ncch_container.cpp b/src/core/file_sys/ncch_container.cpp
+--- a/src/core/file_sys/ncch_container.cpp
++++ b/src/core/file_sys/ncch_container.cpp
+@@ -6,6 +6,7 @@
+ #include <cstring>
+ #include <memory>
+ #include <span>
++#include <boost/crc.hpp>
+ #include <cryptopp/aes.h>
+ #include <cryptopp/modes.h>
+ #include <cryptopp/sha.h>
+@@ -21,9 +22,12 @@
+ #include "core/hw/aes/key.h"
+ #include "core/hw/unique_data.h"
+ #include "core/loader/loader.h"
++#include "core/memory.h"
+ 
+ namespace FileSys {
+ 
++namespace fs = std::filesystem;
++
+ static const int kMaxSections = 8;   ///< Maximum number of sections (files) in an ExeFs
+ static const int kBlockSize = 0x200; ///< Size of ExeFS blocks (in bytes)
+ 
+@@ -268,6 +272,63 @@ Loader::ResultStatus NCCHContainer::LoadHeader() {
+     return Loader::ResultStatus::Success;
+ }
+ 
++/// Whether the program can be started with the header `mod` of a profile in place of its own one
++static u32 CheckProfileHeader(const ExHeader_Header& mod, const ExHeader_Header& own,
++                              u64 program_id) {
++    const auto& code = mod.codeset_info;
++    const auto& caps = mod.arm11_system_local_caps;
++    const auto& own_caps = own.arm11_system_local_caps;
++    // The segments have to be in the part of the address space for programs, one beside the other
++    u64 ends = 0;
++    const u64 data_pages = u64{code.data.num_max_pages} + ((u64{code.bss_size} + 0xFFF) >> 12);
++    const std::array<std::pair<u64, u64>, 3> segments{{
++        {code.text.address, code.text.num_max_pages},
++        {code.ro.address, code.ro.num_max_pages},
++        {code.data.address, data_pages},
++    }};
++    for (const auto& [address, pages] : segments) {
++        if (pages == 0) {
++            continue;
++        }
++        const u64 end = address + pages * Memory::CITRA_PAGE_SIZE;
++        if ((address & Memory::CITRA_PAGE_MASK) != 0 || address < Memory::PROCESS_IMAGE_VADDR ||
++            address < ends || end > Memory::PROCESS_IMAGE_VADDR_END) {
++            return PEEL_MOD_HEADER_BAD_CONTENT;
++        }
++        ends = end;
++    }
++    const u32 mode = caps.system_mode.Value();
++    if (code.text.num_max_pages == 0 || code.text.address != own.codeset_info.text.address ||
++        code.stack_size == 0 || code.stack_size > Memory::PROCESS_IMAGE_MAX_SIZE ||
++        (code.stack_size != own.codeset_info.stack_size &&
++         (code.stack_size & Memory::CITRA_PAGE_MASK) != 0) ||
++        (caps.ideal_processor.Value() != own_caps.ideal_processor.Value() &&
++         caps.ideal_processor.Value() > 1) ||
++        (mode != own_caps.system_mode.Value() && (mode == 1 || mode > 5)) ||
++        (caps.n3ds_mode != own_caps.n3ds_mode && caps.n3ds_mode > 3) ||
++        (caps.priority != own_caps.priority && caps.priority > 0x3F) ||
++        (caps.resource_limit_category != own_caps.resource_limit_category &&
++         caps.resource_limit_category > 3)) {
++        return PEEL_MOD_HEADER_BAD_CONTENT;
++    }
++    for (std::size_t i = 0; i < ExHeader_ARM11_KernelCaps::NUM_DESCRIPTORS; ++i) {
++        // The flags of the kernel have the memory region in bits 8 to 11: application, system, base
++        const u32 flags = mod.arm11_kernel_caps.descriptors[i];
++        const u32 region = (flags >> 8) & 0xF;
++        if ((flags >> 23) == 0x1FE && (region == 0 || region > 3) &&
++            flags != own.arm11_kernel_caps.descriptors[i]) {
++            return PEEL_MOD_HEADER_BAD_CONTENT;
++        }
++    }
++    // A modification for several regions may come with the header of one of them: the same program
++    // under another ID. Its name is the same then.
++    if (GetModId(caps.program_id) != GetModId(program_id) &&
++        std::memcmp(code.name, own.codeset_info.name, sizeof(code.name)) != 0) {
++        return PEEL_MOD_HEADER_OTHER_TITLE;
++    }
++    return PEEL_MOD_HEADER_APPLIED;
++}
++
+ Loader::ResultStatus NCCHContainer::Load() {
+     if (is_loaded)
+         return Loader::ResultStatus::Success;
+@@ -310,6 +371,7 @@ Loader::ResultStatus NCCHContainer::Load() {
+ 
+             const auto mods = PeelMods::Current(ncch_header.program_id);
+             const auto& mods_path = mods.root;
++            const bool own_compressed = (exheader_header.codeset_info.flags.flag & 1) == 1;
+             const std::array<std::string, 2> exheader_override_paths{{
+                 mods_path + "exheader.bin",
+                 filepath + ".exheader",
+@@ -321,6 +383,10 @@ Loader::ResultStatus NCCHContainer::Load() {
+                 FileUtil::IOFile exheader_override_file{path, "rb"};
+                 if (read_exheader(&exheader_override_file)) {
+                     has_exheader_override = true;
++                    mod_header = PEEL_MOD_HEADER_APPLIED;
++                    mod_header_source = &path == &exheader_override_paths[0]
++                                            ? PEEL_MOD_FROM_LEGACY_FOLDER
++                                            : PEEL_MOD_FROM_BESIDE_ROM;
+                     break;
+                 }
+             }
+@@ -333,12 +399,39 @@ Loader::ResultStatus NCCHContainer::Load() {
+                 is_tainted = true;
+             }
+ 
++            if (!mods.legacy && !mods_path.empty()) {
++                // A profile: its own file or none. A bad one changes nothing here, so the title
++                // can still be listed; ApplyCodePatch then refuses to start it.
++                std::vector<u8> bytes;
++                mod_header_source = PEEL_MOD_FROM_PROFILE;
++                mod_header = PeelMods::ReadHeader(exheader_override_paths[0], bytes);
++                if (mod_header == PEEL_MOD_HEADER_APPLIED) {
++                    // The second half is the signed copy for the installer; nothing here reads it
++                    ExHeader_Header mod = exheader_header;
++                    std::memcpy(&mod, bytes.data(), offsetof(ExHeader_Header, access_desc));
++                    mod_header = CheckProfileHeader(mod, exheader_header, ncch_header.program_id);
++                    if (mod_header == PEEL_MOD_HEADER_APPLIED) {
++                        // As on the console, the program keeps its ID
++                        mod.system_info.jump_id = exheader_header.system_info.jump_id;
++                        mod.arm11_system_local_caps.program_id =
++                            exheader_header.arm11_system_local_caps.program_id;
++                        exheader_header = mod;
++                        is_tainted = true;
++                    }
++                }
++                if (mod_header == PEEL_MOD_HEADER_NONE) {
++                    mod_header_source = PEEL_MOD_FROM_NOWHERE;
++                }
++            }
++
+             if (is_proto) {
+                 exheader_header.arm11_system_local_caps.priority = 0x30;
+                 exheader_header.arm11_system_local_caps.resource_limit_category = 0;
+             }
+ 
+-            is_compressed = (exheader_header.codeset_info.flags.flag & 1) == 1;
++            // How .code is stored is up to the container, not to the header of a profile
++            is_compressed = mods.legacy ? (exheader_header.codeset_info.flags.flag & 1) == 1
++                                        : own_compressed;
+             u32 entry_point = exheader_header.codeset_info.text.address;
+             u32 code_size = exheader_header.codeset_info.text.code_size;
+             u32 stack_size = exheader_header.codeset_info.stack_size;
+@@ -503,6 +596,12 @@ Loader::ResultStatus NCCHContainer::LoadSectionExeFS(const char* name, std::vect
+             size_t section_size = is_proto ? Common::AlignUp(section.size, 0x10) : section.size;
+ 
+             if (strcmp(section.name, ".code") == 0 && is_compressed) {
++                // The code has to fit in the process image; a larger size (from a damaged
++                // header or size word) is refused before allocating it
++                if (section_size > Memory::PROCESS_IMAGE_MAX_SIZE) {
++                    LOG_ERROR(Service_FS, "Compressed .code size 0x{:X} is invalid", section_size);
++                    return Loader::ResultStatus::ErrorInvalidFormat;
++                }
+                 // Section is compressed, read compressed .code section...
+                 std::vector<u8> temp_buffer(section_size);
+                 if (exefs_file->ReadBytes(temp_buffer.data(), temp_buffer.size()) !=
+@@ -510,7 +609,13 @@ Loader::ResultStatus NCCHContainer::LoadSectionExeFS(const char* name, std::vect
+                     return Loader::ResultStatus::Error;
+ 
+                 // Decompress .code section...
+-                buffer.resize(LZSS_GetDecompressedSize(temp_buffer));
++                const std::size_t decompressed_size = LZSS_GetDecompressedSize(temp_buffer);
++                if (decompressed_size > Memory::PROCESS_IMAGE_MAX_SIZE) {
++                    LOG_ERROR(Service_FS, "Decompressed .code size 0x{:X} is invalid",
++                              decompressed_size);
++                    return Loader::ResultStatus::ErrorInvalidFormat;
++                }
++                buffer.resize(decompressed_size);
+                 if (!LZSS_Decompress(temp_buffer, buffer)) {
+                     return Loader::ResultStatus::ErrorInvalidFormat;
+                 }
+@@ -529,7 +634,16 @@ Loader::ResultStatus NCCHContainer::LoadSectionExeFS(const char* name, std::vect
+ 
+ // Check record framing before handing a managed profile to the existing patch readers.
+ static bool ManagedPatchFramed(std::span<const u8> data, bool ips) {
+-    if (!ips) return data.size() >= 19 && std::memcmp(data.data(), "BPS1", 4) == 0;
++    if (!ips) {
++        // The last four bytes are the CRC-32 of the patch itself: tells a damaged file from one
++        // made for another version
++        if (data.size() < 19 || std::memcmp(data.data(), "BPS1", 4) != 0) return false;
++        boost::crc_32_type crc;
++        crc.process_bytes(data.data(), data.size() - 4);
++        u32 stored;
++        std::memcpy(&stored, data.data() + data.size() - 4, sizeof(stored));
++        return crc.checksum() == stored;
++    }
+     if (data.size() < 8 || std::memcmp(data.data(), "PATCH", 5) != 0) return false;
+     data = data.subspan(5);
+     while (data.size() >= 3) {
+@@ -553,6 +667,30 @@ Loader::ResultStatus NCCHContainer::ApplyCodePatch(std::vector<u8>& code) const
+     const auto mods = PeelMods::Current(ncch_header.program_id);
+     const auto& mods_path = mods.root;
+ 
++    const auto note_code = [](u32 code) {
++        std::scoped_lock guard(PeelMods::lock);
++        PeelMods::status.code = code;
++    };
++    {
++        std::scoped_lock guard(PeelMods::lock);
++        auto& status = PeelMods::status;
++        status = {};
++        status.title_id = GetModId(ncch_header.program_id);
++        status.selection = mods.legacy        ? PEEL_MOD_LEGACY
++                           : mods_path.empty() ? PEEL_MOD_OFF
++                                               : PEEL_MOD_PROFILE;
++        if (status.selection == PEEL_MOD_PROFILE) {
++            const auto name = fs::path(mods_path).parent_path().filename().string();
++            std::strncpy(status.profile, name.c_str(), sizeof(status.profile) - 1);
++        }
++        status.header = mod_header;
++        status.header_source = mod_header_source;
++    }
++    if (mod_header > PEEL_MOD_HEADER_APPLIED) {
++        LOG_ERROR(Service_FS, "{}", PeelMods::Refusal());
++        return Loader::ResultStatus::ErrorPatches;
++    }
++
+     if (mods_path.empty()) return Loader::ResultStatus::ErrorNotUsed;
+     constexpr u32 system_module_tid_high = 0x00040130;
+ 
+@@ -584,19 +722,23 @@ Loader::ResultStatus NCCHContainer::ApplyCodePatch(std::vector<u8>& code) const
+             continue;
+ 
+         std::vector<u8> patch(patch_file.GetSize());
+-        if (patch_file.ReadBytes(patch.data(), patch.size()) != patch.size())
++        if (patch_file.ReadBytes(patch.data(), patch.size()) != patch.size()) {
++            note_code(PEEL_MOD_CODE_FAILED);
+             return Loader::ResultStatus::ErrorPatches;
++        }
+ 
+         if (!mods.legacy && !ManagedPatchFramed(patch, info.patch_fn == Patch::ApplyIpsPatch)) {
+             LOG_ERROR(Service_FS, "Invalid patch in Peel profile {}", info.path);
++            note_code(PEEL_MOD_CODE_BAD_FORMAT);
+             return Loader::ResultStatus::ErrorPatches;
+         }
+         LOG_INFO(Service_FS, "File {} patching code.bin", info.path);
+         auto patch_result = info.patch_fn(patch, code);
+-        if (patch_result != Loader::ResultStatus::Success)
+-            return patch_result;
+-
+-        return Loader::ResultStatus::Success;
++        note_code(patch_result == Loader::ResultStatus::Success ? PEEL_MOD_CODE_APPLIED
++                  : patch_result == Loader::ResultStatus::ErrorPatchesInvalidTitle
++                      ? PEEL_MOD_CODE_OTHER_SOURCE
++                      : PEEL_MOD_CODE_FAILED);
++        return patch_result;
+     }
+     return Loader::ResultStatus::ErrorNotUsed;
+ }
+diff --git a/src/core/file_sys/ncch_container.h b/src/core/file_sys/ncch_container.h
+--- a/src/core/file_sys/ncch_container.h
++++ b/src/core/file_sys/ncch_container.h
+@@ -383,6 +383,8 @@ private:
+     bool is_tainted = false; // Are there parts of this container being overridden?
+     bool is_loaded = false;
+     bool is_compressed = false;
++    u32 mod_header = 0;        // PEEL_MOD_HEADER_*
++    u32 mod_header_source = 0; // PEEL_MOD_FROM_*
+ 
+     u32 partition = 0;
+ 
+diff --git a/src/core/file_sys/patch.cpp b/src/core/file_sys/patch.cpp
+--- a/src/core/file_sys/patch.cpp
++++ b/src/core/file_sys/patch.cpp
+@@ -15,26 +15,35 @@
+ namespace FileSys::Patch {
+ 
+ Loader::ResultStatus ApplyIpsPatch(const std::vector<u8>& ips, std::vector<u8>& buffer) {
+-    std::size_t cursor = 5;
+-    std::size_t patch_length = ips.size() - 3;
+-    std::string ips_header(ips.begin(), ips.begin() + 5);
+-
+-    if (ips_header != "PATCH") {
++    // An empty or cut-off file has no complete header
++    if (ips.size() < 5 || std::memcmp(ips.data(), "PATCH", 5) != 0) {
+         LOG_INFO(Service_FS, "Attempted to load invalid IPS");
+         return Loader::ResultStatus::ErrorPatches;
+     }
+ 
+-    while (cursor < patch_length) {
+-        std::string eof_check(ips.begin() + cursor, ips.begin() + cursor + 3);
++    std::size_t cursor = 5;
++    const std::size_t patch_length = ips.size() - 3;
++
++    const auto truncated = [&ips](std::size_t at, std::size_t needed) {
++        if (ips.size() - at >= needed)
++            return false;
++        LOG_ERROR(Service_FS, "IPS record at 0x{:x} runs past the end of the patch", at);
++        return true;
++    };
+ 
+-        if (eof_check == "EOF")
++    while (cursor < patch_length) {
++        if (std::memcmp(&ips[cursor], "EOF", 3) == 0)
+             break;
+ 
++        if (truncated(cursor, 5))
++            return Loader::ResultStatus::ErrorPatches;
+         std::size_t offset = ips[cursor] << 16 | ips[cursor + 1] << 8 | ips[cursor + 2];
+         std::size_t length = ips[cursor + 3] << 8 | ips[cursor + 4];
+ 
+         // check for an rle record
+         if (length == 0) {
++            if (truncated(cursor, 8))
++                return Loader::ResultStatus::ErrorPatches;
+             length = ips[cursor + 5] << 8 | ips[cursor + 6];
+ 
+             if (buffer.size() < offset + length)
+@@ -48,6 +57,8 @@ Loader::ResultStatus ApplyIpsPatch(const std::vector<u8>& ips, std::vector<u8>&
+             continue;
+         }
+ 
++        if (truncated(cursor, length + 5))
++            return Loader::ResultStatus::ErrorPatches;
+         if (buffer.size() < offset + length)
+             return Loader::ResultStatus::ErrorPatches;
+ 
+@@ -150,8 +161,8 @@ public:
+         : m_source{source}, m_target{target}, m_patch{patch} {}
+ 
+     Loader::ResultStatus Apply() {
+-        const auto magic = *m_patch.Read<std::array<char, MagicSize>>();
+-        if (std::string_view(magic.data(), magic.size()) != "BPS1") {
++        const auto magic = m_patch.Read<std::array<char, MagicSize>>();
++        if (!magic || std::string_view(magic->data(), magic->size()) != "BPS1") {
+             LOG_ERROR(Service_FS, "Invalid BPS magic");
+             return Loader::ResultStatus::ErrorPatches;
+         }
+@@ -159,16 +170,31 @@ public:
+         const Bps::Number source_size = m_patch.ReadNumber();
+         const Bps::Number target_size = m_patch.ReadNumber();
+         const Bps::Number metadata_size = m_patch.ReadNumber();
+-        if (source_size > m_source.size() || target_size > m_target.size() || metadata_size != 0) {
++        if (source_size > m_source.size()) {
++            LOG_ERROR(Service_FS, "The patch is for a larger source");
++            return Loader::ResultStatus::ErrorPatchesInvalidTitle;
++        }
++        if (target_size > m_target.size() || metadata_size != 0) {
+             LOG_ERROR(Service_FS, "Invalid sizes");
+             return Loader::ResultStatus::ErrorPatches;
+         }
+ 
++        // A file shorter than the footer has no checksums to read
++        if (m_patch.size() < MagicSize + FooterSize) {
++            LOG_ERROR(Service_FS, "BPS patch is truncated");
++            return Loader::ResultStatus::ErrorPatches;
++        }
+         const std::size_t command_start_offset = m_patch.Tell();
+         const std::size_t command_end_offset = m_patch.size() - FooterSize;
+         m_patch.Seek(command_end_offset);
+-        const u32 source_crc32 = *m_patch.Read<u32>();
+-        const u32 target_crc32 = *m_patch.Read<u32>();
++        const auto source_crc32_read = m_patch.Read<u32>();
++        const auto target_crc32_read = m_patch.Read<u32>();
++        if (!source_crc32_read || !target_crc32_read) {
++            LOG_ERROR(Service_FS, "BPS patch is truncated");
++            return Loader::ResultStatus::ErrorPatches;
++        }
++        const u32 source_crc32 = *source_crc32_read;
++        const u32 target_crc32 = *target_crc32_read;
+         m_patch.Seek(command_start_offset);
+ 
+         if (crc32(m_source.data(), source_size) != source_crc32) {
+@@ -239,7 +265,9 @@ private:
+         m_target_relative_offset += (data & 1 ? -1 : +1) * int(data >> 1);
+         if (m_target.Tell() + length > m_target.size())
+             return false;
+-        if (m_target_relative_offset + length > m_target.size())
++        // The offset may have moved before the start (wrapped around); check without overflow
++        if (m_target_relative_offset > m_target.size() ||
++            length > m_target.size() - m_target_relative_offset)
+             return false;
+         // Byte by byte copy.
+         for (std::size_t i = 0; i < length; ++i)
+@@ -258,6 +286,13 @@ private:
+ } // namespace Bps
+ 
+ Loader::ResultStatus ApplyBpsPatch(const std::vector<u8>& patch, std::vector<u8>& buffer) {
++    // Refuse an empty, cut-off or foreign file before the buffer is resized for it
++    if (patch.size() < Bps::MagicSize + Bps::FooterSize ||
++        std::memcmp(patch.data(), "BPS1", Bps::MagicSize) != 0) {
++        LOG_ERROR(Service_FS, "Invalid or truncated BPS patch");
++        return Loader::ResultStatus::ErrorPatches;
++    }
++
+     Bps::Stream patch_stream{patch.data(), patch.size()};
+ 
+     // Move the offset past the file format marker (i.e. "BPS1")
+@@ -266,6 +301,12 @@ Loader::ResultStatus ApplyBpsPatch(const std::vector<u8>& patch, std::vector<u8>
+     const Bps::Number source_size = patch_stream.ReadNumber();
+     const Bps::Number target_size = patch_stream.ReadNumber();
+ 
++    constexpr Bps::Number MAX_TARGET_SIZE = 0x08000000; // more than a program can be
++    if (target_size > MAX_TARGET_SIZE) {
++        LOG_ERROR(Service_FS, "Invalid target size {}", target_size);
++        return Loader::ResultStatus::ErrorPatches;
++    }
++
+     if (target_size > source_size) {
+         LOG_INFO(Service_FS, "Resizing target to {}", target_size);
+         buffer.resize(target_size);
+diff --git a/src/core/file_sys/peel_mods.h b/src/core/file_sys/peel_mods.h
+--- a/src/core/file_sys/peel_mods.h
++++ b/src/core/file_sys/peel_mods.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #pragma once
+ #include <algorithm>
++#include <cerrno>
+ #include <filesystem>
+ #include <fstream>
+ #include <map>
+@@ -8,9 +9,12 @@
+ #include <string>
+ #include <vector>
+ #include <cstdio>
++#include <fcntl.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <fmt/format.h>
+ #include "common/file_util.h"
++#include "citra_libretro/peel_api.h"
+ 
+ namespace FileSys {
+ u64 GetModId(u64 program_id);
+@@ -63,6 +67,57 @@ inline Choice Resolve(const std::string& root) {
+ inline std::mutex lock;
+ inline std::map<u64, Choice> session;
+ inline u64 title{};
++/// What loading a program did with the modifications, and that of the title that was started, for
++/// peel_mod_status_v1: applets and modules are loaded the same way (both under `lock`)
++inline peel_mod_status status{};
++inline peel_mod_status started{};
++/// Why that start was refused; empty if it was not because of a modification
++inline std::string Refusal() {
++    std::scoped_lock guard(lock);
++    switch (status.header) {
++    case PEEL_MOD_HEADER_NOT_A_FILE: return "mod exheader.bin: not a regular file";
++    case PEEL_MOD_HEADER_UNREADABLE: return "mod exheader.bin: cannot be read";
++    case PEEL_MOD_HEADER_BAD_SIZE: return "mod exheader.bin: wrong size";
++    case PEEL_MOD_HEADER_BAD_CONTENT: return "mod exheader.bin: damaged or encrypted";
++    case PEEL_MOD_HEADER_OTHER_TITLE: return "mod exheader.bin: made for another title";
++    }
++    switch (status.code) {
++    case PEEL_MOD_CODE_BAD_FORMAT: return "mod code patch: damaged";
++    case PEEL_MOD_CODE_OTHER_SOURCE: return "mod code patch: made for another version";
++    case PEEL_MOD_CODE_FAILED: return "mod code patch: does not apply";
++    }
++    return {};
++}
++/// Reads the extended header of a profile: the file itself, never what a link points to.
++/// PEEL_MOD_HEADER_APPLIED: `out` has `size` bytes of 0x400 or 0x800
++inline u32 ReadHeader(const std::string& path, std::vector<u8>& out) {
++    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++    if (fd < 0) {
++        if (errno == ENOENT) return PEEL_MOD_HEADER_NONE;
++        return errno == ELOOP ? PEEL_MOD_HEADER_NOT_A_FILE : PEEL_MOD_HEADER_UNREADABLE;
++    }
++    struct stat st {};
++    u32 result = PEEL_MOD_HEADER_APPLIED;
++    if (::fstat(fd, &st) != 0) {
++        result = PEEL_MOD_HEADER_UNREADABLE;
++    } else if (!S_ISREG(st.st_mode)) {
++        result = PEEL_MOD_HEADER_NOT_A_FILE;
++    } else if (st.st_size != 0x400 && st.st_size != 0x800) {
++        result = PEEL_MOD_HEADER_BAD_SIZE;
++    } else {
++        out.resize(st.st_size);
++        std::size_t got = 0;
++        while (got < out.size()) {
++            const auto n = ::read(fd, out.data() + got, out.size() - got);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) break;
++            got += n;
++        }
++        if (got != out.size()) result = PEEL_MOD_HEADER_UNREADABLE;
++    }
++    ::close(fd);
++    return result;
++}
+ inline Choice Current(u64 id) {
+     std::scoped_lock guard(lock);
+     id = GetModId(id);
+diff --git a/src/core/file_sys/peel_plugin.h b/src/core/file_sys/peel_plugin.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/file_sys/peel_plugin.h
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Peel: one 3GX plugin per start, chosen by the launcher (PEEL_3GX), reported by
++// peel_plugin_status_v1. Nothing is searched: no luma/plugins folder, no default.3gx, no file a game
++// asks for.
++#pragma once
++#include <algorithm>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include "citra_libretro/peel_api.h"
++#include "common/common_types.h"
++
++namespace FileSys::PeelPlugin {
++
++inline std::mutex lock;
++/// Absolute path from PEEL_3GX; empty = off
++inline std::string selected;
++/// Mod ID (GetModId) of the title retro_load_game starts; 0 = not known yet
++inline u64 title{};
++inline peel_plugin_status status{};
++
++template <std::size_t N>
++inline void Text(char (&out)[N], std::string_view text) {
++    const std::size_t size = std::min(text.size(), N - 1);
++    std::memcpy(out, text.data(), size);
++    std::memset(out + size, 0, N - size);
++}
++
++inline const char* ReasonText(u32 reason) {
++    switch (reason) {
++    case PEEL_PLUGIN_NOT_FOUND: return "file not found";
++    case PEEL_PLUGIN_NOT_A_FILE: return "not a regular file";
++    case PEEL_PLUGIN_UNREADABLE: return "cannot be read";
++    case PEEL_PLUGIN_TOO_LARGE: return "file too large";
++    case PEEL_PLUGIN_NOT_3GX: return "not a 3GX file, or an outdated one";
++    case PEEL_PLUGIN_CONSOLE_ONLY: return "made for the console only";
++    case PEEL_PLUGIN_OTHER_TITLE: return "made for another title";
++    case PEEL_PLUGIN_DAMAGED: return "file damaged";
++    case PEEL_PLUGIN_NO_LOADER_FUNCTION: return "no built-in loader function";
++    case PEEL_PLUGIN_NO_MEMORY: return "not enough emulated memory";
++    case PEEL_PLUGIN_BAD_PATH: return "unusable path";
++    case PEEL_PLUGIN_HOMEBREW: return "not allowed in homebrew";
++    case PEEL_PLUGIN_CHECKSUM: return "plugin start code rejected the file";
++    default: return "unknown";
++    }
++}
++
++/// From retro_load_game, before anything is loaded. Returns whether the loader is on.
++inline bool Select(const char* value) {
++    std::scoped_lock guard(lock);
++    selected.clear();
++    title = 0;
++    status = {};
++    if (value == nullptr || *value == '\0') {
++        status.state = PEEL_PLUGIN_OFF;
++        return false;
++    }
++    const std::string_view path{value};
++    const bool usable = path.front() == '/' && path.size() < 256 &&
++                        std::none_of(path.begin(), path.end(),
++                                     [](unsigned char c) { return c < 32 || c == 127; });
++    if (!usable) {
++        status.state = PEEL_PLUGIN_FAILED;
++        status.reason = PEEL_PLUGIN_BAD_PATH;
++        return false;
++    }
++    selected = path;
++    status.state = PEEL_PLUGIN_PENDING;
++    return true;
++}
++
++/// The title of this start, set once (a reset or a jump to another title does not change it)
++inline void Arm(u64 mod_id) {
++    std::scoped_lock guard(lock);
++    if (title == 0) {
++        title = mod_id;
++        status.title_id = mod_id;
++    }
++}
++
++/// What the loader read from the file, also when it fails later
++inline void Describe(u32 version, u32 targets, std::string_view name, std::string_view author) {
++    std::scoped_lock guard(lock);
++    status.plugin_version = version;
++    status.targets = targets;
++    Text(status.name, name);
++    Text(status.author, author);
++}
++
++inline void Loaded(const std::string& path) {
++    std::scoped_lock guard(lock);
++    status.state = PEEL_PLUGIN_LOADED;
++    status.reason = PEEL_PLUGIN_OK;
++    status.active = 1;
++    status.active_matches = 1;
++    Text(status.active_path, path);
++}
++
++inline void Failed(u32 reason) {
++    std::scoped_lock guard(lock);
++    status.state = PEEL_PLUGIN_FAILED;
++    status.reason = reason;
++}
++
++/// The plugin's process ended (or a state replaced what runs)
++inline void Gone() {
++    std::scoped_lock guard(lock);
++    status.active = 0;
++    status.active_matches = 0;
++    Text(status.active_path, {});
++}
++
++/// After a save state was loaded: what runs now is what the state holds
++inline void Restored(bool loaded, const std::string& path) {
++    std::scoped_lock guard(lock);
++    status.active = loaded ? 1 : 0;
++    status.active_matches = loaded && !selected.empty() && path == selected ? 1 : 0;
++    Text(status.active_path, loaded ? std::string_view{path} : std::string_view{});
++}
++
++inline bool On() {
++    std::scoped_lock guard(lock);
++    return !selected.empty();
++}
++
++} // namespace FileSys::PeelPlugin
+diff --git a/src/core/file_sys/plugin_3gx.cpp b/src/core/file_sys/plugin_3gx.cpp
+--- a/src/core/file_sys/plugin_3gx.cpp
++++ b/src/core/file_sys/plugin_3gx.cpp
+@@ -21,9 +21,12 @@
+ // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
++#include <cerrno>
++#include <sys/stat.h>
+ #include "core/file_sys/file_backend.h"
+ #include "core/file_sys/plugin_3gx.h"
+ #include "core/file_sys/plugin_3gx_bootloader.h"
++#include "core/file_sys/peel_plugin.h"
+ #include "core/hle/kernel/config_mem.h"
+ #include "core/hle/kernel/vm_manager.h"
+ #include "core/loader/loader.h"
+@@ -49,7 +52,15 @@ static std::string ReadTextInfo(FileUtil::IOFile& file, std::size_t offset, std:
+ 
+ static bool ReadSection(std::vector<u8>& data_out, FileUtil::IOFile& file, std::size_t offset,
+                         std::size_t size) {
+-    if (size > 0x5000000) { // Limit read section size to 5MiB, just in case
++    if (size == 0) { // Peel: nothing to read, whatever the offset says
++        data_out.clear();
++        return true;
++    }
++    if (size > 0xA00000) { // Peel: 10 MiB, the largest plugin block (was 80 MiB)
++        return false;
++    }
++    // Peel: nothing is set aside for a section the file does not hold
++    if (offset > file.GetSize() || size > file.GetSize() - offset) {
+         return false;
+     }
+     data_out.resize(size);
+@@ -69,8 +80,32 @@ static bool ReadSection(std::vector<u8>& data_out, FileUtil::IOFile& file, std::
+ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+     Service::PLGLDR::PLG_LDR::PluginLoaderContext& plg_context, Kernel::Process& process,
+     Kernel::KernelSystem& kernel, Service::PLGLDR::PLG_LDR& plg_ldr) {
++    // Peel: a regular file, not followed through a link, of a sane size
++    {
++        struct stat st {};
++        if (::lstat(plg_context.plugin_path.c_str(), &st) != 0) {
++            failure = errno == ENOENT || errno == ENOTDIR ? PEEL_PLUGIN_NOT_FOUND
++                                                          : PEEL_PLUGIN_UNREADABLE;
++            LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not found: {}",
++                      plg_context.plugin_path);
++            return Loader::ResultStatus::Error;
++        }
++        if (!S_ISREG(st.st_mode)) {
++            failure = PEEL_PLUGIN_NOT_A_FILE;
++            LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not a regular file: {}",
++                      plg_context.plugin_path);
++            return Loader::ResultStatus::Error;
++        }
++        if (st.st_size > 16 * 1024 * 1024) {
++            failure = PEEL_PLUGIN_TOO_LARGE;
++            LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Too large: {}",
++                      plg_context.plugin_path);
++            return Loader::ResultStatus::Error;
++        }
++    }
+     FileUtil::IOFile file(plg_context.plugin_path, "rb");
+     if (!file.IsOpen()) {
++        failure = PEEL_PLUGIN_UNREADABLE;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not found: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+@@ -79,6 +114,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+     // Load 3GX Header
+     std::vector<u8> header_data(sizeof(_3gx_Header));
+     if (file.ReadBytes(header_data.data(), sizeof(_3gx_Header)) != sizeof(_3gx_Header)) {
++        failure = PEEL_PLUGIN_DAMAGED;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. File corrupted: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+@@ -88,12 +124,14 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+ 
+     // Check magic value
+     if (std::memcmp(&header.magic, _3GX_magic, 8) != 0) {
++        failure = PEEL_PLUGIN_NOT_3GX;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Outdated or invalid 3GX plugin: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+     }
+ 
+     if (header.infos.flags.compatibility == static_cast<u32>(_3gx_Infos::Compatibility::CONSOLE)) {
++        failure = PEEL_PLUGIN_CONSOLE_ONLY;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not compatible with Azahar: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+@@ -107,6 +145,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+         // Check for "B #0x20" and "MOV R4, LR" instructions
+         bool is_homebrew = u32_le(value1) == 0xEA000006 && u32_le(value2) == 0xE1A0400E;
+         if (is_homebrew) {
++            failure = PEEL_PLUGIN_HOMEBREW;
+             LOG_ERROR(Service_PLGLDR,
+                       "Failed to load 3GX plugin. Not compatible with homebrew apps: {}",
+                       plg_context.plugin_path);
+@@ -122,12 +161,16 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+     summary = ReadTextInfo(file, header.infos.summary_msg_offset, header.infos.summary_len);
+ 
+     LOG_INFO(Service_PLGLDR, "Trying to load plugin - Title: {} - Author: {}", title, author);
++    PeelPlugin::Describe(header.version, header.targets.count, title, author);
+ 
+     // Load compatible TIDs
+     {
+         std::vector<u8> raw_TID_data;
+         if (!ReadSection(raw_TID_data, file, header.targets.title_offsets,
+                          header.targets.count * sizeof(u32))) {
++            failure = std::size_t(header.targets.count) * sizeof(u32) > 0xA00000
++                          ? PEEL_PLUGIN_TOO_LARGE
++                          : PEEL_PLUGIN_DAMAGED;
+             return Loader::ResultStatus::Error;
+         }
+         compatible_TID.reserve(header.targets.count); // compatible_TID should be empty right now
+@@ -140,6 +183,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+     if (!compatible_TID.empty() &&
+         std::find(compatible_TID.begin(), compatible_TID.end(),
+                   static_cast<u32>(process.codeset->program_id)) == compatible_TID.end()) {
++        failure = PEEL_PLUGIN_OTHER_TITLE;
+         LOG_ERROR(Service_PLGLDR,
+                   "Failed to load 3GX plugin. Not compatible with loaded process: {}",
+                   plg_context.plugin_path);
+@@ -152,8 +196,10 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+         exe_load_func.clear();
+         std::vector<u8> out;
+         for (int i = 0; i < 32; i++) {
+-            ReadSection(out, file, header.executable.exe_load_func_offset + i * sizeof(u32),
+-                        sizeof(u32));
++            if (!ReadSection(out, file, header.executable.exe_load_func_offset + i * sizeof(u32),
++                             sizeof(u32))) {
++                break; // Peel: past the end
++            }
+             u32 instruction = *reinterpret_cast<u32_le*>(out.data());
+             if (instruction == 0xE320F000) {
+                 break;
+@@ -171,6 +217,10 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Load(
+                      header.executable.rodata_size) ||
+         !ReadSection(data_section, file, header.executable.data_offset,
+                      header.executable.data_size)) {
++        failure = std::max({header.executable.code_size, header.executable.rodata_size,
++                            header.executable.data_size}) > 0xA00000u
++                      ? PEEL_PLUGIN_TOO_LARGE
++                      : PEEL_PLUGIN_DAMAGED;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. File corrupted: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+@@ -185,6 +235,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
+ 
+     // Verify exe load checksum function is available
+     if (exe_load_func.empty() && plg_context.load_exe_func.empty()) {
++        failure = PEEL_PLUGIN_NO_LOADER_FUNCTION;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Missing checksum function: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::Error;
+@@ -203,9 +254,19 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
+     // Calculate the sizes of the different memory regions
+     const u32 block_size = mem_region_sizes[header.infos.flags.memory_region_size.Value()];
+     const u32 exe_offset = 0;
+-    const u32 exe_size = (sizeof(PluginHeader) + text_section.size() + rodata_section.size() +
+-                          data_section.size() + header.executable.bss_size + 0x1000) &
+-                         ~0xFFFu;
++    // Peel: the program and the bootloader page have to fit the block, counted without
++    // wrap-around. The file's bss_size is any number; everything below zero-fills and maps
++    // by these sizes.
++    const u64 exe_wanted = u64{sizeof(PluginHeader)} + text_section.size() +
++                           rodata_section.size() + data_section.size() +
++                           header.executable.bss_size + 0x1000;
++    if (exe_wanted + bootloader_memory_size > block_size) {
++        failure = PEEL_PLUGIN_TOO_LARGE;
++        LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Does not fit its memory block: {}",
++                  plg_context.plugin_path);
++        return Loader::ResultStatus::Error;
++    }
++    const u32 exe_size = static_cast<u32>(exe_wanted) & ~0xFFFu;
+     const u32 bootloader_offset = exe_offset + exe_size;
+     const u32 bootloader_size = bootloader_memory_size;
+     const u32 heap_offset = bootloader_offset + bootloader_size;
+@@ -237,6 +298,7 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
+     }
+ 
+     if (!offset) {
++        failure = PEEL_PLUGIN_NO_MEMORY;
+         LOG_ERROR(Service_PLGLDR, "Failed to load 3GX plugin. Not enough memory: {}",
+                   plg_context.plugin_path);
+         return Loader::ResultStatus::ErrorMemoryAllocationFailed;
+@@ -293,7 +355,8 @@ Loader::ResultStatus FileSys::Plugin3GXLoader::Map(
+         (use_internal) ? exe_load_args : plg_context.load_exe_args,
+         header.executable.code_size + header.executable.rodata_size + header.executable.data_size,
+         header.infos.exe_load_checksum,
+-        plg_context.use_user_load_parameters ? plg_context.user_load_parameters.no_flash : 0);
++        // Peel: no light-blue flash, it only held the game back for about a second
++        true);
+ 
+     // Map plugin heap
+     auto backing_memory_heap = kernel.memory.GetFCRAMRef(fcram_offset + heap_offset);
+@@ -339,12 +402,16 @@ void FileSys::Plugin3GXLoader::MapBootloader(Kernel::Process& process, Kernel::K
+             *it = process.codeset->CodeSegment().addr;
+         } break;
+         case 0xDEAD0003: {
+-            for (u32 i = 0;
+-                 i <
+-                 sizeof(Service::PLGLDR::PLG_LDR::PluginLoaderContext::load_exe_args) / sizeof(u32);
+-                 i++) {
+-                bootloader[i + (it - bootloader.begin())] = exe_load_args[i];
++            // Peel: never past the end of the array, and the words written here are not read
++            // again as markers (the same for 0xDEAD000A below)
++            const std::size_t room = static_cast<std::size_t>(bootloader.end() - it);
++            const std::size_t count = std::min<std::size_t>(
++                sizeof(Service::PLGLDR::PLG_LDR::PluginLoaderContext::load_exe_args) / sizeof(u32),
++                room);
++            for (std::size_t i = 0; i < count; i++) {
++                it[i] = exe_load_args[i];
+             }
++            it += count - 1;
+         } break;
+         case 0xDEAD0004: {
+             *it = _3GX_exe_load_addr + sizeof(PluginHeader);
+@@ -365,8 +432,17 @@ void FileSys::Plugin3GXLoader::MapBootloader(Kernel::Process& process, Kernel::K
+             *it = no_flash ? 1 : 0;
+         } break;
+         case 0xDEAD000A: {
+-            for (u32 i = 0; i < exe_load_func.size(); i++) {
+-                bootloader[i + (it - bootloader.begin())] = exe_load_func[i];
++            const std::size_t room = static_cast<std::size_t>(bootloader.end() - it);
++            const std::size_t count = std::min<std::size_t>(exe_load_func.size(), room);
++            if (count != exe_load_func.size()) {
++                LOG_ERROR(Service_PLGLDR, "3GX load function has {} words, room for {}",
++                          exe_load_func.size(), room);
++            }
++            for (std::size_t i = 0; i < count; i++) {
++                it[i] = exe_load_func[i];
++            }
++            if (count > 0) {
++                it += count - 1;
+             }
+         } break;
+         default:
+diff --git a/src/core/file_sys/plugin_3gx.h b/src/core/file_sys/plugin_3gx.h
+--- a/src/core/file_sys/plugin_3gx.h
++++ b/src/core/file_sys/plugin_3gx.h
+@@ -46,6 +46,9 @@ public:
+                               Kernel::Process& process, Kernel::KernelSystem& kernel,
+                               Service::PLGLDR::PLG_LDR& plg_ldr);
+ 
++    /// Peel: why Load failed (peel_plugin_reason), 0 if it did not
++    u32 failure = 0;
++
+     struct PluginHeader {
+         u32_le magic;
+         u32_le version;
+diff --git a/src/core/hle/service/plgldr/plgldr.cpp b/src/core/hle/service/plgldr/plgldr.cpp
+--- a/src/core/hle/service/plgldr/plgldr.cpp
++++ b/src/core/hle/service/plgldr/plgldr.cpp
+@@ -27,6 +27,9 @@
+ #include "common/logging/log.h"
+ #include "common/settings.h"
+ #include "core/core.h"
++#include "common/peel_runtime.h"
++#include "core/file_sys/peel_mods.h"
++#include "core/file_sys/peel_plugin.h"
+ #include "core/file_sys/plugin_3gx.h"
+ #include "core/hle/ipc_helpers.h"
+ #include "core/hle/kernel/event.h"
+@@ -92,52 +95,48 @@ void PLG_LDR::serialize(Archive& ar, const unsigned int) {
+     DEBUG_SERIALIZATION_POINT;
+     ar& boost::serialization::base_object<Kernel::SessionRequestHandler>(*this);
+     ar & plgldr_context;
++    if (Archive::is_loading::value) {
++        // Peel: what runs now is what the state holds. Nothing else may be switched on.
++        plgldr_context.is_enabled = FileSys::PeelPlugin::On();
++        plgldr_context.allow_game_change = false;
++        plgldr_context.use_user_load_parameters = false;
++        FileSys::PeelPlugin::Restored(plgldr_context.plugin_loaded, plgldr_context.plugin_path);
++    }
+ }
+ SERIALIZE_IMPL(PLG_LDR)
+ 
+ void PLG_LDR::OnProcessRun(Kernel::Process& process, Kernel::KernelSystem& kernel) {
+     constexpr u32 TITLE_ID_APP_MASK = 0xFFFFFFED;
+     constexpr u32 TITLE_ID_APP_VALUE = 0x00040000;
+-    if (!plgldr_context.is_enabled || plgldr_context.plugin_loaded ||
++    if (plgldr_context.plugin_loaded ||
+         (static_cast<u32>(process.codeset->program_id >> 32) & TITLE_ID_APP_MASK) !=
+             TITLE_ID_APP_VALUE) {
+         return;
+     }
++    // Peel: only the file PEEL_3GX names, only into the title retro_load_game started. Nothing
++    // is searched and nothing else is tried when it fails.
++    std::string path;
++    u64 title = 0;
++    {
++        std::scoped_lock guard(FileSys::PeelPlugin::lock);
++        path = FileSys::PeelPlugin::selected;
++        title = FileSys::PeelPlugin::title;
++    }
++    if (path.empty() || title == 0 || FileSys::GetModId(process.codeset->program_id) != title) {
++        return;
++    }
+     FileSys::Plugin3GXLoader plugin_loader;
+-    const auto low_title_Id = plgldr_context.user_load_parameters.low_title_Id;
+-    if (plgldr_context.use_user_load_parameters &&
+-        (low_title_Id == static_cast<u32>(process.codeset->program_id) ||
+-         low_title_Id == 0 /* Should load for any title */) &&
+-        plgldr_context.user_load_parameters.path[0]) {
+-        std::string plugin_file = FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir) +
+-                                  std::string(plgldr_context.user_load_parameters.path + 1);
+-        plgldr_context.is_default_path = false;
+-        plgldr_context.plugin_path = plugin_file;
+-        plugin_loader.Load(plgldr_context, process, kernel, *this);
++    plgldr_context.is_enabled = true;
++    plgldr_context.use_user_load_parameters = false;
++    plgldr_context.is_default_path = false;
++    plgldr_context.plugin_path = path;
++    if (plugin_loader.Load(plgldr_context, process, kernel, *this) ==
++        Loader::ResultStatus::Success) {
++        LOG_INFO(Service_PLGLDR, "Plugin loaded: {}", path);
++        FileSys::PeelPlugin::Loaded(path);
+     } else {
+-        const std::string plugin_root =
+-            FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir) + "luma/plugins/";
+-        const std::string plugin_tid =
+-            plugin_root + fmt::format("{:016X}", process.codeset->program_id);
+-        FileUtil::FSTEntry entry;
+-        FileUtil::ScanDirectoryTree(plugin_tid, entry);
+-        for (const auto& child : entry.children) {
+-            if (!child.isDirectory && child.physicalName.ends_with(".3gx")) {
+-                plgldr_context.is_default_path = false;
+-                plgldr_context.plugin_path = child.physicalName;
+-                if (plugin_loader.Load(plgldr_context, process, kernel, *this) ==
+-                    Loader::ResultStatus::Success) {
+-                    return;
+-                }
+-            }
+-        }
+-
+-        const std::string default_path = plugin_root + "default.3gx";
+-        if (FileUtil::Exists(default_path)) {
+-            plgldr_context.is_default_path = true;
+-            plgldr_context.plugin_path = default_path;
+-            plugin_loader.Load(plgldr_context, process, kernel, *this);
+-        }
++        FileSys::PeelPlugin::Failed(plugin_loader.failure ? plugin_loader.failure
++                                                          : PEEL_PLUGIN_DAMAGED);
+     }
+ }
+ 
+@@ -147,7 +146,11 @@ void PLG_LDR::OnProcessExit(Kernel::Process& process, Kernel::KernelSystem& kern
+         if (status == 0) {
+             LOG_CRITICAL(Service_PLGLDR, "Failed to launch {}: Checksum failed",
+                          plgldr_context.plugin_path);
++            FileSys::PeelPlugin::Failed(PEEL_PLUGIN_CHECKSUM);
++            Common::PeelExit::Note(PEEL_EXIT_LOAD_FAILED, 0,
++                                   "3gx: plugin start code rejected the file");
+         }
++        FileSys::PeelPlugin::Gone();
+         if (plgldr_context.memory_region != static_cast<Kernel::MemoryRegion>(0)) {
+             kernel.GetMemoryRegion(plgldr_context.memory_region)
+                 ->Free(plgldr_context.memory_block.first, plgldr_context.memory_block.second);
+@@ -200,7 +203,8 @@ void PLG_LDR::SetEnabled(Kernel::HLERequestContext& ctx) {
+     IPC::RequestParser rp(ctx);
+     bool enabled = rp.Pop<u32>() == 1;
+ 
+-    bool can_change = enabled == plgldr_context.is_enabled || plgldr_context.allow_game_change;
++    // Peel: a game or homebrew never switches the loader
++    bool can_change = enabled == plgldr_context.is_enabled;
+     if (can_change) {
+         plgldr_context.is_enabled = enabled;
+         Settings::values.plugin_loader_enabled.SetValue(enabled);
+@@ -212,24 +216,25 @@ void PLG_LDR::SetEnabled(Kernel::HLERequestContext& ctx) {
+ void PLG_LDR::SetLoadSettings(Kernel::HLERequestContext& ctx) {
+     IPC::RequestParser rp(ctx);
+ 
+-    plgldr_context.use_user_load_parameters = true;
++    // Peel: only PEEL_3GX chooses a plugin. What a game asks for is read and dropped.
++    PluginLoaderContext::PluginLoadParameters ignored{};
+     u32_le flags = rp.Pop<u32>();
+-    plgldr_context.user_load_parameters.no_flash = (flags & 1) == 1;
+-    plgldr_context.user_load_parameters.plugin_memory_strategy =
++    ignored.no_flash = (flags & 1) == 1;
++    ignored.plugin_memory_strategy =
+         static_cast<PluginMemoryStrategy>((flags >> 8) & 0xF);
+-    plgldr_context.user_load_parameters.low_title_Id = rp.Pop<u32>();
++    ignored.low_title_Id = rp.Pop<u32>();
+ 
+     auto path = rp.PopMappedBuffer();
+ 
+     path.Read(
+-        plgldr_context.user_load_parameters.path, 0,
++        ignored.path, 0,
+         std::min(sizeof(PluginLoaderContext::PluginLoadParameters::path) - 1, path.GetSize()));
+-    plgldr_context.user_load_parameters.path[std::min(
++    ignored.path[std::min(
+         sizeof(PluginLoaderContext::PluginLoadParameters::path) - 1, path.GetSize())] = '\0';
+ 
+     auto config = rp.PopMappedBuffer();
+     config.Read(
+-        plgldr_context.user_load_parameters.config, 0,
++        ignored.config, 0,
+         std::min(sizeof(PluginLoaderContext::PluginLoadParameters::config), config.GetSize()));
+ 
+     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
+diff --git a/src/core/hle/service/plgldr/plgldr.h b/src/core/hle/service/plgldr/plgldr.h
+--- a/src/core/hle/service/plgldr/plgldr.h
++++ b/src/core/hle/service/plgldr/plgldr.h
+@@ -99,6 +99,12 @@ public:
+     }
+     void SetPluginLoaderContext(PluginLoaderContext& context) {
+         plgldr_context = context;
++        // Restored after a reset: the process that had a plugin is gone, a new start loads again
++        plgldr_context.plugin_loaded = false;
++        plgldr_context.plugin_process_id = UINT32_MAX;
++        plgldr_context.memory_region = {};
++        plgldr_context.memory_changed_handle = 0;
++        plgldr_context.use_user_load_parameters = false;
+     }
+     void SetEnabled(bool enabled) {
+         plgldr_context.is_enabled = enabled;
+diff --git a/src/core/loader/ncch.cpp b/src/core/loader/ncch.cpp
+--- a/src/core/loader/ncch.cpp
++++ b/src/core/loader/ncch.cpp
+@@ -16,6 +16,7 @@
+ #include "common/swap.h"
+ #include "core/core.h"
+ #include "core/file_sys/ncch_container.h"
++#include "core/file_sys/peel_mods.h"
+ #include "core/file_sys/title_metadata.h"
+ #include "core/hle/kernel/kernel.h"
+ #include "core/hle/kernel/process.h"
+@@ -165,11 +166,32 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
+                 Memory::CITRA_PAGE_SIZE +
+             bss_page_size;
+ 
++        // All that the header maps is there for the patch too, also where a modification has made
++        // a segment larger. It is zero, as .bss.
++        const std::size_t mapped = std::size_t{codeset->DataSegment().offset} +
++                                   codeset->DataSegment().size;
++        const auto fill_up = [&code, mapped] {
++            if (code.size() < mapped && mapped <= Memory::PROCESS_IMAGE_MAX_SIZE) {
++                code.resize(mapped, 0);
++            }
++        };
++        fill_up();
++
+         // Apply patches now that the entire codeset (including .bss) has been allocated
+         const ResultStatus patch_result = overlay_ncch->ApplyCodePatch(code);
+         if (patch_result != ResultStatus::Success && patch_result != ResultStatus::ErrorNotUsed)
+             return patch_result;
+ 
++        // A patch may leave the code shorter or longer than that. What is left over never gets into
++        // the program.
++        fill_up();
++        if (patch_result == ResultStatus::Success && code.size() > mapped &&
++            std::any_of(code.begin() + mapped, code.end(), [](u8 byte) { return byte != 0; })) {
++            LOG_WARNING(Loader, "The patched code is larger than the extended header allows");
++            std::scoped_lock guard(FileSys::PeelMods::lock);
++            FileSys::PeelMods::status.code = PEEL_MOD_CODE_CUT_OFF;
++        }
++
+         codeset->entrypoint = codeset->CodeSegment().addr;
+         codeset->memory = std::move(code);
+ 

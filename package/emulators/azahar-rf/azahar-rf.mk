@@ -1,0 +1,49 @@
+################################################################################
+#
+# azahar-rf
+#
+################################################################################
+
+AZAHAR_RF_VERSION = c6b535df8e9e157a91fa0f82ff7ab5872749cd73
+AZAHAR_RF_SITE = https://github.com/rfandango/azahar-rf.git
+AZAHAR_RF_SITE_METHOD = git
+AZAHAR_RF_GIT_SUBMODULES = YES
+AZAHAR_RF_LICENSE = GPL-3.0
+AZAHAR_RF_SUPPORTS_IN_SOURCE_BUILD = NO
+
+AZAHAR_RF_DEPENDENCIES += host-cmake openal sdl2
+
+AZAHAR_RF_CONF_OPTS += -DCMAKE_BUILD_TYPE=Release
+AZAHAR_RF_CONF_OPTS += -DBUILD_SHARED_LIBS=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_TESTS=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_ROOM=OFF
+AZAHAR_RF_CONF_OPTS += -DCITRA_WARNINGS_AS_ERRORS=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_WEB_SERVICE=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_SOFTWARE_RENDERER=ON
+AZAHAR_RF_CONF_OPTS += -DENABLE_OPENAL=ON
+AZAHAR_RF_CONF_OPTS += -DUSE_SYSTEM_OPENAL=ON
+AZAHAR_RF_CONF_OPTS += -DUSE_SYSTEM_BOOST=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_SDL2=ON
+AZAHAR_RF_CONF_OPTS += -DUSE_SYSTEM_SDL2=ON
+AZAHAR_RF_CONF_OPTS += -DENABLE_LTO=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_QT=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_SDL2_FRONTEND=ON
+AZAHAR_RF_CONF_OPTS += -DENABLE_SSE42=OFF
+AZAHAR_RF_CONF_OPTS += -DENABLE_VULKAN=ON
+# RF's OpenGL renderer no longer builds outside Android
+AZAHAR_RF_CONF_OPTS += -DENABLE_OPENGL=OFF
+
+# vulkan-hpp struct casts vs GCC 14 alias analysis, as in azahar
+AZAHAR_RF_CONF_OPTS += -DCMAKE_C_FLAGS="$(TARGET_CFLAGS) -fno-strict-aliasing"
+AZAHAR_RF_CONF_OPTS += -DCMAKE_CXX_FLAGS="$(TARGET_CXXFLAGS) -fno-strict-aliasing"
+
+AZAHAR_RF_CONF_ENV += PATH=$(HOST_DIR)/bin:$(AZAHAR_RF_CONF_ENV_PATH)
+
+define AZAHAR_RF_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/buildroot-build/bin/Release/azahar \
+		$(TARGET_DIR)/usr/bin/azahar-rf
+	$(INSTALL) -D -m 0644 $(AZAHAR_RF_PKGDIR)/3ds.azahar-rf.keys \
+		$(TARGET_DIR)/usr/share/evmapy/3ds.azahar-rf.keys
+endef
+
+$(eval $(cmake-package))

@@ -1,0 +1,19 @@
+peel3ds: one vs_data block for every stage
+
+The geometry shader always declared the wide member and the vertex shader only
+for a wide top screen; linked programs (PowerVR) fail on the mismatch.
+
+--- a/src/video_core/shader/generator/glsl_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_shader_gen.cpp
+@@ -94,9 +94,8 @@
+ /// another shape is as if there were none, and those kept from before stay good.
+ static std::string VSUniformBlockDef(bool wide) {
+     std::string out{VSUniformBlockHead};
+-    if (wide) {
+-        out += "    vec4 wide;\n";
+-    }
++    // Same members in every stage: a linked program (no separable shaders) rejects a mismatch
++    out += "    vec4 wide;\n";
+     out += VSUniformBlockTail;
+     if (wide) {
+         out += WideFunction;

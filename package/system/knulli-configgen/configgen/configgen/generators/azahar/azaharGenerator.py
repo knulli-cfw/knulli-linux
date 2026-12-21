@@ -32,6 +32,9 @@ def has_vulkan(feature: str) -> bool:
         return False
 
 class AzaharGenerator(Generator):
+    binary = '/usr/bin/azahar'
+    config_home = CONFIGS
+    vulkan_only = False
 
     def getHotkeysContext(self) -> HotkeysContext:
         return {
@@ -41,12 +44,12 @@ class AzaharGenerator(Generator):
 
     # Main entry of the module
     def generate(self, system, rom, playersControllers, metadata, guns, wheels, gameResolution):
-        AzaharGenerator.writeAZAHARConfig(CONFIGS / "azahar-emu" / "sdl2-config.ini", system, playersControllers)
+        AzaharGenerator.writeAZAHARConfig(self.config_home / "azahar-emu" / "sdl2-config.ini", system, playersControllers, self.vulkan_only)
 
-        commandArray = ['/usr/bin/azahar', '--fullscreen', rom]
+        commandArray = [self.binary, '--fullscreen', rom]
 
         return Command.Command(array=commandArray, env={
-            "XDG_CONFIG_HOME": CONFIGS,
+            "XDG_CONFIG_HOME": self.config_home,
             "XDG_DATA_HOME": SAVES / "3ds",
             "XDG_CACHE_HOME": CACHE,
             "HOME": SAVES / "3ds" / "azahar-emu",
@@ -68,7 +71,8 @@ class AzaharGenerator(Generator):
     def writeAZAHARConfig(
         azaharConfigFile: Path,
         system: Emulator,
-        playersControllers: Controllers
+        playersControllers: Controllers,
+        vulkan_only: bool = False
     ) -> None:
         # Pads
         azaharButtons = {
@@ -169,7 +173,9 @@ class AzaharGenerator(Generator):
         azaharConfig.set("Renderer", "use_shader_jit", "1")
 
         # Software, OpenGL (default) or Vulkan
-        if system.isOptSet('azahar_graphics_api'):
+        if vulkan_only:
+            azaharConfig.set("Renderer", "graphics_api", "2")
+        elif system.isOptSet('azahar_graphics_api'):
             azaharConfig.set("Renderer", "graphics_api", system.config["azahar_graphics_api"])
         else:
             azaharConfig.set("Renderer", "graphics_api", "2") # Default to Vulkan, but it will be set to OpenGL if Vulkan is not available
@@ -289,6 +295,12 @@ class AzaharGenerator(Generator):
         return "unknown"
 
 # Language auto setting
+# azahar-rf: Vulkan-only build, own config dir, saves shared with azahar
+class AzaharRfGenerator(AzaharGenerator):
+    binary = '/usr/bin/azahar-rf'
+    config_home = CONFIGS / "azahar-rf"
+    vulkan_only = True
+
 def getAzaharLangFromEnvironment():
     region = { "AUTO": -1, "JPN": 0, "USA": 1, "EUR": 2, "AUS": 3, "CHN": 4, "KOR": 5, "TWN": 6 }
     availableLanguages = {

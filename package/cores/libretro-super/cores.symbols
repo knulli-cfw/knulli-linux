@@ -122,6 +122,7 @@ pce_libretro.so                       BR2_PACKAGE_LIBRETRO_BEETLE_PCE
 pcfx_libretro.so                      BR2_PACKAGE_LIBRETRO_BEETLE_PCFX
 pcsx2_libretro.so                     BR2_PACKAGE_LIBRETRO_PCSX2
 pcsx_rearmed_libretro.so              BR2_PACKAGE_LIBRETRO_PCSX
+peel3ds_libretro.so                   BR2_PACKAGE_LIBRETRO_PEEL3DS
 picodrive_libretro.so                 BR2_PACKAGE_LIBRETRO_PICODRIVE
 play_libretro.so                      BR2_PACKAGE_LIBRETRO_PLAY
 pocketsnes_libretro.so                BR2_PACKAGE_LIBRETRO_POCKETSNES

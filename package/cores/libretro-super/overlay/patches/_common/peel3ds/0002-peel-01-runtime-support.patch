@@ -1,0 +1,1162 @@
+Runtime support shared by the other patches: the public API header, metrics, the
+exit record, load diagnostics and the scope markers of the stall log.
+
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -10,6 +10,12 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <array>
++#include <cerrno>
++#include <cstring>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #ifdef ENABLE_OPENGL
+ #include "common/frame_trace.h"
+@@ -44,6 +50,7 @@
+ #include "common/file_util.h"
+ #include "common/logging/backend.h"
+ #include "common/logging/filter.h"
++#include "common/peel_runtime.h"
+ #include "common/settings.h"
+ #include "common/string_util.h"
+ #include "core/core.h"
+@@ -75,6 +82,7 @@ public:
+ CitraLibRetro* emu_instance;
+ 
+ void retro_init() {
++    Common::PeelExit::Open(std::getenv("PEEL_EXIT_RECORD"));
+     emu_instance = new CitraLibRetro();
+     Common::Log::LibRetroStart(LibRetro::GetLoggingBackend());
+     Common::Log::SetGlobalFilter(emu_instance->log_filter);
+@@ -107,12 +115,92 @@ void retro_deinit() {
+     delete emu_instance;
+ 
+     Common::Log::Stop();
++    Common::PeelExit::Phase(PEEL_PHASE_DEINIT);
+ }
+ 
+ unsigned retro_api_version() {
+     return RETRO_API_VERSION;
+ }
+ 
++/// For peel_exit_reason_v1. Records only: what happens next is up to the caller.
++static void NoteRunError(Core::System::ResultStatus status, const std::string& details) {
++    using Status = Core::System::ResultStatus;
++    const auto category = [&] {
++        switch (status) {
++        case Status::ShutdownRequested:
++            return PEEL_EXIT_GAME_POWER_OFF;
++        case Status::ErrorCoreExceptionRaised:
++            return PEEL_EXIT_GUEST_EXCEPTION;
++        case Status::ErrorSystemFiles:
++        case Status::ErrorShaderCacheCrash:
++            return PEEL_EXIT_WARNING;
++        default:
++            return PEEL_EXIT_CORE_FATAL;
++        }
++    }();
++    Common::PeelExit::record->event_count++;
++    Common::PeelExit::Note(category, static_cast<int>(status), details);
++}
++
++static void NoteLoadError(Core::System::ResultStatus status, const std::string& details = {}) {
++    Common::PeelExit::Note(PEEL_EXIT_LOAD_FAILED, static_cast<int>(status), details);
++}
++
++/// #22: what the game file looks like, as a number for the exit record (peel_diag_stage). Only
++/// headers are read; nothing from the file is kept.
++static u32 DiagnoseGameFile(const std::string& path) {
++    // POSIX calls: libretro's file_stream_transforms.h renames the stdio ones in this file
++    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return PEEL_DIAG_OPEN | (static_cast<u32>(errno & 0xFF) << 16);
++    }
++    const auto read_at = [fd](u64 offset, void* out, std::size_t size) {
++        errno = 0;
++        return ::pread(fd, out, size, static_cast<off_t>(offset)) == static_cast<ssize_t>(size);
++    };
++    const auto io_error = [] {
++        return errno ? PEEL_DIAG_READ | (static_cast<u32>(errno & 0xFF) << 16)
++                     : static_cast<u32>(PEEL_DIAG_SHORT);
++    };
++    struct stat st {};
++    const u64 length = ::fstat(fd, &st) == 0 ? static_cast<u64>(st.st_size) : 0;
++    u32 result = PEEL_DIAG_HEADER_OK;
++    std::array<u8, 0x200> head{};
++    u64 ncch = 0;
++    if (!read_at(0, head.data(), head.size())) {
++        result = io_error();
++    } else if (std::memcmp(head.data() + 0x100, "NCSD", 4) == 0) {
++        u32 offset, size;
++        std::memcpy(&offset, head.data() + 0x120, 4);
++        std::memcpy(&size, head.data() + 0x124, 4);
++        ncch = u64{offset} * 0x200;
++        if (offset == 0 || size == 0 || ncch + u64{size} * 0x200 > length ||
++            !read_at(ncch, head.data(), head.size())) {
++            result = PEEL_DIAG_PARTITION;
++        }
++    } else if (std::memcmp(head.data(), "Z3DS", 4) == 0) {
++        result = PEEL_DIAG_COMPRESSED;
++    } else if (std::memcmp(head.data() + 0x100, "NCCH", 4) != 0) {
++        result = PEEL_DIAG_UNKNOWN_MAGIC;
++    }
++    if (result == PEEL_DIAG_HEADER_OK) {
++        if (std::memcmp(head.data() + 0x100, "NCCH", 4) != 0) {
++            result = PEEL_DIAG_PARTITION;
++        } else if ((head[0x188 + 7] & 0x4) == 0) {
++            result = PEEL_DIAG_CRYPTO_FLAG;
++            u32 exefs;
++            std::memcpy(&exefs, head.data() + 0x1A0, 4);
++            std::array<char, 8> name{};
++            if (exefs != 0 && read_at(ncch + u64{exefs} * 0x200, name.data(), name.size()) &&
++                std::memcmp(name.data(), ".code\0\0\0", 8) == 0) {
++                result |= PEEL_DIAG_PLAIN_CONTENT;
++            }
++        }
++    }
++    ::close(fd);
++    return result;
++}
++
+ /**
+  * Updates Citra's settings with Libretro's.
+  */
+@@ -319,6 +407,7 @@ void retro_run() {
+         if (result != Core::System::ResultStatus::Success) {
+             std::string errorContent = Core::System::GetInstance().GetStatusDetails();
+             std::string msg;
++            NoteRunError(result, errorContent);
+ 
+             switch (result) {
+             case Core::System::ResultStatus::ErrorSystemFiles:
+@@ -458,6 +547,8 @@ static bool do_load_game() {
+ 
+     setup_memory_maps();
+ 
++    Common::PeelExit::record->title_id = program_id;
++    Common::PeelExit::Phase(PEEL_PHASE_RUNNING);
+     return true;
+ }
+ 
+@@ -605,6 +696,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+         FileSys::PeelMods::title = 0;
+     }
+     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
++    Common::PeelExit::Phase(PEEL_PHASE_LOADING);
+ 
+ #if CITRA_ARCH(x86_64) && CITRA_HAS_SSE42
+     if (!Common::GetCPUCaps().sse4_2) {
+@@ -629,6 +721,9 @@ bool retro_load_game(const struct retro_game_info* info) {
+     {
+         auto loader = Loader::GetLoader(LibRetro::settings.file_path);
+         if (!loader) {
++            NoteLoadError(Core::System::ResultStatus::ErrorGetLoader);
++            Common::PeelExit::record->load_diag = DiagnoseGameFile(LibRetro::settings.file_path);
++            LOG_ERROR(Frontend, "game file check: 0x{:x}", Common::PeelExit::record->load_diag);
+             LibRetro::DisplayMessage("Failed to obtain loader for the specified ROM.");
+             return false;
+         }
+@@ -636,19 +731,25 @@ bool retro_load_game(const struct retro_game_info* info) {
+         if (result != Loader::ResultStatus::Success) {
+             switch (result) {
+             case Loader::ResultStatus::ErrorEncrypted:
++                NoteLoadError(Core::System::ResultStatus::ErrorLoader_ErrorEncrypted);
+                 LibRetro::DisplayMessage(
+                     "This ROM is encrypted and must be decrypted before use with Azahar.");
+                 break;
+             case Loader::ResultStatus::ErrorInvalidFormat:
++                NoteLoadError(Core::System::ResultStatus::ErrorLoader_ErrorInvalidFormat);
+                 LibRetro::DisplayMessage("The ROM format is not supported.");
+                 break;
+             case Loader::ResultStatus::ErrorGbaTitle:
++                NoteLoadError(Core::System::ResultStatus::ErrorLoader_ErrorGbaTitle);
+                 LibRetro::DisplayMessage("GBA Virtual Console titles are not supported.");
+                 break;
+             default:
++                NoteLoadError(Core::System::ResultStatus::ErrorLoader);
+                 LibRetro::DisplayMessage("Failed to load ROM metadata.");
+                 break;
+             }
++            Common::PeelExit::record->load_diag = DiagnoseGameFile(LibRetro::settings.file_path);
++            LOG_ERROR(Frontend, "game file check: 0x{:x}", Common::PeelExit::record->load_diag);
+             return false;
+         }
+         // Stash the loader so System::Load can reuse it instead of re-opening
+@@ -759,6 +860,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+ void retro_unload_game() {
+     LOG_DEBUG(Frontend, "Unloading game...");
+     Core::System::GetInstance().Shutdown();
++    Common::PeelExit::Phase(PEEL_PHASE_UNLOADED);
+ }
+ 
+ unsigned retro_get_region() {
+@@ -802,6 +904,7 @@ static bool DrainAsyncOperations(Core::System& system) {
+         }
+         auto result = system.RunLoop();
+         if (result != Core::System::ResultStatus::Success) {
++            NoteRunError(result, system.GetStatusDetails());
+             emu_instance->emu_window->suppressPresentation = false;
+             return false;
+         }
+@@ -874,3 +977,4 @@ size_t retro_get_memory_size(unsigned id) {
+ void retro_cheat_reset() {}
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code) {}
++#include "peel_metrics.inc"
+diff --git a/src/citra_libretro/peel_api.h b/src/citra_libretro/peel_api.h
+new file mode 100644
+--- /dev/null
++++ b/src/citra_libretro/peel_api.h
+@@ -0,0 +1,361 @@
++// Copyright 2026 Peel 3DS contributors, based on Azahar Emulator Project
++// Licensed under GPLv3 or any later version
++// Refer to the LICENSE.txt file included.
++
++// C interface of azahar_libretro.so beside libretro: installed titles, live counters and the
++// reason of an exit. Every function is found with dlsym and never throws. Every struct starts
++// with its size: the caller sets it to sizeof(its own struct) and gets at most that much, so a
++// newer core works with an older caller and the other way round.
++
++#ifndef PEEL_API_H
++#define PEEL_API_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* ---- Titles. One worker process only, never in the process that runs a game. ---- */
++
++enum peel_status {
++    PEEL_OK = 0,
++    PEEL_NOT_FOUND = 1,           /* the file or the save directory is not there */
++    PEEL_IO = 2,                  /* reading failed */
++    PEEL_NOT_CIA = 3,             /* no CIA, or its header or TMD makes no sense */
++    PEEL_TRUNCATED = 4,           /* the file is shorter than its header says */
++    PEEL_ENCRYPTED_TITLE_KEY = 5, /* contents encrypted with the title key */
++    PEEL_ENCRYPTED_NCCH = 6,      /* contents with NCCH encryption */
++    PEEL_UNSUPPORTED = 7,         /* system, TWL, download play, or contents that are no NCCH */
++    PEEL_NO_SPACE = 8,
++    PEEL_BUSY = 9,                /* a game runs, or another process holds the lock */
++    PEEL_CANCELLED = 10,
++    PEEL_HASH_MISMATCH = 11,      /* a content differs from the SHA-256 in the TMD */
++    PEEL_WRITE = 12,              /* writing, syncing or renaming failed */
++    PEEL_NOT_INSTALLED = 13,
++    PEEL_INTERNAL = 14,
++    PEEL_INCOMPLETE = 15,         /* required contents are missing */
++    PEEL_BAD_ARGUMENT = 16        /* also: no session open */
++};
++
++enum peel_kind { PEEL_KIND_APP = 1, PEEL_KIND_DEMO = 2, PEEL_KIND_UPDATE = 3, PEEL_KIND_DLC = 4 };
++
++/* Install flags are reserved. Pass zero. SHA-256 checks are mandatory. */
++
++struct peel_cia_info {
++    uint32_t size;
++    int32_t language; /* in: SMDH title slot 0-15 wanted for `name` (1 English, 7 Korean) */
++    uint64_t title_id;
++    uint32_t kind;
++    uint32_t version;
++    uint32_t content_count; /* in the TMD */
++    uint32_t present_count; /* in this file */
++    uint64_t content_bytes; /* of the contents in this file */
++    uint64_t needed_bytes;  /* free space an install asks for, clusters and reserve included */
++    uint64_t free_bytes;    /* 0 without a session */
++    uint32_t installed;     /* 1 if a version of this title is installed (needs a session) */
++    uint32_t installed_version;
++    uint32_t region_mask; /* of the SMDH, 0 unknown, 0x7fffffff all */
++    uint32_t ticket_ok;   /* 0: the ticket is unusable and will be left out */
++    char product_code[24];
++    char name[256]; /* UTF-8, may be empty */
++};
++
++struct peel_title {
++    uint32_t size;
++    uint32_t kind;
++    uint64_t title_id;
++    uint64_t bytes; /* of the content files there are */
++    uint32_t version;
++    uint32_t complete;         /* 1: all required contents are there with the right size */
++    uint32_t content_count;    /* in the TMD */
++    uint32_t present_count;    /* on the card */
++    uint32_t base_installed;   /* update, DLC: the application is installed as a title as well */
++    uint32_t has_update;       /* application */
++    uint32_t update_version;   /* application */
++    uint32_t dlc_contents;     /* application: DLC contents on the card, without its index 0 */
++    uint32_t has_save;         /* application: there is a save data directory */
++    uint32_t region_mask;
++    char product_code[24];
++    char name[256]; /* UTF-8. Update, DLC: of the application if known. May be empty */
++};
++
++/* Sets the paths (save_dir is PEEL_SAVE; "Azahar/" is added), takes the lock and finishes or
++ * undoes what an interrupted install or removal left behind. Call it before every launch too. */
++int peel_titles_open_v1(const char* save_dir);
++void peel_titles_close_v1(void);
++
++/* Writes nothing. `out` is filled as far as the file could be read, whatever is returned. */
++int peel_cia_inspect_v1(const char* path, struct peel_cia_info* out);
++
++/* PEEL_OK only once the title is committed. Until then the installed version is untouched.
++ * progress(ctx, done, total): non-zero cancels. done == total is reported after the commit. */
++int peel_cia_install_v1(const char* path, int flags,
++                        int (*progress)(void* ctx, uint64_t done, uint64_t total), void* ctx);
++
++/* item(ctx, title) for each title, by title ID; non-zero stops (and is still PEEL_OK). */
++int peel_titles_list_v1(int (*item)(void* ctx, const struct peel_title* title), void* ctx,
++                        int smdh_language);
++
++/* The file to launch an application or demo with. Use it unchanged: another spelling of the same
++ * path makes the core take the title for a game card. */
++int peel_title_path_v1(uint64_t title_id, char* out, size_t size);
++
++/* Removes this one title (and its ticket). Save data, updates and DLC stay. */
++int peel_title_remove_v1(uint64_t title_id);
++
++/* ---- Live counters. Between retro_run calls, on the thread that calls retro_run. ---- */
++
++#define PEEL_METRICS_VERSION 1
++
++/* Totals since the core was loaded; they only grow, also over a save state load or a new
++ * renderer. Take the difference of two calls. */
++struct peel_metrics {
++    uint32_t size;
++    uint32_t version;
++    uint64_t host_us;       /* CLOCK_MONOTONIC now */
++    uint64_t system_frames; /* emulated VBlanks; speed = VBlanks / (seconds * 59.83) */
++    uint64_t game_frames;   /* frames the game has made */
++    uint64_t shader_waits;  /* draws that waited for their program */
++    uint64_t shader_blocked_us;
++    uint64_t shader_worst_us;       /* the longest wait so far */
++    uint64_t shader_waits_over_16ms;
++    uint64_t shader_skipped_draws;  /* left out as their program was not there */
++    uint64_t shader_general_draws;  /* drawn with a stand-in */
++    uint64_t shader_general_waits;  /* waits for a stand-in */
++    uint64_t shader_shared_draws;   /* drawn with the program of another configuration */
++    uint64_t shader_ahead_queued;   /* programs asked for ahead of their draw */
++    uint64_t programs_made;         /* made by the compiler threads */
++    uint64_t programs_evicted;
++    uint64_t bottom_checks;         /* presentations whose lower screen could be kept */
++    uint64_t bottom_reused;         /* and was */
++    uint64_t renderers;             /* renderers made */
++    uint32_t programs_live;         /* as of the last frame */
++    uint32_t async_mode;            /* AZAHAR_GL_ASYNC_SHADERS in effect */
++    uint32_t mem_available_kb;
++    uint32_t swap_free_kb;
++    uint32_t rss_kb;
++    uint32_t reserved;
++};
++
++/* 0, or PEEL_BAD_ARGUMENT. Reads two files in /proc: call it about once a second. */
++int peel_metrics_v1(struct peel_metrics* out);
++
++/* ---- Where rendering waits, and render targets drawn at half size ---- */
++
++#define PEEL_RENDER_METRICS_VERSION 1
++
++/* Totals since the core was loaded; they only grow. The first 32 bytes are the part that was
++ * agreed on first; later versions only add fields at the end. Times are in microseconds and are
++ * the time a thread of the core stood still, which is not the time the GPU needed. The waits of
++ * different threads overlap, so a sum over a second can be more than a second. */
++struct peel_render_metrics {
++    uint32_t size;
++    uint32_t version;
++    uint64_t wait_us; /* waits for the GPU: present_wait + readback + stream_wait + behind_wait */
++    uint64_t scaled;  /* images of a render target drawn at half size */
++    uint64_t defects; /* ... that were then used at full size: lines are missing in them */
++
++    uint64_t presents;         /* retro_run calls that had an image to show */
++    uint64_t presents_late;    /* ... whose image the GPU had not finished: the last one again */
++    uint64_t present_waits;    /* ... that waited for it (emulation thread) */
++    uint64_t present_wait_us;
++    uint64_t readbacks;        /* pixels read back to guest memory (decoder thread) */
++    uint64_t readback_us;
++    uint64_t stream_waits;     /* stream buffers the GPU still read (decoder thread) */
++    uint64_t stream_wait_us;
++    uint64_t behind_waits;     /* an image more ahead of the GPU than allowed (decoder thread) */
++    uint64_t behind_wait_us;
++    uint64_t decoder_waits;    /* the emulation thread waited for the decoder thread */
++    uint64_t decoder_wait_us;  /* (not in wait_us: CPU work, and the GPU waits above) */
++    uint64_t images_drawn;     /* by the game's top screen; 0 without PEEL_GL_FRAMESKIP */
++    uint64_t images_skipped;
++    uint64_t unscaled;         /* images of targets that could be halved drawn at full size */
++    uint64_t texels_saved;     /* guest pixels not drawn because of `scaled` */
++    uint64_t checks;           /* pictures looked at, see PEEL_RENDER_CHECK in API.md; else 0 */
++    uint64_t check_doubled;    /* ... in which every second line repeats the one before */
++    uint64_t check_us;         /* what looking cost the threads of the core */
++
++    /* Only read if `size` reaches here. GPU time of this process, from the kernel. Stays 0 with
++     * gpu_valid 0 unless somebody has switched the kernel's job timing on; the core never does. */
++    uint64_t gpu_fragment_us;
++    uint64_t gpu_vertex_us;
++    uint32_t gpu_mhz;          /* clock as of the last job; 0: not known */
++    uint32_t gpu_valid;
++};
++
++/* 0, or PEEL_BAD_ARGUMENT (and nothing is written). Any size from 8 bytes on; `size` comes back
++ * as the number of bytes written. Same thread and times as peel_metrics_v1. */
++int peel_render_metrics_v1(struct peel_render_metrics* out);
++
++/* ---- Modifications ---- */
++
++#define PEEL_MOD_STATUS_VERSION 1
++
++enum peel_mod_selection { PEEL_MOD_UNKNOWN = 0, PEEL_MOD_LEGACY = 1, PEEL_MOD_OFF = 2, PEEL_MOD_PROFILE = 3 };
++
++enum peel_mod_header {
++    PEEL_MOD_HEADER_NONE = 0,        /* no file: the header of the title itself */
++    PEEL_MOD_HEADER_APPLIED = 1,
++    /* From here on only for a profile, and the title is not started */
++    PEEL_MOD_HEADER_NOT_A_FILE = 2,  /* a link, a directory, ... */
++    PEEL_MOD_HEADER_UNREADABLE = 3,
++    PEEL_MOD_HEADER_BAD_SIZE = 4,    /* neither 1024 nor 2048 bytes */
++    PEEL_MOD_HEADER_BAD_CONTENT = 5, /* damaged or encrypted */
++    PEEL_MOD_HEADER_OTHER_TITLE = 6
++};
++
++enum peel_mod_source {
++    PEEL_MOD_FROM_NOWHERE = 0,
++    PEEL_MOD_FROM_PROFILE = 1,       /* exheader.bin in the folder of the profile */
++    PEEL_MOD_FROM_LEGACY_FOLDER = 2, /* exheader.bin in the folder of the title */
++    PEEL_MOD_FROM_BESIDE_ROM = 3     /* <file>.exheader */
++};
++
++enum peel_mod_code {
++    PEEL_MOD_CODE_NONE = 0, /* no patch */
++    PEEL_MOD_CODE_APPLIED = 1,
++    PEEL_MOD_CODE_CUT_OFF = 2, /* applied, but the program is larger than its header allows: the
++                                  exheader.bin that belongs to the patch is missing. Started. */
++    /* From here on the title is not started */
++    PEEL_MOD_CODE_BAD_FORMAT = 3,
++    PEEL_MOD_CODE_OTHER_SOURCE = 4, /* made for another version of the title */
++    PEEL_MOD_CODE_FAILED = 5
++};
++
++struct peel_mod_status {
++    uint32_t size;
++    uint32_t version;
++    uint64_t title_id; /* whose folder of modifications it is */
++    uint32_t selection;
++    uint32_t header;
++    uint32_t header_source;
++    uint32_t code;
++    char profile[104]; /* name of the folder, for PEEL_MOD_PROFILE */
++};
++
++/* What the last start of a title did, also after one that failed. Since retro_load_game all 0
++ * until the program is loaded. 0, or PEEL_BAD_ARGUMENT. Any thread. */
++int peel_mod_status_v1(struct peel_mod_status* out);
++
++/* ---- 3GX plugin (r30) ---- */
++
++#define PEEL_PLUGIN_STATUS_VERSION 1
++
++enum peel_plugin_state { PEEL_PLUGIN_OFF = 0, PEEL_PLUGIN_PENDING = 1, PEEL_PLUGIN_LOADED = 2,
++                         PEEL_PLUGIN_FAILED = 3 };
++
++enum peel_plugin_reason {
++    PEEL_PLUGIN_OK = 0,
++    PEEL_PLUGIN_NOT_FOUND = 1,
++    PEEL_PLUGIN_NOT_A_FILE = 2,     /* a link, a folder, a device */
++    PEEL_PLUGIN_UNREADABLE = 3,
++    PEEL_PLUGIN_TOO_LARGE = 4,      /* file over 16 MiB, or a section over 5 MiB */
++    PEEL_PLUGIN_NOT_3GX = 5,        /* wrong magic: no 3GX, or older than 3GX$0002 */
++    PEEL_PLUGIN_CONSOLE_ONLY = 6,
++    PEEL_PLUGIN_OTHER_TITLE = 7,    /* not in the file's list of titles */
++    PEEL_PLUGIN_DAMAGED = 8,
++    PEEL_PLUGIN_NO_LOADER_FUNCTION = 9,
++    PEEL_PLUGIN_NO_MEMORY = 10,     /* no room in the emulated console */
++    PEEL_PLUGIN_BAD_PATH = 11,      /* PEEL_3GX relative, too long or with control characters */
++    PEEL_PLUGIN_HOMEBREW = 12,
++    PEEL_PLUGIN_CHECKSUM = 13       /* the plugin's start code rejected it: the game is ended */
++};
++
++struct peel_plugin_status {
++    uint32_t size;
++    uint32_t version;
++    uint64_t title_id;       /* the title the selection was for (as peel_mod_status) */
++    uint32_t state;
++    uint32_t reason;         /* for PEEL_PLUGIN_FAILED */
++    uint32_t active;         /* plugin code runs in the game now (also one from a save state) */
++    uint32_t active_matches; /* what runs now is the file PEEL_3GX names */
++    uint32_t plugin_version;
++    uint32_t targets;        /* titles the file lists; 0 = any */
++    char name[64];           /* from the file: plain text only */
++    char author[64];
++    char active_path[256];
++};
++
++/* The 3GX plugin of the last retro_load_game and what runs now. 0, or PEEL_BAD_ARGUMENT. Any
++ * thread. Settled once the game is loaded (after the first retro_run with a HW renderer). */
++int peel_plugin_status_v1(struct peel_plugin_status* out);
++
++/* ---- Why the core stopped ---- */
++
++#define PEEL_EXIT_MAGIC 0x584c4550u /* "PELX" */
++#define PEEL_EXIT_VERSION 1
++#define PEEL_EXIT_FILE_SIZE 4096
++
++enum peel_exit_phase {
++    PEEL_PHASE_NONE = 0,
++    PEEL_PHASE_INIT = 1,    /* retro_init */
++    PEEL_PHASE_LOADING = 2, /* retro_load_game */
++    PEEL_PHASE_RUNNING = 3, /* the game is loaded */
++    PEEL_PHASE_UNLOADED = 4,/* retro_unload_game has returned */
++    PEEL_PHASE_DEINIT = 5   /* retro_deinit has returned: an orderly exit */
++};
++
++enum peel_exit_category {
++    PEEL_EXIT_NONE = 0,
++    PEEL_EXIT_WARNING = 1,         /* a RunLoop error the emulation goes on after */
++    PEEL_EXIT_LOAD_FAILED = 2,
++    PEEL_EXIT_GAME_POWER_OFF = 3,  /* the game asked to be shut down */
++    PEEL_EXIT_GUEST_EXCEPTION = 4, /* the emulated processor crashed */
++    PEEL_EXIT_CORE_FATAL = 5,
++    PEEL_EXIT_ASSERT = 6           /* ASSERT or UNREACHABLE: the process dies of SIGTRAP */
++};
++
++/* The first bytes of the file PEEL_EXIT_RECORD names (4096 bytes, the rest is 0; not written
++ * without that variable). Little-endian, no padding, 504 bytes. */
++struct peel_exit {
++    uint32_t size;
++    uint32_t version;
++    uint32_t magic;
++    uint32_t pid;
++    uint32_t phase;
++    uint32_t category;    /* the gravest so far */
++    int32_t core_status;  /* Core::System::ResultStatus of it */
++    uint32_t event_count; /* RunLoop errors */
++    uint64_t title_id;
++    uint64_t start_time; /* seconds, CLOCK_REALTIME */
++    uint64_t event_time;
++    uint32_t line; /* ASSERT */
++    uint32_t load_diag; /* r30: what the game file looked like when retro_load_game refused it
++                           (PEEL_DIAG_*); 0 = not looked at. Was `reserved` (always 0) */
++    char file[96];
++    char function[96];
++    char detail[248]; /* text, always ends with 0 */
++};
++
++/* load_diag: bits 0-7 stage, bit 8 the content looks unencrypted, bits 16-23 errno */
++enum peel_diag_stage {
++    PEEL_DIAG_NONE = 0,
++    PEEL_DIAG_OPEN = 1,          /* the file could not be opened (errno in bits 16-23) */
++    PEEL_DIAG_SHORT = 2,         /* shorter than a header */
++    PEEL_DIAG_UNKNOWN_MAGIC = 3, /* neither NCSD (.3ds/.cci) nor NCCH (.cxi) */
++    PEEL_DIAG_PARTITION = 4,     /* NCSD: the first partition is empty or outside the file */
++    PEEL_DIAG_CRYPTO_FLAG = 5,   /* NCCH says it is encrypted (no NoCrypto flag) */
++    PEEL_DIAG_HEADER_OK = 6,     /* the header looks fine: the loader refused for another reason */
++    PEEL_DIAG_COMPRESSED = 7,    /* a compressed container (.zcci, .zcxi): not looked into */
++    PEEL_DIAG_READ = 8           /* reading failed in the middle (errno in bits 16-23) */
++};
++#define PEEL_DIAG_PLAIN_CONTENT 0x100u /* with stage 5: the ExeFS reads as plain text */
++
++/* A copy of the record as it is now. 0, or PEEL_BAD_ARGUMENT. */
++int peel_exit_reason_v1(struct peel_exit* out);
++
++/* ---- Stalls ---- */
++
++/* The last "peel-stall v1" line the core logged since retro_load_game (PEEL_STALL_LOG_S),
++ * with " end=<s>s" added once that stall is over. Always ends with 0,
++ * cut to `size`. PEEL_OK, PEEL_NOT_FOUND (none, or the log is off; `out` is ""), or
++ * PEEL_BAD_ARGUMENT. Any thread, also while retro_run hangs; still there after unload. */
++int peel_stall_report_v1(char* out, size_t size);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/citra_libretro/peel_metrics.inc b/src/citra_libretro/peel_metrics.inc
+new file mode 100644
+--- /dev/null
++++ b/src/citra_libretro/peel_metrics.inc
+@@ -0,0 +1,189 @@
++// Copyright 2026 Peel 3DS contributors, based on Azahar Emulator Project
++// Licensed under GPLv3 or any later version
++// Refer to the LICENSE.txt file included.
++
++// Included at the end of citra_libretro.cpp: peel_metrics_v1 and peel_exit_reason_v1 (see
++// peel_api.h). The numbers and the record are kept in common/peel_runtime.h.
++
++#include <cinttypes>
++#include <fcntl.h>
++#include <unistd.h>
++#include "citra_libretro/peel_api.h"
++#include "common/peel_runtime.h"
++
++extern "C" int peel_metrics_v1(struct peel_metrics* out) {
++    if (!out || out->size < 2 * sizeof(u32)) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    namespace M = Common::PeelMetrics;
++    const auto& c = M::counters;
++    peel_metrics now{};
++    now.size = std::min<u32>(out->size, sizeof(now));
++    now.version = PEEL_METRICS_VERSION;
++    now.host_us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
++                                       std::chrono::steady_clock::now().time_since_epoch())
++                                       .count());
++    now.system_frames = c[M::SystemFrames];
++    now.game_frames = c[M::GameFrames];
++    now.shader_waits = c[M::ShaderWaits];
++    now.shader_blocked_us = c[M::ShaderBlockedUs];
++    now.shader_worst_us = c[M::ShaderWorstUs];
++    now.shader_waits_over_16ms = c[M::ShaderLongWaits];
++    now.shader_skipped_draws = c[M::ShaderSkipped];
++    now.shader_general_draws = c[M::ShaderGeneralDraws];
++    now.shader_general_waits = c[M::ShaderGeneralWaits];
++    now.shader_shared_draws = c[M::ShaderSharedDraws];
++    now.shader_ahead_queued = c[M::ShaderAheadQueued];
++    now.programs_made = c[M::ProgramsMade];
++    now.programs_evicted = c[M::ProgramsEvicted];
++    now.bottom_checks = c[M::BottomChecks];
++    now.bottom_reused = c[M::BottomReused];
++    now.renderers = c[M::Renderers];
++    now.programs_live = static_cast<u32>(c[M::ProgramsLive]);
++    now.async_mode = static_cast<u32>(c[M::AsyncMode]);
++
++    const auto read = [](const char* path, std::span<char> text) {
++        const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
++        const ssize_t got = fd < 0 ? 0 : ::read(fd, text.data(), text.size() - 1);
++        if (fd >= 0) {
++            ::close(fd);
++        }
++        text[static_cast<std::size_t>(std::max<ssize_t>(got, 0))] = '\0';
++    };
++    std::array<char, 2048> text;
++    read("/proc/meminfo", text);
++    const auto field = [&](const char* name) {
++        const char* const at = std::strstr(text.data(), name);
++        return at ? static_cast<u32>(std::strtoul(at + std::strlen(name), nullptr, 10)) : 0u;
++    };
++    now.mem_available_kb = field("MemAvailable:");
++    now.swap_free_kb = field("SwapFree:");
++    read("/proc/self/statm", text);
++    if (const char* const resident = std::strchr(text.data(), ' ')) {
++        now.rss_kb = static_cast<u32>(std::strtoul(resident, nullptr, 10) *
++                                      (static_cast<unsigned long>(::sysconf(_SC_PAGESIZE)) / 1024));
++    }
++    std::memcpy(out, &now, now.size);
++    return PEEL_OK;
++}
++
++namespace {
++
++/// GPU time of this process as the kernel counts it, from the fdinfo of its DRM file
++void ReadGpuTime(peel_render_metrics& now) {
++    static int drm_fd = -1; // (the one thread of peel_render_metrics_v1)
++    std::array<char, 1024> text;
++    const auto read = [&]() -> bool {
++        char path[40];
++        std::snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", drm_fd);
++        const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
++        if (fd < 0) {
++            return false;
++        }
++        const ssize_t got = ::read(fd, text.data(), text.size() - 1);
++        ::close(fd);
++        text[static_cast<std::size_t>(std::max<ssize_t>(got, 0))] = '\0';
++        return std::strstr(text.data(), "drm-engine-fragment:") != nullptr;
++    };
++    if (drm_fd < 0 || !read()) {
++        // The render node Mesa has open: a low number, opened with the context
++        drm_fd = 0;
++        while (drm_fd < 64 && !read()) {
++            ++drm_fd;
++        }
++        if (drm_fd == 64) {
++            drm_fd = -1;
++            return;
++        }
++    }
++    const auto field = [&](const char* name) -> u64 {
++        const char* const at = std::strstr(text.data(), name);
++        return at ? std::strtoull(at + std::strlen(name), nullptr, 10) : 0;
++    };
++    now.gpu_fragment_us = field("drm-engine-fragment:") / 1000;
++    now.gpu_vertex_us = field("drm-engine-vertex-tiler:") / 1000;
++    now.gpu_mhz = static_cast<u32>(field("drm-curfreq-fragment:") / 1000000);
++    now.gpu_valid = now.gpu_fragment_us != 0;
++}
++
++} // namespace
++
++extern "C" int peel_render_metrics_v1(struct peel_render_metrics* out) {
++    if (!out || out->size < 2 * sizeof(u32)) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    namespace M = Common::PeelMetrics;
++    const auto& c = M::counters;
++    peel_render_metrics now{};
++    now.size = std::min<u32>(out->size, sizeof(now));
++    now.version = PEEL_RENDER_METRICS_VERSION;
++    now.scaled = c[M::HalfPasses];
++    now.defects = c[M::HalfDefects];
++    now.presents = c[M::Presents];
++    now.presents_late = c[M::PresentLate];
++    now.present_waits = c[M::PresentWaits];
++    now.present_wait_us = c[M::PresentWaitUs];
++    now.readbacks = c[M::Readbacks];
++    now.readback_us = c[M::ReadbackUs];
++    now.stream_waits = c[M::StreamWaits];
++    now.stream_wait_us = c[M::StreamWaitUs];
++    now.behind_waits = c[M::BehindWaits];
++    now.behind_wait_us = c[M::BehindWaitUs];
++    now.wait_us =
++        now.present_wait_us + now.readback_us + now.stream_wait_us + now.behind_wait_us;
++    now.decoder_waits = c[M::DecoderWaits];
++    now.decoder_wait_us = c[M::DecoderWaitUs];
++    now.images_drawn = c[M::ImagesDrawn];
++    now.images_skipped = c[M::ImagesSkipped];
++    now.unscaled = c[M::HalfPassesFull];
++    now.texels_saved = c[M::HalfTexelsSaved];
++    now.checks = c[M::Checks];
++    now.check_doubled = c[M::ChecksDoubled];
++    now.check_us = c[M::CheckUs];
++    if (now.size > offsetof(peel_render_metrics, gpu_fragment_us)) {
++        ReadGpuTime(now);
++    }
++    std::memcpy(out, &now, now.size);
++    return PEEL_OK;
++}
++
++extern "C" int peel_mod_status_v1(struct peel_mod_status* out) {
++    if (out == nullptr || out->size < sizeof(u32) * 2) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    peel_mod_status now;
++    {
++        std::scoped_lock guard(FileSys::PeelMods::lock);
++        now = FileSys::PeelMods::started;
++    }
++    now.size = std::min<u32>(out->size, sizeof(now));
++    now.version = PEEL_MOD_STATUS_VERSION;
++    std::memcpy(out, &now, now.size);
++    return PEEL_OK;
++}
++
++extern "C" int peel_plugin_status_v1(struct peel_plugin_status* out) {
++    if (out == nullptr || out->size < sizeof(u32) * 2) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    peel_plugin_status now;
++    {
++        std::scoped_lock guard(FileSys::PeelPlugin::lock);
++        now = FileSys::PeelPlugin::status;
++    }
++    now.size = std::min<u32>(out->size, sizeof(now));
++    now.version = PEEL_PLUGIN_STATUS_VERSION;
++    std::memcpy(out, &now, now.size);
++    return PEEL_OK;
++}
++
++extern "C" int peel_exit_reason_v1(struct peel_exit* out) {
++    if (!out || out->size < 2 * sizeof(u32)) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    peel_exit now = *Common::PeelExit::record;
++    now.version = PEEL_EXIT_VERSION;
++    now.size = std::min<u32>(out->size, sizeof(now));
++    std::memcpy(out, &now, now.size);
++    return PEEL_OK;
++}
+diff --git a/src/common/logging/backend.cpp b/src/common/logging/backend.cpp
+--- a/src/common/logging/backend.cpp
++++ b/src/common/logging/backend.cpp
+@@ -36,6 +36,7 @@
+ #include "common/logging/log.h"
+ #include "common/logging/log_entry.h"
+ #include "common/logging/text_formatter.h"
++#include "common/peel_runtime.h"
+ #include "common/polyfill_thread.h"
+ #include "common/settings.h"
+ #include "common/string_util.h"
+@@ -814,9 +815,29 @@ void SetColorConsoleBackendEnabled(bool enabled) {
+     Impl::Instance().SetColorConsoleBackendEnabled(enabled);
+ }
+ 
++/// ASSERT and UNREACHABLE (common/assert.h) end the process right after their message: the exit
++/// record gets the place first, and the text as far as it can still be put together.
++static void NoteAssert(const char* filename, unsigned int line_num, const char* function,
++                       fmt::string_view format, const fmt::format_args& args) {
++    const std::string_view text{format.data(), format.size()};
++    if (!text.starts_with("Assertion Failed!") && !text.starts_with("Unreachable code!")) {
++        return;
++    }
++    const bool first = !PeelExit::asserted.test();
++    // (The macros log from a lambda, whose name says nothing)
++    PeelExit::Assert(filename, line_num,
++                     std::string_view{function} == "operator()" ? "" : function);
++    if (first) {
++        PeelExit::Text(PeelExit::record->detail, fmt::vformat(format, args));
++    }
++}
++
+ void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename,
+                        unsigned int line_num, const char* function, fmt::string_view format,
+                        const fmt::format_args& args) {
++    if (log_level == Level::Critical && log_class == Class::Debug) [[unlikely]] {
++        NoteAssert(filename, line_num, function, format, args);
++    }
+     if (initialization_in_progress_suppress_logging && log_level < Level::Critical) [[unlikely]] {
+         return;
+     }
+diff --git a/src/common/peel_runtime.h b/src/common/peel_runtime.h
+new file mode 100644
+--- /dev/null
++++ b/src/common/peel_runtime.h
+@@ -0,0 +1,186 @@
++// Copyright 2026 Peel 3DS contributors, based on Azahar Emulator Project
++// Licensed under GPLv3 or any later version
++// Refer to the LICENSE.txt file included.
++
++#pragma once
++
++// What peel_metrics_v1 and peel_exit_reason_v1 (citra_libretro/peel_api.h) read. Kept outside of
++// the objects it is about, which a save state load makes anew, and readable from any thread.
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstddef>
++#include <cstring>
++#include <ctime>
++#include <string_view>
++#if defined(__linux__)
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++#include "citra_libretro/peel_api.h"
++#include "common/common_types.h"
++#include "common/peel_stall.h" // (the stall markers, for every user of the counters)
++
++#if defined(__GNUC__)
++#define PEEL_LOCAL [[gnu::visibility("hidden")]]
++#else
++#define PEEL_LOCAL
++#endif
++
++namespace Common::PeelMetrics {
++
++enum Counter : std::size_t {
++    SystemFrames,
++    GameFrames,
++    ShaderWaits,
++    ShaderBlockedUs,
++    ShaderWorstUs,
++    ShaderLongWaits,
++    ShaderSkipped,
++    ShaderGeneralDraws,
++    ShaderGeneralWaits,
++    ShaderSharedDraws,
++    ShaderAheadQueued,
++    ProgramsMade,
++    ProgramsEvicted,
++    BottomChecks,
++    BottomReused,
++    Renderers,
++    // peel_render_metrics_v1
++    PresentWaits,   // (emulation thread) an image the host GPU had not finished was waited for
++    PresentWaitUs,
++    PresentLate,    // ... was left, the one before shown again
++    Presents,
++    DecoderWaits,   // (emulation thread) waited for the thread that carries out GPU commands
++    DecoderWaitUs,
++    Readbacks,      // (decoder) pixels read back from the host GPU
++    ReadbackUs,
++    StreamWaits,    // (decoder) a part of a streaming buffer the host GPU still read
++    StreamWaitUs,
++    BehindWaits,    // (decoder) more than one image ahead of the host GPU
++    BehindWaitUs,
++    ImagesDrawn,    // (decoder) with PEEL_GL_FRAMESKIP
++    ImagesSkipped,
++    HalfPasses,     // (decoder) see DownscaledTarget
++    HalfPassesFull,
++    HalfDefects,
++    HalfTexelsSaved,
++    Checks, // (decoder) PEEL_RENDER_CHECK
++    ChecksDoubled,
++    CheckUs,
++    ProgramsLive, // (as it is now, not a total)
++    AsyncMode,
++    Count,
++};
++
++PEEL_LOCAL inline constinit std::atomic<u64> counters[Count]{};
++
++/// Each counter has one thread that writes it, so this is a plain load and store
++inline void Set(Counter counter, u64 value) {
++    counters[counter].store(value, std::memory_order_relaxed);
++}
++inline void Add(Counter counter, u64 amount = 1) {
++    Set(counter, counters[counter].load(std::memory_order_relaxed) + amount);
++}
++inline void Max(Counter counter, u64 value) {
++    if (value > counters[counter].load(std::memory_order_relaxed)) {
++        Set(counter, value);
++    }
++}
++
++/// Adds the time it lives for to one counter, and one to another
++class Timed {
++public:
++    Timed(Counter times_, Counter us_)
++        : times{times_}, us{us_}, start{std::chrono::steady_clock::now()} {}
++    ~Timed() {
++        Add(times);
++        Add(us, static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
++                                     std::chrono::steady_clock::now() - start)
++                                     .count()));
++    }
++    Timed(const Timed&) = delete;
++    Timed& operator=(const Timed&) = delete;
++
++private:
++    Counter times;
++    Counter us;
++    std::chrono::steady_clock::time_point start;
++};
++
++} // namespace Common::PeelMetrics
++
++namespace Common::PeelExit {
++
++PEEL_LOCAL inline constinit peel_exit local{};
++/// Where the reason is written: `local`, or the file of PEEL_EXIT_RECORD, shared with the page
++/// cache. What is stored there outlives the process, however it ends; no call is needed.
++PEEL_LOCAL inline constinit peel_exit* record = &local;
++PEEL_LOCAL inline constinit std::atomic_flag asserted{};
++
++template <std::size_t N>
++inline void Text(char (&out)[N], std::string_view text) {
++    const std::size_t size = std::min(text.size(), N - 1);
++    std::memcpy(out, text.data(), size);
++    std::memset(out + size, 0, N - size);
++}
++
++/// From retro_init. Never fails: without the file the record is in memory only.
++inline void Open([[maybe_unused]] const char* path) {
++    record = &local;
++#if defined(__linux__)
++    if (path != nullptr && *path != '\0') {
++        const int fd = ::open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
++        static constexpr char zero[PEEL_EXIT_FILE_SIZE]{};
++        // (Written, not just made longer: a store into a hole of a full card is a SIGBUS)
++        if (fd >= 0 && ::pwrite(fd, zero, sizeof(zero), 0) == static_cast<ssize_t>(sizeof(zero))) {
++            void* const page =
++                ::mmap(nullptr, sizeof(zero), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++            if (page != MAP_FAILED) {
++                record = static_cast<peel_exit*>(page);
++            }
++        }
++        if (fd >= 0) {
++            ::close(fd);
++        }
++    }
++    record->pid = static_cast<u32>(::getpid());
++#endif
++    record->size = sizeof(peel_exit);
++    record->version = PEEL_EXIT_VERSION;
++    record->magic = PEEL_EXIT_MAGIC;
++    record->start_time = static_cast<u64>(std::time(nullptr));
++    record->phase = PEEL_PHASE_INIT;
++}
++
++inline void Phase(peel_exit_phase phase) {
++    record->phase = phase;
++}
++
++/// Keeps the gravest, and of equals the last
++inline void Note(peel_exit_category category, int status, std::string_view detail) {
++    if (asserted.test(std::memory_order_relaxed) || record->category > static_cast<u32>(category)) {
++        return;
++    }
++    record->category = category;
++    record->core_status = status;
++    record->event_time = static_cast<u64>(std::time(nullptr));
++    Text(record->detail, detail);
++}
++
++/// The first ASSERT or UNREACHABLE: stores only, so it can be called from anywhere
++inline void Assert(const char* file, u32 line, const char* function) {
++    if (asserted.test_and_set()) {
++        return;
++    }
++    record->category = PEEL_EXIT_ASSERT;
++    record->event_time = static_cast<u64>(std::time(nullptr));
++    record->line = line;
++    Text(record->file, file);
++    Text(record->function, function);
++    Text(record->detail, {});
++}
++
++} // namespace Common::PeelExit
+diff --git a/src/common/peel_stall.h b/src/common/peel_stall.h
+new file mode 100644
+--- /dev/null
++++ b/src/common/peel_stall.h
+@@ -0,0 +1,155 @@
++// Copyright 2026 Peel 3DS contributors, based on Azahar Emulator Project
++// Licensed under GPLv3 or any later version
++// Refer to the LICENSE.txt file included.
++
++#pragma once
++
++// Stall markers (PEEL_STALL_LOG_S): what a thread of the core is waiting for or busy with right
++// now, for the watchdog in citra_libretro/peel_stall.inc. It writes one log line when no new
++// frame came for a while, with the markers that are open and how long each has been.
++//
++//   PEEL_STALL_SCOPE("shader-wait");           // until the end of the enclosing scope
++//   PEEL_STALL_SCOPE("gpu-gs-compile", key);   // with a number (logged in hex)
++//
++// The name must be a string literal (it is kept as a pointer) without spaces. While the
++// watchdog is off a marker is one relaxed load. On, it takes a free slot (no lock, no system
++// call after the first on a thread) and gives it back at the end of the scope. Put markers
++// around waits and long calls, not around work done per draw.
++
++#include <atomic>
++#include <chrono>
++#include <cstddef>
++#if defined(__linux__)
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
++#include "common/common_types.h"
++
++#if defined(__GNUC__)
++#define PEEL_STALL_LOCAL [[gnu::visibility("hidden")]]
++#else
++#define PEEL_STALL_LOCAL
++#endif
++
++namespace Common::PeelStall {
++
++struct alignas(64) Slot {
++    std::atomic<u32> taken{0};
++    std::atomic<u32> tid{0};
++    std::atomic<const char*> what{nullptr}; ///< null: free (written last when taken)
++    std::atomic<u64> detail{0};
++    std::atomic<u64> since_us{0};
++};
++
++constexpr std::size_t SLOTS = 32;
++
++/// Set while the watchdog runs
++PEEL_STALL_LOCAL inline constinit std::atomic<bool> active{false};
++PEEL_STALL_LOCAL inline constinit Slot slots[SLOTS]{};
++/// Markers left out as every slot was taken
++PEEL_STALL_LOCAL inline constinit std::atomic<u32> overflow{0};
++
++/// The call of the frontend into the core that is running now (see Entry)
++PEEL_STALL_LOCAL inline constinit std::atomic<const char*> entry_what{nullptr};
++PEEL_STALL_LOCAL inline constinit std::atomic<u64> entry_since_us{0}; ///< 0: none
++PEEL_STALL_LOCAL inline constinit std::atomic<u64> entry_left_us{0};  ///< when the last ended
++PEEL_STALL_LOCAL inline constinit std::atomic<u32> reboot_epoch{0};   ///< the guest restarted
++
++inline u64 NowUs() {
++    return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
++                                std::chrono::steady_clock::now().time_since_epoch())
++                                .count());
++}
++
++/// Kernel thread ID, as in /proc/self/task
++inline u32 ThisThread() {
++#if defined(__linux__)
++    thread_local u32 id = 0; // (no constructor or destructor)
++    if (id == 0) {
++        id = static_cast<u32>(::syscall(SYS_gettid));
++    }
++    return id;
++#else
++    return 0;
++#endif
++}
++
++inline Slot* Claim(const char* what, u64 detail) {
++    const u32 tid = ThisThread();
++    const u64 now = NowUs();
++    for (Slot& slot : slots) {
++        if (slot.taken.load(std::memory_order_relaxed) == 0 &&
++            slot.taken.exchange(1, std::memory_order_acquire) == 0) {
++            slot.tid.store(tid, std::memory_order_relaxed);
++            slot.detail.store(detail, std::memory_order_relaxed);
++            slot.since_us.store(now, std::memory_order_relaxed);
++            slot.what.store(what, std::memory_order_release);
++            return &slot;
++        }
++    }
++    overflow.fetch_add(1, std::memory_order_relaxed);
++    return nullptr;
++}
++
++inline void Release(Slot* slot) {
++    slot->what.store(nullptr, std::memory_order_relaxed);
++    slot->taken.store(0, std::memory_order_release);
++}
++
++class [[nodiscard]] Scope {
++public:
++    explicit Scope(const char* what, u64 detail = 0) {
++        if (active.load(std::memory_order_relaxed)) {
++            slot = Claim(what, detail);
++        }
++    }
++    ~Scope() {
++        if (slot != nullptr) {
++            Release(slot);
++        }
++    }
++    Scope(const Scope&) = delete;
++    Scope& operator=(const Scope&) = delete;
++
++private:
++    Slot* slot = nullptr;
++};
++
++/// A call of the frontend into the core (retro_run, a state save, ...): the watchdog counts a
++/// stall from how long it has been in one, and knows from when the last ended whether the
++/// frontend still calls at all (it does not while paused). Also a marker.
++class [[nodiscard]] Entry {
++public:
++    explicit Entry(const char* what) : scope{what} {
++        if (active.load(std::memory_order_relaxed)) {
++            on = true;
++            previous_what = entry_what.exchange(what, std::memory_order_relaxed);
++            previous_since = entry_since_us.exchange(NowUs(), std::memory_order_release);
++        }
++    }
++    ~Entry() {
++        if (on) {
++            entry_left_us.store(NowUs(), std::memory_order_relaxed);
++            entry_what.store(previous_what, std::memory_order_relaxed);
++            entry_since_us.store(previous_since, std::memory_order_release);
++        }
++    }
++    Entry(const Entry&) = delete;
++    Entry& operator=(const Entry&) = delete;
++
++private:
++    Scope scope;
++    bool on = false;
++    const char* previous_what = nullptr;
++    u64 previous_since = 0;
++};
++
++} // namespace Common::PeelStall
++
++#define PEEL_STALL_CONCAT_(a, b) a##b
++#define PEEL_STALL_CONCAT(a, b) PEEL_STALL_CONCAT_(a, b)
++/// PEEL_STALL_SCOPE("name") or PEEL_STALL_SCOPE("name", number): see the top of this file
++#define PEEL_STALL_SCOPE(...)                                                                     \
++    const ::Common::PeelStall::Scope PEEL_STALL_CONCAT(peel_stall_scope_, __LINE__) {             \
++        __VA_ARGS__                                                                               \
++    }

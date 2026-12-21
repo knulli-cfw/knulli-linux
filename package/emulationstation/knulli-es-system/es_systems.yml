@@ -2200,7 +2200,7 @@ saturn:
   extensions: [cue, ccd, m3u, chd, iso, zip, mds]
   emulators:
     yabasanshiro:
-      yabasanshiro: { requireAnyOf: [BR2_PACKAGE_YABASANSHIRO] }
+      yabasanshiro: { requireAnyOf: [BR2_PACKAGE_YABASANSHIRO], incompatible_extensions: [zip] }
     libretro:
       beetle-saturn: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_SATURN], incompatible_extensions: [zip] }
       kronos:        { requireAnyOf: [BR2_PACKAGE_LIBRETRO_KRONOS] }
@@ -2426,8 +2426,11 @@ x1:
   emulators:
     azahar:
       azahar: { requireAnyOf: [BR2_PACKAGE_AZAHAR] }
+    azahar-rf:
+      azahar-rf: { requireAnyOf: [BR2_PACKAGE_AZAHAR_RF] }
     libretro:
       azahar: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_AZAHAR] }
+      peel3ds: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PEEL3DS] }
       panda3ds: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PANDA3DS] }
 
 openbor:

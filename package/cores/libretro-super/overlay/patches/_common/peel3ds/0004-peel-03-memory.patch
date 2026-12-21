@@ -1,0 +1,589 @@
+Memory use: empty pages go back to the system, released cache nodes are trimmed,
+objects of a replaced session are let go and recompiled code of unloaded modules is reclaimed.
+
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -9,6 +9,7 @@
+ #include <array>
+ #include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ 
+@@ -367,6 +368,39 @@ void A32AddressSpace::InvalidateCacheRanges(const boost::icl::interval_set<u32>&
+         }
+     }
+     InvalidateBasicBlocks(gone);
++    ReclaimInvalidated();
++}
++
++void A32AddressSpace::ReclaimInvalidated() {
++    // PEEL_JIT_RECLAIM_MB: not before there is this much code (0: never)
++    static const size_t least = [] {
++        const char* const value = std::getenv("PEEL_JIT_RECLAIM_MB");
++        return (value && *value ? std::strtoul(value, nullptr, 10) : 12ul) * 1024 * 1024;
++    }();
++    constexpr size_t LOOK_EVERY = 2 * 1024 * 1024;
++    const size_t prelude = static_cast<size_t>(prelude_info.end_of_prelude);
++    const size_t used = static_cast<size_t>(code.offset()) - prelude;
++    if (least == 0 || used < least || used < reclaim_look_at) {
++        return;
++    }
++    size_t live = 0;
++    for (const PlacedCode& placed : placed_code) {
++        const CodePtr current = Get(placed.location);
++        if (current && placed.info->Holds(current)) {
++            live += placed.info->size + placed.info->cold_size;
++        }
++    }
++    if (live > used / 2) {
++        reclaim_look_at = used + LOOK_EVERY;
++        return;
++    }
++    ClearCache();
++    mem.ReleaseFrom(prelude);
++    if (conf.translated_ahead) {
++        auto& ahead = conf.translated_ahead->GetImpl();
++        ahead.reclaims++;
++        ahead.reclaimed_bytes += used;
++    }
+ }
+ 
+ void A32AddressSpace::EmitPrelude() {
+@@ -849,6 +883,7 @@ void A32AddressSpace::ForgetEntry(IR::LocationDescriptor descriptor) {
+ }
+ 
+ void A32AddressSpace::ForgetAllEntries() {
++    reclaim_look_at = 0;
+     jumps_to_thumb.clear();
+     for (auto& [mode, table] : entry_tables) {
+         table->Clear();
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.h
+@@ -48,6 +48,14 @@ public:
+ protected:
+     friend class A32Core;
+ 
++    /// Code that was invalidated stays where it is, with all that is known of it, until
++    /// everything goes. A program that loads and unloads modules all the time fills the memory
++    /// for code with it: then everything goes early, at a time when the program changes its code
++    /// anyway. Only to be called while no code runs.
++    void ReclaimInvalidated();
++    /// How much there has to be before it is worth a look again
++    size_t reclaim_look_at = 0;
++
+     void EmitPrelude();
+     EmitConfig GetEmitConfig() override;
+     bool LooksUpBlocksInPlace() const;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.cpp
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.cpp
+@@ -210,6 +210,8 @@ TranslatedAhead::Statistics TranslatedAhead::GetStatistics() const {
+         .faults = impl->faults.load(),
+         .checked = impl->checked.load(),
+         .not_open = impl->not_open.load(),
++        .reclaims = impl->reclaims.load(),
++        .reclaimed_bytes = impl->reclaimed_bytes.load(),
+         .placing_ns = impl->placing_ns.load(),
+         .translating_ns = impl->translating_ns.load(),
+     };
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.h b/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.h
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_translated_ahead.h
+@@ -140,7 +140,7 @@ struct TranslatedAhead::Impl {
+     /// Not more than this
+     static constexpr size_t MOST_HOST_BYTES = 24 * 1024 * 1024;
+ 
+-    std::atomic<size_t> taken{0}, stale{0}, missed{0}, refused{0}, along{0}, faults{0}, checked{0}, not_open{0};
++    std::atomic<size_t> taken{0}, stale{0}, missed{0}, refused{0}, along{0}, faults{0}, checked{0}, not_open{0}, reclaims{0}, reclaimed_bytes{0};
+     std::atomic<u64> placing_ns{0}, translating_ns{0};
+ 
+     /// Of the thread that translates ahead: for one kind of code
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.cpp
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.cpp
+@@ -37,6 +37,14 @@ CodeMemory::CodeMemory(size_t size, bool low)
+     }
+ }
+ 
++void CodeMemory::ReleaseFrom(size_t offset) {
++    constexpr size_t PAGE = 64 * 1024;
++    const size_t from = (offset + PAGE - 1) & ~(PAGE - 1);
++    if (from < m_size) {
++        madvise(reinterpret_cast<u8*>(m_memory) + from, m_size - from, MADV_DONTNEED);
++    }
++}
++
+ EntryTable::EntryTable() {
+     void* const reserved = mmap(nullptr, SIZE, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+     if (reserved != MAP_FAILED) {
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.h b/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.h
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/entry_table.h
+@@ -19,6 +19,9 @@ class CodeMemory : public oaknut::CodeBlock {
+ public:
+     CodeMemory(size_t size, bool low);
+     bool IsLow() const;
++    /// The pages that lie wholly behind this place go back to the system. They can be written
++    /// again at any time, and hold nothing until then.
++    void ReleaseFrom(size_t offset);
+ 
+     /// These words are code that has changed
+     static void InvalidateWords(std::span<u32* const> words);
+diff --git a/externals/dynarmic/src/dynarmic/interface/A32/translated_ahead.h b/externals/dynarmic/src/dynarmic/interface/A32/translated_ahead.h
+--- a/externals/dynarmic/src/dynarmic/interface/A32/translated_ahead.h
++++ b/externals/dynarmic/src/dynarmic/interface/A32/translated_ahead.h
+@@ -84,6 +84,10 @@ public:
+         std::size_t faults = 0;
+         std::size_t checked = 0;
+         std::size_t not_open = 0;
++        /// How often a JIT gave its memory for code back, as most of it was invalidated, and how
++        /// much that was
++        std::size_t reclaims = 0;
++        std::size_t reclaimed_bytes = 0;
+         /// The time the JITs took for putting what they found into their code, and for
+         /// translating themselves
+         std::uint64_t placing_ns = 0;
+diff --git a/src/common/bounded_threadsafe_queue.h b/src/common/bounded_threadsafe_queue.h
+--- a/src/common/bounded_threadsafe_queue.h
++++ b/src/common/bounded_threadsafe_queue.h
+@@ -94,8 +94,10 @@ private:
+         // Determine the position to write to.
+         const std::size_t pos = write_index % Capacity;
+ 
+-        // Emplace into the queue.
+-        new (std::addressof(m_data[pos])) T(std::forward<Args>(args)...);
++        // Put it into the queue. By assignment: the slot holds an object already, and one made
++        // in its place would leave behind what that one holds. (After a move out of the slot
++        // that can be the memory of the object moved to: strings trade theirs.)
++        m_data[pos] = T(std::forward<Args>(args)...);
+ 
+         // Increment the write index.
+         ++m_write_index;
+@@ -140,6 +142,9 @@ private:
+ 
+         // Pop the data off the queue, moving it.
+         t = std::move(m_data[pos]);
++        // (Not by assigning an empty one: a string keeps its memory then)
++        std::destroy_at(std::addressof(m_data[pos]));
++        std::construct_at(std::addressof(m_data[pos]));
+ 
+         // Increment the read index.
+         ++m_read_index;
+diff --git a/src/common/memory_view.cpp b/src/common/memory_view.cpp
+--- a/src/common/memory_view.cpp
++++ b/src/common/memory_view.cpp
+@@ -29,9 +29,20 @@ SharedBacking::SharedBacking(std::size_t size_) {
+         size_ % EMULATED_PAGE_SIZE != 0) {
+         return;
+     }
+-    // Shared, so that it can be mapped a second time, and of nothing that has a descriptor
+-    void* const memory =
+-        mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
++    // Reading an untouched MAP_SHARED page through the mapping allocates RAM.
++    // Keep the sparse shmem descriptor so a state can pread holes as zeroes.
++    void* memory = MAP_FAILED;
++    state_fd = memfd_create("peel-ram", MFD_CLOEXEC);
++    if (state_fd >= 0) {
++        if (ftruncate(state_fd, size_) == 0)
++            memory = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED, state_fd, 0);
++        if (memory == MAP_FAILED) {
++            close(state_fd);
++            state_fd = -1;
++        }
++    }
++    if (memory == MAP_FAILED)
++        memory = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+     if (memory == MAP_FAILED) {
+         return;
+     }
+@@ -43,6 +54,7 @@ SharedBacking::~SharedBacking() {
+     if (base != nullptr) {
+         munmap(base, size);
+     }
++    if (state_fd >= 0) close(state_fd);
+ }
+ 
+ void SharedBacking::Zero(u8* pointer, std::size_t length, bool only_whole_pages) const {
+diff --git a/src/common/memory_view.h b/src/common/memory_view.h
+--- a/src/common/memory_view.h
++++ b/src/common/memory_view.h
+@@ -59,6 +59,10 @@ private:
+ 
+     u8* base = nullptr;
+     std::size_t size = 0;
++    int state_fd = -1;
++
++public:
++    int StateFd() const { return state_fd; }
+ };
+ 
+ /**
+diff --git a/src/core/arm/dynarmic/ahead_translation.cpp b/src/core/arm/dynarmic/ahead_translation.cpp
+--- a/src/core/arm/dynarmic/ahead_translation.cpp
++++ b/src/core/arm/dynarmic/ahead_translation.cpp
+@@ -587,6 +587,12 @@ void AheadTranslation::LogActivity() {
+              ms(s.placing_ns - last_statistics.placing_ns), s.faults - last_statistics.faults,
+              s.checked, s.not_open - last_statistics.not_open, s.regions, s.locations,
+              s.host_bytes / 1024, entries.size());
++    if (s.reclaims != last_statistics.reclaims) {
++        LOG_INFO(Core_ARM11,
++                 "Recompiled code of modules that are gone given back: {} times so far, {} MB in "
++                 "all",
++                 s.reclaims, s.reclaimed_bytes >> 20);
++    }
+     made = made_instructions = 0;
+     worked = {};
+     last_statistics = s;
+diff --git a/src/core/hle/kernel/kernel.cpp b/src/core/hle/kernel/kernel.cpp
+--- a/src/core/hle/kernel/kernel.cpp
++++ b/src/core/hle/kernel/kernel.cpp
+@@ -2,6 +2,8 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <utility>
++#include <vector>
+ #include <boost/serialization/shared_ptr.hpp>
+ #include <boost/serialization/unordered_map.hpp>
+ #include <boost/serialization/vector.hpp>
+@@ -14,6 +16,7 @@
+ #include "core/hle/kernel/client_port.h"
+ #include "core/hle/kernel/config_mem.h"
+ #include "core/hle/kernel/handle_table.h"
++#include "core/hle/kernel/hle_ipc.h"
+ #include "core/hle/kernel/ipc_debugger/recorder.h"
+ #include "core/hle/kernel/kernel.h"
+ #include "core/hle/kernel/memory.h"
+@@ -51,6 +54,29 @@ KernelSystem::KernelSystem(Memory::MemorySystem& memory, Core::Timing& timing,
+ 
+ /// Shutdown the kernel
+ KernelSystem::~KernelSystem() {
++    // A thread asleep in a request to a service holds its wakeup callback, that the request, and
++    // that the thread and the process whose memory it maps. Left alone they keep each other, a
++    // page table and the emulated memory alive for good after a state is loaded over them.
++    // Everything they refer to is still there at this point.
++    // (Unless a host task of such a request never came to an end: it uses the request, and
++    // letting go of it would wait for the task. Then they are left alone.)
++    const bool idle = WaitForHLEAsyncTasks(std::chrono::milliseconds{0});
++    for (const auto& thread_manager : thread_managers) {
++        if (!idle) {
++            break;
++        }
++        const auto threads = std::vector(thread_manager->GetThreadList().begin(),
++                                         thread_manager->GetThreadList().end());
++        for (const auto& thread : threads) {
++            const auto callback = std::exchange(thread->wakeup_callback, nullptr);
++            const auto objects = std::exchange(thread->wait_objects, {});
++            // (A thread left in a list it no longer knows of is found there when the thread or
++            // the mutex it waits for goes, and that ends the process)
++            for (const auto& object : objects) {
++                object->RemoveWaitingThread(thread.get());
++            }
++        }
++    }
+     ResetThreadIDs();
+ };
+ 
+diff --git a/src/core/hle/kernel/process.cpp b/src/core/hle/kernel/process.cpp
+--- a/src/core/hle/kernel/process.cpp
++++ b/src/core/hle/kernel/process.cpp
+@@ -105,6 +105,11 @@ SERIALIZE_IMPL(CodeSet::Segment)
+ std::shared_ptr<Process> KernelSystem::CreateProcess(std::shared_ptr<CodeSet> code_set) {
+     auto process{std::make_shared<Process>(*this)};
+ 
++    // A fresh process still needs a table if a service starts it during restore.
++    if (!process->vm_manager.page_table) {
++        process->vm_manager.Reset();
++        memory.RegisterPageTable(process->vm_manager.page_table);
++    }
+     process->codeset = std::move(code_set);
+     process->flags.raw = 0;
+     process->flags.memory_region.Assign(MemoryRegion::APPLICATION);
+@@ -687,7 +692,7 @@ void Process::FreeAllMemory() {
+ 
+ Kernel::Process::Process(KernelSystem& kernel)
+     : Object(kernel), handle_table(kernel), vm_manager(kernel.memory, *this), kernel(kernel) {
+-    kernel.memory.RegisterPageTable(vm_manager.page_table);
++    if (vm_manager.page_table) kernel.memory.RegisterPageTable(vm_manager.page_table);
+ }
+ Kernel::Process::~Process() {
+     LOG_INFO(Kernel, "Cleaning up process {}", process_id);
+diff --git a/src/core/hle/kernel/vm_manager.cpp b/src/core/hle/kernel/vm_manager.cpp
+--- a/src/core/hle/kernel/vm_manager.cpp
++++ b/src/core/hle/kernel/vm_manager.cpp
+@@ -54,14 +54,18 @@ void VirtualMemoryArea::serialize(Archive& ar, const unsigned int) {
+ SERIALIZE_IMPL(VirtualMemoryArea)
+ 
+ VMManager::VMManager(Memory::MemorySystem& memory, Kernel::Process& proc)
+-    : page_table(std::make_shared<Memory::PageTable>()), memory(memory), process(proc) {
+-    Reset();
++    : memory(memory), process(proc) {
++    // A restored process receives the page table already in MemorySystem's archive.
++    // Allocating another one here leaves a large, unused table in page_table_list.
++    if (Core::System::GetInstance().GetSaveStateStatus() != Core::System::SaveStateStatus::LOADING)
++        Reset();
+ }
+ 
+ VMManager::~VMManager() = default;
+ 
+ void VMManager::Reset() {
+     ASSERT(!is_locked);
++    if (!page_table) page_table = std::make_shared<Memory::PageTable>();
+ 
+     vma_map.clear();
+ 
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -170,7 +170,7 @@ private:
+ 
+ } // Anonymous namespace
+ 
+-/// Gives the whole pages of a stretch that holds nothing but zero bytes back to the host:
++/// Gives the whole pages of a stretch that hold nothing but zero bytes back to the host:
+ /// they read as zeroes all the same, and take up memory only once they are written. A page
+ /// table is 50 MiB of entries for 4 GiB of addresses, of which a game uses a tenth.
+ static void ReleaseZeroPages(void* start, std::size_t size) {
+@@ -181,14 +181,22 @@ static void ReleaseZeroPages(void* start, std::size_t size) {
+     if (first >= last || !FcramPagesGoBack()) {
+         return;
+     }
+-    const u64* const words = reinterpret_cast<const u64*>(first);
+-    const std::size_t count = (last - first) / sizeof(u64);
+-    u64 any = 0;
+-    for (std::size_t i = 0; i < count; i++) {
+-        any |= words[i];
++    std::uintptr_t run = first;
++    for (std::uintptr_t at = first; at < last; at += page) {
++        const u64* const words = reinterpret_cast<const u64*>(at);
++        u64 any = 0;
++        for (std::size_t i = 0; i < page / sizeof(u64); i++) {
++            any |= words[i];
++        }
++        if (any != 0) {
++            if (run < at) {
++                madvise(reinterpret_cast<void*>(run), at - run, MADV_DONTNEED);
++            }
++            run = at + page;
++        }
+     }
+-    if (any == 0) {
+-        madvise(reinterpret_cast<void*>(first), last - first, MADV_DONTNEED);
++    if (run < last) {
++        madvise(reinterpret_cast<void*>(run), last - run, MADV_DONTNEED);
+     }
+ #endif
+ }
+@@ -197,6 +205,10 @@ PageTable::PageTable() {
+     // Nothing is mapped until something is
+     pointers.raw.fill(nullptr);
+     attributes.fill(PageType::Unmapped);
++    ReleaseEmptyEntries();
++}
++
++void PageTable::ReleaseEmptyEntries() {
+     ReleaseZeroPages(pointers.raw.data(), sizeof(pointers.raw));
+     ReleaseZeroPages(static_cast<void*>(pointers.refs.data()), sizeof(pointers.refs));
+     ReleaseZeroPages(attributes.data(), sizeof(attributes));
+@@ -359,6 +371,12 @@ void PageTable::Clear() {
+     pointers.ApplyToView(0, PAGE_TABLE_NUM_ENTRIES);
+ }
+ 
++void PageTable::Retire() {
++    Clear();
++    pointers.host_view.reset();
++    ReleaseEmptyEntries();
++}
++
+ class RasterizerCacheMarker {
+ public:
+     void Mark(VAddr addr, bool cached) {
+@@ -1464,8 +1482,27 @@ private:
+         bool save_n3ds_ram = Settings::values.is_new_3ds.GetValue();
+         ar & save_n3ds_ram;
+         ar& boost::serialization::make_binary_object(vram.get(), Memory::VRAM_SIZE);
+-        ar& boost::serialization::make_binary_object(
+-            fcram.get(), save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
++        // Preserve the binary archive layout. Touch only nonzero FCRAM on restore.
++        constexpr std::size_t chunk = 64 * 1024;
++        static constexpr std::array<u8, chunk> zero{};
++        const auto bytes = save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE;
++        static_assert(Memory::FCRAM_N3DS_SIZE % chunk == 0 && Memory::FCRAM_SIZE % chunk == 0);
++        std::array<u8, chunk> block;
++        for (std::size_t offset = 0; offset < bytes; offset += chunk) {
++            u8* const ram = fcram.get() + offset;
++            if constexpr (Archive::is_saving::value) {
++                // Never assume a nonresident page is empty. pread also sees swapped data.
++                const bool read_ok = backing && backing->StateFd() >= 0 &&
++                    pread(backing->StateFd(), block.data(), chunk, BACKING_FCRAM + offset) == chunk;
++                ar & boost::serialization::make_binary_object(read_ok ? block.data() : ram, chunk);
++            } else {
++                ar & boost::serialization::make_binary_object(block.data(), chunk);
++                if (backing && std::memcmp(block.data(), zero.data(), chunk) == 0)
++                    backing->Zero(ram, chunk);
++                else
++                    std::memcpy(ram, block.data(), chunk);
++            }
++        }
+         ar& boost::serialization::make_binary_object(
+             n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+         ar& boost::serialization::make_binary_object(dsp_ram.get(), Memory::DSP_RAM_SIZE);
+@@ -1539,6 +1576,13 @@ MemorySystem::Impl::Impl(Core::System& system_)
+ }
+ 
+ MemorySystem::Impl::~Impl() {
++    current_page_table.reset();
++    for (const auto& page_table : page_table_list) {
++        if (page_table && page_table.use_count() > 1) {
++            LOG_ERROR(HW_Memory, "A page table outlives its session");
++            page_table->Retire();
++        }
++    }
+     if (backing && host_backing == backing.get()) {
+         host_backing = nullptr;
+     }
+diff --git a/src/core/memory.h b/src/core/memory.h
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -185,18 +185,27 @@ struct PageTable {
+ 
+     void Clear();
+ 
++    /// Lets go of the emulated memory and of nearly all of its own. For a table of a session that
++    /// is over, whatever still refers to it.
++    void Retire();
++
+ private:
++    /// Gives the memory of entries that hold nothing back to the host, see ReleaseZeroPages
++    void ReleaseEmptyEntries();
++
+     template <class Archive>
+     void serialize(Archive& ar, const unsigned int) {
+         ar & pointers.refs;
+         ar & attributes;
+         ar & watchpoint_pages_map;
+-        for (std::size_t i = 0; i < PAGE_TABLE_NUM_ENTRIES; i++) {
+-            pointers.raw[i] = pointers.refs[i].GetPtr();
+-        }
+         if (Archive::is_loading::value) {
++            for (std::size_t i = 0; i < PAGE_TABLE_NUM_ENTRIES; i++) {
++                pointers.raw[i] = pointers.refs[i].GetPtr();
++            }
+             pointers.read_only.clear();
+             pointers.ApplyToView(0, PAGE_TABLE_NUM_ENTRIES);
++            // Every entry was written, the empty ones as well
++            ReleaseEmptyEntries();
+         }
+     }
+     friend class boost::serialization::access;
+diff --git a/src/video_core/rasterizer_cache/node_pool.h b/src/video_core/rasterizer_cache/node_pool.h
+--- a/src/video_core/rasterizer_cache/node_pool.h
++++ b/src/video_core/rasterizer_cache/node_pool.h
+@@ -9,12 +9,79 @@
+ 
+ namespace VideoCore {
+ 
++/**
++ * The lists of released nodes (below) of the calling thread. They go back to the heap when the
++ * thread ends: every state load ends the GPU thread and starts another one, and what the old
++ * one kept was lost, small nodes all over the heap that held their pages with them.
++ */
++class NodePoolLists {
++public:
++    struct Node {
++        Node* next;
++    };
++
++    /// Whether the list may be used. Asked when a node is put into an empty list.
++    static bool Keep(Node** list) noexcept {
++        if (closed) {
++            return false; // the thread is ending, this was called by a destructor after ours
++        }
++        NodePoolLists& lists = Get();
++        for (std::size_t i = 0; i < lists.count; i++) {
++            if (lists.lists[i] == list) {
++                return true;
++            }
++        }
++        if (lists.count == MAX_LISTS) {
++            return false;
++        }
++        lists.lists[lists.count++] = list;
++        return true;
++    }
++
++    /// Returns every node the calling thread keeps to the heap
++    static void Drain() noexcept {
++        if (!closed) {
++            Get().Release();
++        }
++    }
++
++private:
++    static constexpr std::size_t MAX_LISTS = 16;
++
++    ~NodePoolLists() {
++        Release();
++        closed = true;
++    }
++
++    void Release() noexcept {
++        for (std::size_t i = 0; i < count; i++) {
++            Node* node = *lists[i];
++            *lists[i] = nullptr;
++            while (node) {
++                Node* const next = node->next;
++                ::operator delete(node);
++                node = next;
++            }
++        }
++    }
++
++    static NodePoolLists& Get() noexcept {
++        static thread_local NodePoolLists lists;
++        return lists;
++    }
++
++    static inline thread_local bool closed = false;
++
++    Node** lists[MAX_LISTS]{};
++    std::size_t count{};
++};
++
+ /**
+  * An allocator for containers that take and give back one node at a time, all day: the
+  * interval sets and maps the rasterizer cache keeps its books in. A node that is given back is
+  * kept in a list of its size, and the next one asked for comes from there; the heap is only
+- * asked when the list is empty. Nothing is ever returned to the heap, the lists hold as many
+- * nodes as were in use at the most.
++ * asked when the list is empty. The lists hold as many nodes as were in use at the most, until
++ * the thread ends (NodePoolLists).
+  *
+  * With the general allocator every row of a texture copy that changes owner was an allocation
+  * and a release (measured in a test title: 3.6% of the emulation thread in those two alone).
+@@ -46,6 +113,10 @@ public:
+         if (count == 1 && Poolable()) {
+             Node* const node = reinterpret_cast<Node*>(pointer);
+             Node*& free_list = FreeList();
++            if (!free_list && !NodePoolLists::Keep(&free_list)) [[unlikely]] {
++                ::operator delete(pointer);
++                return;
++            }
+             node->next = free_list;
+             free_list = node;
+             return;
+@@ -63,9 +134,7 @@ public:
+     }
+ 
+ private:
+-    struct Node {
+-        Node* next;
+-    };
++    using Node = NodePoolLists::Node;
+ 
+     /// A released node holds the link to the next one, and comes from operator new, which
+     /// aligns for the fundamental types and no more

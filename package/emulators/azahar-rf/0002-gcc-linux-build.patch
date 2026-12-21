@@ -1,0 +1,65 @@
+azahar-rf: build with GCC on Linux
+
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+index 62b846291..fbd91e52e 100644
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -23,6 +23,7 @@
+ #include "common/settings.h"
+ #include "common/tar_file.h"
+ #include "common/trace_markers.h"
++#include "core/arm/nce/nce_support.h"
+ #include "core/arm/arm_interface.h"
+ #include "core/arm/exclusive_monitor.h"
+ #include "core/hle/service/am/am.h"
+diff --git a/src/video_core/pica/program_analysis.cpp b/src/video_core/pica/program_analysis.cpp
+index 82ae0388b..803f9cfea 100644
+--- a/src/video_core/pica/program_analysis.cpp
++++ b/src/video_core/pica/program_analysis.cpp
+@@ -523,9 +523,9 @@ const ProgramAnalysis::UniformsThatMatter* ProgramAnalysis::FloatUniformsThatMat
+             const bool inverted = opcode.EffectiveOpCode() == OpCode::Id::MADI;
+             const Source s1 = source(instr.mad.GetSrc1(inverted), 0);
+             const Source s2 = source(instr.mad.GetSrc2(inverted),
+-                                     inverted ? 0 : instr.mad.address_register_index);
++                                     inverted ? 0u : static_cast<u32>(instr.mad.address_register_index));
+             const Source s3 = source(instr.mad.GetSrc3(inverted),
+-                                     inverted ? instr.mad.address_register_index : 0);
++                                     inverted ? static_cast<u32>(instr.mad.address_register_index) : 0u);
+             const std::array<u32, 4> pick1 = {static_cast<u32>(swizzle.src1_selector_0.Value()),
+                                               static_cast<u32>(swizzle.src1_selector_1.Value()),
+                                               static_cast<u32>(swizzle.src1_selector_2.Value()),
+@@ -559,9 +559,9 @@ const ProgramAnalysis::UniformsThatMatter* ProgramAnalysis::FloatUniformsThatMat
+         const SwizzlePattern swizzle = {swizzles[instr.common.operand_desc_id]};
+         const bool inverted = (opcode.GetInfo().subtype & OpCode::Info::SrcInversed) != 0;
+         const Source s1 = source(instr.common.GetSrc1(inverted),
+-                                 inverted ? 0 : instr.common.address_register_index);
++                                 inverted ? 0u : static_cast<u32>(instr.common.address_register_index));
+         const Source s2 = source(instr.common.GetSrc2(inverted),
+-                                 inverted ? instr.common.address_register_index : 0);
++                                 inverted ? static_cast<u32>(instr.common.address_register_index) : 0u);
+         const std::array<u32, 4> pick1 = {static_cast<u32>(swizzle.src1_selector_0.Value()),
+                                           static_cast<u32>(swizzle.src1_selector_1.Value()),
+                                           static_cast<u32>(swizzle.src1_selector_2.Value()),
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index 690dbd4a1..bf508bd91 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -639,15 +639,15 @@ bool Instance::CreateDevice() {
+                 .sampleRateShading = features.sampleRateShading,
+                 .logicOp = features.logicOp,
+                 .samplerAnisotropy = features.samplerAnisotropy,
+-                .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
+-                .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
+-                .shaderClipDistance = features.shaderClipDistance,
+                 // ETC1 textures kept in their blocks (Instance::GetEtcBlockTraits)
+                 .textureCompressionETC2 = features.textureCompressionETC2,
+ #ifdef CITRA_ENABLE_TRACE_MARKERS
+                 // Measuring: how often the pixels of a render pass are shaded (GpuPassMeter)
+                 .pipelineStatisticsQuery = features.pipelineStatisticsQuery,
+ #endif
++                .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
++                .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
++                .shaderClipDistance = features.shaderClipDistance,
+             },
+         },
+         vk::PhysicalDevicePortabilitySubsetFeaturesKHR{},

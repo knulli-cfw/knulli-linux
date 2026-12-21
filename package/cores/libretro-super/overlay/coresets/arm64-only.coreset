@@ -30,6 +30,9 @@ play libretro-play https://github.com/jpd002/Play-.git master YES CMAKE Makefile
 # needs a 64-bit host JIT and the 32-bit devices cannot run it anyway.
 azahar libretro-azahar https://github.com/johndoe6345789/azahar_libretro.git master YES CMAKE Makefile build
 
+# peel3ds: Peel 3DS core = RF 249b6c5 + patches/_common/peel3ds; pinned, the commit is off-branch
+peel3ds libretro-peel3ds https://github.com/rfandango/azahar-rf.git experimental@249b6c58e719dddc5a4aad1b5d2d432047e42320 YES CMAKE Makefile build
+
 # The Dreamcast forks.  All three -- upstream flycast (tier4-cmake), flycastvl
 # and flycast-xtreme -- build a .so named after TARGET_NAME, which defaults to
 # "flycast" in all of them.  dist/ is FLAT and make-drop keys renames on the

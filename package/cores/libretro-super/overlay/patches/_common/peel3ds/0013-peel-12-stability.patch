@@ -1,0 +1,1082 @@
+Stability: the stall watch, synced save writes, checks of game files and a limit on
+repeated error reports.
+
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -53,6 +53,7 @@
+ #include "common/logging/backend.h"
+ #include "common/logging/filter.h"
+ #include "common/peel_runtime.h"
++#include "common/peel_save_sync.h"
+ #include "common/settings.h"
+ #include "common/string_util.h"
+ #include "core/core.h"
+@@ -130,6 +131,7 @@ void retro_init() {
+ 
+ void retro_deinit() {
+     LOG_DEBUG(Frontend, "Shutting down core...");
++    PeelStallWatch::Stop();
+     PeelNetCoreBlock(true);
+     if (Core::System::GetInstance().IsPoweredOn()) {
+         Core::System::GetInstance().Shutdown();
+@@ -343,6 +345,7 @@ void retro_run() {
+         LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+         return;
+     }
++    const Common::PeelStall::Entry stall_entry{"run"};
+ 
+     Common::FrameTrace::BeginFrame();
+     PeelNetCoreFrame();
+@@ -766,6 +769,7 @@ void retro_reset() {
+     PeelNetCoreBlock(true);
+     Core::System::GetInstance().Shutdown();
+     emu_instance->game_loaded = do_load_game();
++    Common::PeelStall::reboot_epoch.fetch_add(1, std::memory_order_relaxed);
+     PeelNetCoreBlock(false);
+     emu_instance->first_run_loop = true;
+ }
+@@ -952,13 +956,27 @@ bool retro_load_game(const struct retro_game_info* info) {
+         RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE | RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE;
+     LibRetro::SetSerializationQuirks(quirks);
+ 
++    PeelStallWatch::Start();
+     return true;
+ }
+ 
+ void retro_unload_game() {
+     LOG_DEBUG(Frontend, "Unloading game...");
++    const Common::PeelStall::Entry stall_entry{"unload"};
++    const auto unload_start = std::chrono::steady_clock::now();
+     PeelNetCoreUnload();
+     Core::System::GetInstance().Shutdown();
++    // All guest files are closed now: push written saves to the card. The frontend's alarm for
++    // the whole unload is 8 s and a slow card has made the waits before this one long too, so
++    // only what is left of 5 s is spent here (3 s at most); a slower card keeps syncing on the
++    // worker thread until the process ends.
++    {
++        using namespace std::chrono;
++        const auto spent = duration_cast<milliseconds>(steady_clock::now() - unload_start);
++        Common::PeelSaveSync::FinalSync(
++            std::clamp(milliseconds(5000) - spent, milliseconds(0), milliseconds(3000)));
++    }
++    PeelStallWatch::Stop();
+     Common::PeelExit::Phase(PEEL_PHASE_UNLOADED);
+ }
+ 
+@@ -1019,6 +1037,7 @@ size_t retro_serialize_size() {
+     auto& system = Core::System::GetInstance();
+     if (!system.IsPoweredOn())
+         return 0;
++    const Common::PeelStall::Entry stall_entry{"state-save"};
+ 
+     if (!DrainAsyncOperations(system)) {
+         savestate.reset();
+@@ -1053,6 +1072,7 @@ bool retro_unserialize(const void* data, size_t size) {
+         LOG_WARNING(Frontend, "Unable to load a state while in a link room");
+         return false;
+     }
++    const Common::PeelStall::Entry stall_entry{"state-load"};
+ 
+     if (!DrainAsyncOperations(system)) {
+         return false;
+@@ -1084,3 +1104,4 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {}
+ #include "peel_state_core.inc"
+ #include "peel_titles.inc"
+ #include "peel_metrics.inc"
++#include "peel_stall.inc"
+diff --git a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+--- a/src/citra_libretro/environment.cpp
++++ b/src/citra_libretro/environment.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "audio_core/audio_types.h"
+ #include "audio_core/libretro_sink.h"
++#include "common/peel_stall.h"
+ #include "common/scm_rev.h"
+ #include "core/3ds.h"
+ #include "core_settings.h"
+@@ -46,6 +47,7 @@ bool GetSoftwareFramebuffer(retro_framebuffer* fb, int width, int height) {
+ }
+ 
+ void UploadVideoFrame(const void* data, unsigned width, unsigned height, size_t pitch) {
++    PEEL_STALL_SCOPE("frontend-video");
+     return video_cb(data, width, height, pitch);
+ }
+ 
+@@ -304,6 +306,7 @@ void retro_get_system_info(struct retro_system_info* info) {
+ }
+ 
+ void LibRetro::SubmitAudio(const int16_t* data, size_t frames) {
++    PEEL_STALL_SCOPE("frontend-audio");
+     audio_batch_cb(data, frames);
+ }
+ 
+diff --git a/src/citra_libretro/peel_stall.inc b/src/citra_libretro/peel_stall.inc
+new file mode 100644
+--- /dev/null
++++ b/src/citra_libretro/peel_stall.inc
+@@ -0,0 +1,466 @@
++// Copyright 2026 Peel 3DS contributors, based on Azahar Emulator Project
++// Licensed under GPLv3 or any later version
++// Refer to the LICENSE.txt file included.
++
++// Included at the end of citra_libretro.cpp: the stall watchdog and peel_stall_report_v1.
++//
++// PEEL_STALL_LOG_S (default 5; 0 = off; else 2-3600): once the game has stood still that many
++// seconds while the frontend runs it (a call into the core that has not returned, or calls that
++// return without a new game frame), one "peel-stall v1" line is logged, and again every 30 s
++// while it lasts, then a short line when it is over. The line has the open markers of every
++// thread (common/peel_stall.h) and, from /proc/self/task, the state and CPU time of the
++// threads that hold one or run. Nothing is done to the threads: no signals, no ptrace.
++// The watchdog thread wakes once a second and reads a few atomics; /proc is read only during a
++// stall. It runs from the end of retro_load_game to retro_unload_game (joined there).
++
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++#include <utility>
++#include <vector>
++#if defined(__linux__)
++#include <dirent.h>
++#endif
++#include <fmt/format.h>
++#include "common/peel_stall.h"
++#include "common/thread.h"
++
++namespace PeelStallWatch {
++namespace {
++
++namespace S = Common::PeelStall;
++namespace M = Common::PeelMetrics;
++
++constexpr u64 SECOND_US = 1'000'000;
++constexpr u64 REPEAT_US = 30 * SECOND_US;
++constexpr std::size_t STALL_LINE_MAX = 3000;
++
++/// PEEL_STALL_LOG_S in microseconds; 0 = off
++u64 LimitUs() {
++    static const u64 limit = [] {
++        const char* const value = std::getenv("PEEL_STALL_LOG_S");
++        if (value == nullptr || *value == '\0') {
++            return 5 * SECOND_US;
++        }
++        char* end = nullptr;
++        const long seconds = std::strtol(value, &end, 10);
++        if (end == value) {
++            return 5 * SECOND_US;
++        }
++        if (seconds <= 0) {
++            return u64{0};
++        }
++        return static_cast<u64>(std::clamp(seconds, 2L, 3600L)) * SECOND_US;
++    }();
++    return limit;
++}
++
++// The last report, for peel_stall_report_v1 (a plain mutex and buffer: nothing runs at exit)
++std::mutex report_lock;
++char report[STALL_LINE_MAX + 32]{};
++
++void Put(fmt::memory_buffer& line, std::string_view text) {
++    line.append(text.data(), text.data() + text.size());
++}
++
++/// Text without spaces or separators, for names that come from outside
++void PutClean(fmt::memory_buffer& line, const char* text) {
++    for (; *text != '\0'; ++text) {
++        const char c = *text;
++        line.push_back(c > ' ' && c < 0x7f && c != '|' && c != '>' && c != '@' ? c : '_');
++    }
++}
++
++struct Task {
++    u32 tid{};
++    char state{'?'};
++    u64 ticks{}; ///< user + system CPU time, in clock ticks
++    char name[20]{};
++};
++
++#if defined(__linux__)
++/// Reads a small file of /proc; "" if it cannot
++void ReadSmall(const char* path, char* text, std::size_t size) {
++    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
++    const ssize_t got = fd < 0 ? 0 : ::read(fd, text, size - 1);
++    if (fd >= 0) {
++        ::close(fd);
++    }
++    text[static_cast<std::size_t>(std::max<ssize_t>(got, 0))] = '\0';
++}
++
++bool ReadTask(u32 tid, Task& task) {
++    char path[48];
++    std::snprintf(path, sizeof(path), "/proc/self/task/%u/stat", tid);
++    char text[512];
++    ReadSmall(path, text, sizeof(text));
++    // "tid (name) S ppid ...": the name may hold anything, so from the last ')'
++    const char* const name_start = std::strchr(text, '(');
++    const char* const name_end = std::strrchr(text, ')');
++    if (name_start == nullptr || name_end == nullptr || name_end < name_start ||
++        name_end[1] == '\0') {
++        return false;
++    }
++    task.tid = tid;
++    const std::size_t length = std::min<std::size_t>(
++        static_cast<std::size_t>(name_end - name_start - 1), sizeof(task.name) - 1);
++    std::memcpy(task.name, name_start + 1, length);
++    task.name[length] = '\0';
++    const char* at = name_end + 2; // field 3: the state
++    task.state = *at != '\0' ? *at : '?';
++    for (int field = 3; field < 14 && at != nullptr; ++field) {
++        at = std::strchr(at, ' ');
++        at = at != nullptr ? at + 1 : nullptr;
++    }
++    if (at == nullptr) {
++        return false;
++    }
++    char* end = nullptr;
++    const u64 user = std::strtoull(at, &end, 10); // field 14, then 15
++    task.ticks = user + std::strtoull(end, nullptr, 10);
++    return true;
++}
++
++std::vector<Task> ReadTasks() {
++    std::vector<Task> tasks;
++    DIR* const dir = ::opendir("/proc/self/task");
++    if (dir == nullptr) {
++        return tasks;
++    }
++    while (const dirent* const entry = ::readdir(dir)) {
++        char* end = nullptr;
++        const unsigned long tid = std::strtoul(entry->d_name, &end, 10);
++        Task task;
++        if (end != entry->d_name && *end == '\0' && tid != 0 &&
++            ReadTask(static_cast<u32>(tid), task)) {
++            tasks.push_back(task);
++        }
++    }
++    ::closedir(dir);
++    return tasks;
++}
++
++/// Where in the kernel the thread sleeps; "" if the kernel does not say
++void ReadWchan(u32 tid, char (&out)[48]) {
++    char path[48];
++    std::snprintf(path, sizeof(path), "/proc/self/task/%u/wchan", tid);
++    ReadSmall(path, out, sizeof(out));
++    if (out[0] == '0' && out[1] == '\0') {
++        out[0] = '\0';
++    }
++}
++
++/// MemAvailable and SwapFree in kB
++std::pair<u32, u32> ReadMemory() {
++    char text[2048];
++    ReadSmall("/proc/meminfo", text, sizeof(text));
++    const auto field = [&](const char* name) {
++        const char* const at = std::strstr(text, name);
++        return at ? static_cast<u32>(std::strtoul(at + std::strlen(name), nullptr, 10)) : 0u;
++    };
++    return {field("MemAvailable:"), field("SwapFree:")};
++}
++#else
++std::vector<Task> ReadTasks() {
++    return {};
++}
++void ReadWchan(u32, char (&out)[48]) {
++    out[0] = '\0';
++}
++std::pair<u32, u32> ReadMemory() {
++    return {0, 0};
++}
++#endif
++
++class Watch {
++public:
++    Watch() : thread{[this] { Loop(); }} {}
++    ~Watch() {
++        {
++            std::scoped_lock guard{mutex};
++            quit = true;
++        }
++        wake.notify_all();
++        thread.join();
++    }
++    Watch(const Watch&) = delete;
++    Watch& operator=(const Watch&) = delete;
++
++private:
++    void Loop() {
++        Common::SetCurrentThreadName("PeelStall");
++        std::unique_lock lock{mutex};
++        while (!wake.wait_for(lock, std::chrono::seconds{1}, [this] { return quit; })) {
++            lock.unlock();
++            Tick();
++            lock.lock();
++        }
++    }
++
++    void Tick() {
++        const u64 now = S::NowUs();
++        const u64 elapsed = now > last_tick ? now - last_tick : 0;
++        last_tick = now;
++        const u64 game = M::counters[M::GameFrames].load(std::memory_order_relaxed);
++        const u64 since = S::entry_since_us.load(std::memory_order_acquire);
++        const u64 left = S::entry_left_us.load(std::memory_order_relaxed);
++        // Paused frontends do not call: a game that stands still then is no stall
++        const bool calling = since != 0 || (left != 0 && left + SECOND_US > now);
++        if (const u32 epoch = S::reboot_epoch.load(std::memory_order_relaxed);
++            epoch != epoch_seen) {
++            epoch_seen = epoch;
++            game_seen = game;
++            game_moved = false; // a restarted title may load for long before its first frame
++            quiet = 0;
++        } else if (game != game_seen) {
++            game_seen = game;
++            game_moved = true; // (before the first frame a game may load for long)
++            quiet = 0;
++        } else if (!calling) {
++            quiet = 0;
++        } else if (game_moved) {
++            quiet += elapsed;
++        }
++        const u64 stuck = since != 0 && now > since ? now - since : 0;
++        const u64 stalled = std::max(stuck, quiet);
++        if (stalled < SECOND_US) {
++            if (reported) {
++                End();
++            }
++            reported = false;
++            based = false;
++            return;
++        }
++        last_stalled = stalled;
++        if (!based) {
++            TakeBase(now);
++        }
++        const u64 limit = LimitUs();
++        if (stalled < limit || (reported && now < next_report)) {
++            return;
++        }
++        const char* const entry = S::entry_what.load(std::memory_order_relaxed);
++        Report(now, stalled, stuck >= limit && entry != nullptr ? entry : "frames");
++        reported = true;
++        next_report = now + REPEAT_US;
++        TakeBase(now);
++    }
++
++    void TakeBase(u64 now) {
++        based = true;
++        base_us = now;
++        base_game = M::counters[M::GameFrames].load(std::memory_order_relaxed);
++        base_vbl = M::counters[M::SystemFrames].load(std::memory_order_relaxed);
++        base_ticks.clear();
++        for (const Task& task : ReadTasks()) {
++            base_ticks.emplace_back(task.tid, task.ticks);
++        }
++    }
++
++    void Report(u64 now, u64 stalled, const char* kind) {
++        struct Mark {
++            u32 tid;
++            const char* what;
++            u64 detail;
++            u64 since;
++        };
++        std::vector<Mark> marks;
++        for (const S::Slot& slot : S::slots) {
++            const char* const what = slot.what.load(std::memory_order_acquire);
++            if (what != nullptr) {
++                marks.push_back({slot.tid.load(std::memory_order_relaxed), what,
++                                 slot.detail.load(std::memory_order_relaxed),
++                                 slot.since_us.load(std::memory_order_relaxed)});
++            }
++        }
++        std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) {
++            return a.tid != b.tid ? a.tid < b.tid : a.since < b.since;
++        });
++
++        const u64 window = now > base_us ? now - base_us : 0;
++#if defined(__linux__)
++        const long tick_hz = std::max(::sysconf(_SC_CLK_TCK), 1L);
++#else
++        const long tick_hz = 100;
++#endif
++        struct Row {
++            Task task;
++            u64 cpu_ms;
++            bool marked;
++        };
++        std::vector<Row> rows;
++        std::size_t idle = 0;
++        for (const Task& task : ReadTasks()) {
++            u64 base = 0;
++            for (const auto& [tid, ticks] : base_ticks) {
++                if (tid == task.tid) {
++                    base = std::min(ticks, task.ticks);
++                    break;
++                }
++            }
++            const u64 cpu_ms = (task.ticks - base) * 1000 / static_cast<u64>(tick_hz);
++            const bool marked = std::any_of(marks.begin(), marks.end(),
++                                            [&](const Mark& mark) { return mark.tid == task.tid; });
++            // Running, in uninterruptible sleep, or busy for a tenth of the window
++            const bool busy = task.state == 'R' || task.state == 'D' ||
++                              (window != 0 && cpu_ms * 10'000 >= window);
++            if (marked || busy) {
++                rows.push_back({task, cpu_ms, marked});
++            } else {
++                idle++;
++            }
++        }
++        // Markers of threads /proc did not list (gone meanwhile, or no /proc)
++        for (const Mark& mark : marks) {
++            if (std::none_of(rows.begin(), rows.end(),
++                             [&](const Row& row) { return row.task.tid == mark.tid; })) {
++                Row row{};
++                row.task.tid = mark.tid;
++                row.task.name[0] = '?';
++                row.marked = true;
++                rows.push_back(row);
++            }
++        }
++        std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
++            return a.marked != b.marked ? a.marked : a.cpu_ms > b.cpu_ms;
++        });
++
++        const u64 game = M::counters[M::GameFrames].load(std::memory_order_relaxed);
++        const u64 vbl = M::counters[M::SystemFrames].load(std::memory_order_relaxed);
++        const auto [mem_kb, swap_kb] = ReadMemory();
++        fmt::memory_buffer line;
++        const auto out = std::back_inserter(line);
++        fmt::format_to(out, "peel-stall v1 n={} kind=", ++count);
++        PutClean(line, kind);
++        fmt::format_to(out, " for={:.1f}s window={:.1f}s game=+{} vbl=+{} mem={}kB swap={}kB",
++                       static_cast<double>(stalled) / 1e6, static_cast<double>(window) / 1e6,
++                       game - std::min(game, base_game), vbl - std::min(vbl, base_vbl), mem_kb,
++                       swap_kb);
++        if (const u32 lost = S::overflow.load(std::memory_order_relaxed); lost != 0) {
++            fmt::format_to(out, " lost={}", lost);
++        }
++        for (const Row& row : rows) {
++            fmt::format_to(out, " | t={} name=", row.task.tid);
++            PutClean(line, row.task.name);
++            fmt::format_to(out, " st={} cpu={}ms", row.task.state, row.cpu_ms);
++            if (row.task.state != 'R' && row.task.state != '?') {
++                char wchan[48];
++                ReadWchan(row.task.tid, wchan);
++                if (wchan[0] != '\0') {
++                    fmt::format_to(out, " wchan=");
++                    PutClean(line, wchan);
++                }
++            }
++            bool first = true;
++            for (const Mark& mark : marks) {
++                if (mark.tid != row.task.tid) {
++                    continue;
++                }
++                Put(line, first ? " at=" : ">");
++                first = false;
++                PutClean(line, mark.what);
++                if (mark.detail != 0) {
++                    fmt::format_to(out, ":{:x}", mark.detail);
++                }
++                fmt::format_to(out, "@{:.1f}s",
++                               static_cast<double>(now > mark.since ? now - mark.since : 0) / 1e6);
++            }
++            if (line.size() > STALL_LINE_MAX) {
++                break;
++            }
++        }
++        fmt::format_to(out, " | idle={}", idle);
++        std::string text = fmt::to_string(line);
++        if (text.size() > STALL_LINE_MAX) {
++            text.resize(STALL_LINE_MAX - 4);
++            text += " ...";
++        }
++        LOG_WARNING(Frontend, "{}", text);
++        std::scoped_lock guard{report_lock};
++        std::memcpy(report, text.c_str(), text.size() + 1);
++    }
++
++    void End() {
++        LOG_WARNING(Frontend, "peel-stall v1 n={} end after={:.1f}s", count,
++                    static_cast<double>(last_stalled) / 1e6);
++        std::scoped_lock guard{report_lock};
++        const std::size_t used = std::strlen(report);
++        std::snprintf(report + used, sizeof(report) - used, " end=%.1fs",
++                      static_cast<double>(last_stalled) / 1e6);
++    }
++
++    std::mutex mutex;
++    std::condition_variable wake;
++    bool quit = false;
++
++    // The watchdog thread's own
++    u64 last_tick = S::NowUs();
++    u64 game_seen = M::counters[M::GameFrames].load(std::memory_order_relaxed);
++    bool game_moved = false;
++    u32 epoch_seen = S::reboot_epoch.load(std::memory_order_relaxed);
++    u64 quiet = 0; ///< time the frontend called without a new game frame
++    u64 last_stalled = 0;
++    bool based = false;
++    u64 base_us = 0;
++    u64 base_game = 0;
++    u64 base_vbl = 0;
++    std::vector<std::pair<u32, u64>> base_ticks;
++    bool reported = false;
++    u64 next_report = 0;
++    u32 count = 0;
++
++    std::thread thread; // (last: starts once the rest is made)
++};
++
++/// Made and deleted by retro_load_game and retro_unload_game (one call at a time). Never a
++/// static object: a joinable thread or a waited-on condition variable must not be left to the
++/// destructors at exit.
++Watch* watch = nullptr;
++
++} // namespace
++
++void Start() {
++    if (watch != nullptr || LimitUs() == 0) {
++        return;
++    }
++    {
++        std::scoped_lock guard{report_lock};
++        report[0] = '\0';
++    }
++    S::entry_what.store(nullptr, std::memory_order_relaxed);
++    S::entry_since_us.store(0, std::memory_order_relaxed);
++    S::entry_left_us.store(0, std::memory_order_relaxed);
++    S::active.store(true, std::memory_order_relaxed);
++    try {
++        watch = new Watch();
++    } catch (const std::exception& e) {
++        S::active.store(false, std::memory_order_relaxed);
++        LOG_ERROR(Frontend, "Stall log not started: {}", e.what());
++        return;
++    }
++    LOG_INFO(Frontend, "Stall log: a line after {} s without a new frame (PEEL_STALL_LOG_S)",
++             LimitUs() / SECOND_US);
++}
++
++void Stop() {
++    if (watch == nullptr) {
++        return;
++    }
++    // (Markers still open give their slots back as before; no new ones are taken)
++    S::active.store(false, std::memory_order_relaxed);
++    delete watch;
++    watch = nullptr;
++}
++
++} // namespace PeelStallWatch
++
++extern "C" int peel_stall_report_v1(char* out, size_t size) {
++    if (out == nullptr || size == 0) {
++        return PEEL_BAD_ARGUMENT;
++    }
++    std::scoped_lock guard{PeelStallWatch::report_lock};
++    const std::size_t length = std::min(std::strlen(PeelStallWatch::report), size - 1);
++    std::memcpy(out, PeelStallWatch::report, length);
++    out[length] = '\0';
++    return PeelStallWatch::report[0] != '\0' ? PEEL_OK : PEEL_NOT_FOUND;
++}
+diff --git a/src/common/file_derived.cpp b/src/common/file_derived.cpp
+--- a/src/common/file_derived.cpp
++++ b/src/common/file_derived.cpp
+@@ -741,10 +741,22 @@ struct Z3DSReadIOFile::Z3DSReadIOFileImpl {
+             return;
+         }
+ 
++        // Metadata is a few small text items; a damaged size is not allocated and a short read
++        // is not parsed. The metadata (advisory only) is then left out
++        constexpr u32 MaxMetadataSize = 1024 * 1024;
+         if (header.metadata_size && load_metadata) {
+-            std::vector<u8> buff(header.metadata_size);
+-            file->ReadAtBytes(buff.data(), buff.size(), header.header_size);
+-            metadata = Z3DSMetadata(buff);
++            if (header.metadata_size > MaxMetadataSize) {
++                LOG_ERROR(Common_Filesystem, "Invalid Z3DS metadata size {}",
++                          header.metadata_size);
++            } else {
++                std::vector<u8> buff(header.metadata_size);
++                if (file->ReadAtBytes(buff.data(), buff.size(), header.header_size) ==
++                    buff.size()) {
++                    metadata = Z3DSMetadata(buff);
++                } else {
++                    LOG_ERROR(Common_Filesystem, "Could not read Z3DS metadata");
++                }
++            }
+         }
+ 
+         seekable = ZSTD_seekable_create();
+diff --git a/src/common/peel_save_sync.h b/src/common/peel_save_sync.h
+new file mode 100644
+--- /dev/null
++++ b/src/common/peel_save_sync.h
+@@ -0,0 +1,271 @@
++// Copyright 2026 Azahar Emulator Project
++// Licensed under GPLv2 or any later version
++// Refer to the misc/licenses/gplv2.txt file included.
++
++#pragma once
++
++// Peel: make guest save files durable without blocking emulation.
++//
++// Host files written through FileSys::DiskFile (save data, extdata, NAND and SDMC archives) were
++// only fflush()ed/fclose()d, so a save stayed in the page cache until kernel writeback. On an
++// exFAT card a power loss in that window can drop the save or leave it half written.
++//
++// DiskFile calls NoteDirty(path) when a file it actually wrote is closed (or destroyed), and when
++// the guest asks for a flush. One lazily started worker thread waits until no new note arrived
++// for kQuiet (so a burst of files gives one pass), at most kMaxDelay after the first note (so a
++// game that keeps writing still gets synced), then reopens each noted path read-only and fsync()s
++// it plus a few levels of its parent directories. Per-file fsync only flushes what was written,
++// unlike syncfs(), which would also flush unrelated dirty data (shader cache, recordings) on the
++// same card. Large
++// extdata/SDMC files are synced only on close/flush, never per write.
++//
++// The emulation thread only takes a mutex and inserts a path; it never waits for the disk.
++// FinalSync() (retro_unload_game, after System::Shutdown closed every file) flushes what is
++// pending immediately and waits a bounded time; a worker that is still busy after that is
++// joined later (next NoteDirty or the static destructor), never detached.
++//
++// PEEL_SAVE_SYNC=0 disables all of this (read once). Nothing happens unless a file was written.
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdlib>
++#include <mutex>
++#include <set>
++#include <string>
++#include <system_error>
++#include <thread>
++#include "common/common_types.h"
++#include "common/logging/log.h"
++
++#if defined(__linux__) && !defined(ANDROID) && !defined(__ANDROID__) &&                            \
++    !defined(HAVE_LIBRETRO_VFS)
++#define PEEL_SAVE_SYNC_POSIX 1
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
++
++namespace Common::PeelSaveSync {
++
++namespace detail {
++
++using Clock = std::chrono::steady_clock;
++constexpr auto kQuiet = std::chrono::milliseconds(1500);
++constexpr auto kMaxDelay = std::chrono::seconds(10);
++constexpr std::size_t kMaxPending = 4096; // sync at once past this many distinct paths
++constexpr int kDirLevels = 4; // parent folders synced per file (save data sits 4 below title/)
++
++// Trivially destructible flags: still readable during static destruction.
++inline std::atomic<bool> g_started{false};
++inline std::atomic<bool> g_dead{false};
++
++inline bool Enabled() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_SAVE_SYNC");
++        return !(v && v[0] == '0' && v[1] == '\0');
++    }();
++    return on;
++}
++
++#ifdef PEEL_SAVE_SYNC_POSIX
++/// fsync one path. A path that no longer exists has nothing left to sync and counts as success.
++inline bool FsyncPath(const std::string& path, bool directory) {
++    const int flags = O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK | (directory ? O_DIRECTORY : 0);
++    int fd;
++    do {
++        fd = ::open(path.c_str(), flags);
++    } while (fd < 0 && errno == EINTR);
++    if (fd < 0) {
++        return errno == ENOENT || errno == ENOTDIR;
++    }
++    struct stat st {};
++    bool ok = true;
++    if (::fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
++        int ret;
++        do {
++            ret = ::fsync(fd);
++        } while (ret < 0 && errno == EINTR);
++        ok = ret == 0 || errno == EINVAL || errno == EROFS;
++    }
++    ::close(fd);
++    return ok;
++}
++#endif
++
++struct State {
++    std::mutex m;
++    std::condition_variable work_cv;
++    std::condition_variable done_cv;
++    std::set<std::string> pending;
++    Clock::time_point first_note{};
++    Clock::time_point last_note{};
++    std::thread worker;
++    bool running = false; // worker loop is alive
++    bool stop = false;    // sync everything pending now, then leave the loop
++    u64 synced = 0;
++    u64 failed = 0;
++
++    ~State() {
++        g_dead.store(true);
++        std::thread last;
++        {
++            std::lock_guard lk(m);
++            stop = true;
++            last = std::move(worker);
++        }
++        work_cv.notify_all();
++        if (last.joinable()) {
++            last.join();
++        }
++    }
++};
++
++inline State& Get() {
++    static State s;
++    return s;
++}
++
++inline void WorkerLoop(State* s) {
++    std::unique_lock lk(s->m);
++    for (;;) {
++        if (s->pending.empty()) {
++            if (s->stop) {
++                break;
++            }
++            s->work_cv.wait(lk);
++            continue;
++        }
++        if (!s->stop && s->pending.size() < kMaxPending) {
++            const auto due = std::min(s->last_note + kQuiet, s->first_note + kMaxDelay);
++            if (Clock::now() < due) {
++                s->work_cv.wait_until(lk, due);
++                continue;
++            }
++        }
++        std::set<std::string> batch;
++        batch.swap(s->pending);
++        lk.unlock();
++        u64 ok = 0;
++        u64 bad = 0;
++#ifdef PEEL_SAVE_SYNC_POSIX
++        try {
++            std::set<std::string> dirs;
++            for (const std::string& path : batch) {
++                ++(FsyncPath(path, false) ? ok : bad);
++                // New or renamed files also need their directory entry on disk, and a first
++                // save may have just created the folders above them (title/.../data/<id>), so
++                // take a few levels of parents. The set keeps each folder once per pass.
++                std::string::size_type end = path.size();
++                for (int level = 0; level < kDirLevels; ++level) {
++                    const auto slash = path.rfind('/', end - 1);
++                    if (slash == std::string::npos || slash == 0) {
++                        break;
++                    }
++                    dirs.insert(path.substr(0, slash));
++                    end = slash;
++                }
++            }
++            // Deepest first, so a folder's entry is synced before the folder that holds it.
++            for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
++                FsyncPath(*it, true);
++            }
++        } catch (...) {
++            ++bad; // out of memory: skip this pass, writeback still happens later
++        }
++#endif
++        lk.lock();
++        s->synced += ok;
++        s->failed += bad;
++    }
++    s->running = false;
++    s->done_cv.notify_all();
++}
++
++} // namespace detail
++
++/// Notes that the host file at `path` was written and should reach the disk soon.
++/// Cheap and non-blocking; safe to call from the emulation thread.
++inline void NoteDirty(const std::string& path) {
++#ifdef PEEL_SAVE_SYNC_POSIX
++    using namespace detail;
++    if (path.empty() || path.rfind("fd://", 0) == 0 || g_dead.load() || !Enabled()) {
++        return;
++    }
++    State& s = Get();
++    std::lock_guard lk(s.m);
++    const auto now = Clock::now();
++    try {
++        if (s.pending.empty()) {
++            s.first_note = now;
++        }
++        s.pending.insert(path);
++    } catch (...) {
++        return;
++    }
++    s.last_note = now;
++    if (!s.running) {
++        // A previous worker already left its loop (it cleared `running` under this mutex),
++        // so this join only waits for its thread to return.
++        if (s.worker.joinable()) {
++            s.worker.join();
++        }
++        s.stop = false;
++        try {
++            s.worker = std::thread(WorkerLoop, &s);
++            s.running = true;
++            g_started.store(true);
++        } catch (const std::system_error&) {
++            s.pending.clear(); // no thread: fall back to normal kernel writeback
++            return;
++        }
++    }
++    s.work_cv.notify_one();
++#else
++    (void)path;
++#endif
++}
++
++/// Syncs everything noted so far and stops the worker, waiting at most `max_wait`.
++/// Call after all save files are closed (System::Shutdown). Returns false on timeout.
++inline bool FinalSync(std::chrono::milliseconds max_wait) {
++    using namespace detail;
++    if (!g_started.load() || g_dead.load()) {
++        return true; // nothing was ever written
++    }
++    State& s = Get();
++    std::unique_lock lk(s.m);
++    if (s.running) {
++        s.stop = true;
++        s.work_cv.notify_all();
++    }
++    const bool done = s.done_cv.wait_for(lk, max_wait, [&s] { return !s.running; });
++    const u64 synced = s.synced;
++    const u64 failed = s.failed;
++    std::thread finished;
++    if (done) {
++        s.synced = 0;
++        s.failed = 0;
++        finished = std::move(s.worker); // (taken under the lock: NoteDirty may start another)
++    }
++    lk.unlock();
++    if (!done) {
++        // Leave it running; it is joined by the next NoteDirty or at static destruction.
++        LOG_WARNING(Service_FS, "Save sync still running after {} ms ({} files synced)",
++                    max_wait.count(), synced);
++        return false;
++    }
++    if (finished.joinable()) {
++        finished.join();
++    }
++    if (failed != 0) {
++        LOG_WARNING(Service_FS, "Save sync: {} files synced, {} failed", synced, failed);
++    } else {
++        LOG_INFO(Service_FS, "Save sync: {} files synced", synced);
++    }
++    return true;
++}
++
++} // namespace Common::PeelSaveSync
+diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
+--- a/src/core/arm/dynarmic/arm_dynarmic.cpp
++++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
+@@ -35,6 +35,7 @@
+ #include "core/hle/kernel/kernel.h"
+ #include "core/hle/kernel/process.h"
+ #include "core/hle/kernel/svc.h"
++#include "core/hle/kernel/thread.h"
+ #include "core/hle/kernel/vm_manager.h"
+ #include "core/memory.h"
+ 
+@@ -221,6 +222,13 @@ public:
+                 break;
+             }
+             Core::LogException(parent.system, exc_type);
++            // The console would end the program here. Set back to the place it came from, the
++            // thread would meet the same exception again and again for all of its time, with a
++            // report written each time: no frame would be finished any more, and neither the
++            // menu nor the way out would answer. So it stays where it is instead. Time goes
++            // on, and with it the display, the menu and the way out.
++            parent.system.Kernel().GetCurrentThreadManager().WaitCurrentThread_Sleep();
++            parent.PrepareReschedule();
+         }
+     }
+ 
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -11,6 +11,7 @@
+ #include "common/arch.h"
+ #include "common/hitch_tracker.h"
+ #include "common/logging/log.h"
++#include "common/peel_stall.h"
+ #include "common/scope_exit.h"
+ #include "common/settings.h"
+ #include "common/tar_file.h"
+@@ -1048,6 +1049,7 @@ void System::Reset() {
+ 
+     restore_ipc_recorder = std::move(kernel->BackupIPCRecorder());
+ 
++    Common::PeelStall::reboot_epoch.fetch_add(1, std::memory_order_relaxed);
+     Shutdown();
+ 
+     if (!m_chainloadpath.empty()) {
+diff --git a/src/core/file_sys/disk_archive.cpp b/src/core/file_sys/disk_archive.cpp
+--- a/src/core/file_sys/disk_archive.cpp
++++ b/src/core/file_sys/disk_archive.cpp
+@@ -10,6 +10,7 @@
+ #include "common/common_types.h"
+ #include "common/file_util.h"
+ #include "common/logging/log.h"
++#include "common/peel_save_sync.h"
+ #include "common/string_util.h"
+ #include "core/file_sys/disk_archive.h"
+ #include "core/file_sys/errors.h"
+@@ -49,10 +50,14 @@ ResultVal<std::size_t> DiskFile::Write(const u64 offset, const std::size_t lengt
+                   length, written);
+         return ResultInsufficientSpace;
+     }
++    peel_written = true;
+     if (flush && !file->Flush()) {
+         LOG_ERROR(Service_FS, "Flush failed writing {}", file->Filename());
+         return ResultInsufficientSpace;
+     }
++    if (flush) {
++        Common::PeelSaveSync::NoteDirty(file->Filename());
++    }
+     return written;
+ }
+ 
+@@ -65,11 +70,33 @@ bool DiskFile::SetSize(const u64 size) const {
+         LOG_ERROR(Service_FS, "SetSize({}) failed on {}", size, file->Filename());
+         return false;
+     }
++    peel_written = true;
+     return true;
+ }
+ 
++void DiskFile::Flush() const {
++    file->Flush();
++    if (peel_written) {
++        Common::PeelSaveSync::NoteDirty(file->Filename());
++    }
++}
++
+ bool DiskFile::Close() {
+-    return file->Close();
++    const bool ok = file->Close();
++    if (peel_written) {
++        peel_written = false;
++        Common::PeelSaveSync::NoteDirty(file->Filename());
++    }
++    return ok;
++}
++
++DiskFile::~DiskFile() {
++    // A file the guest never closed (session dropped, emulation shut down, state loaded).
++    if (peel_written && file) {
++        file->Close();
++        peel_written = false;
++        Common::PeelSaveSync::NoteDirty(file->Filename());
++    }
+ }
+ 
+ DiskDirectory::DiskDirectory(const std::string& path) {
+diff --git a/src/core/file_sys/disk_archive.h b/src/core/file_sys/disk_archive.h
+--- a/src/core/file_sys/disk_archive.h
++++ b/src/core/file_sys/disk_archive.h
+@@ -28,6 +28,7 @@ public:
+         delay_generator = std::move(delay_generator_);
+         mode.hex = mode_.hex;
+     }
++    ~DiskFile() override;
+ 
+     ResultVal<std::size_t> Read(u64 offset, std::size_t length, u8* buffer) const override;
+     ResultVal<std::size_t> Write(u64 offset, std::size_t length, bool flush, bool update_timestamp,
+@@ -36,13 +37,14 @@ public:
+     bool SetSize(u64 size) const override;
+     bool Close() override;
+ 
+-    void Flush() const override {
+-        file->Flush();
+-    }
++    void Flush() const override;
+ 
+ protected:
+     Mode mode;
+     std::unique_ptr<FileUtil::IOFile> file;
++    // Peel: set once this file changed on the host, so closing it queues a background
++    // fsync (common/peel_save_sync.h). Not serialized.
++    mutable bool peel_written = false;
+ 
+     DiskFile() = default;
+ 
+diff --git a/src/core/loader/3dsx.cpp b/src/core/loader/3dsx.cpp
+--- a/src/core/loader/3dsx.cpp
++++ b/src/core/loader/3dsx.cpp
+@@ -120,6 +120,14 @@ static THREEDSX_Error Load3DSXFile(Core::System& system, FileUtil::IOFileBase* f
+         loadinfo.seg_sizes[2] < hdr.data_seg_size) {
+         return ERROR_READ;
+     }
++    // .bss is the tail of the data segment; the three segments must fit in one process image
++    // without the u32 sum wrapping around
++    if (hdr.bss_size > hdr.data_seg_size ||
++        u64{loadinfo.seg_sizes[0]} + loadinfo.seg_sizes[1] + loadinfo.seg_sizes[2] >
++            Memory::PROCESS_IMAGE_MAX_SIZE) {
++        LOG_ERROR(Loader, "Invalid 3DSX segment sizes");
++        return ERROR_READ;
++    }
+     u32 offsets[2] = {loadinfo.seg_sizes[0], loadinfo.seg_sizes[0] + loadinfo.seg_sizes[1]};
+     u32 n_reloc_tables = hdr.reloc_hdr_size / sizeof(u32);
+     std::vector<u8> program_image(loadinfo.seg_sizes[0] + loadinfo.seg_sizes[1] +
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <bit>
+ #include <csignal>
+ #include <cstdlib>
+ #include <cstring>
+@@ -1848,6 +1849,17 @@ void MemorySystem::UnregisterPageTable(std::shared_ptr<PageTable> page_table) {
+ 
+ template <typename T>
+ void MemorySystem::UnmappedAccess(const VAddr vaddr, const T value, bool read) {
++    // A program that has lost its way makes millions of them
++    static std::atomic<u64> count{};
++    const u64 number = count.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (number > 64 && !std::has_single_bit(number) && !Settings::values.enable_exception_handler) {
++#ifdef ENABLE_GDBSTUB
++        if (GDBStub::IsConnected()) {
++            GDBStub::Break(SIGSEGV);
++        }
++#endif
++        return;
++    }
+     const std::string mode = (read ? "Read" : "Write");
+     const std::string value_str = read ? std::string("") : fmt::format(" 0x{:08X}", value);
+     const std::string message = fmt::format("unmapped {}{}{} @ 0x{:08X} at PC 0x{:08X}", mode,
+@@ -1858,6 +1870,10 @@ void MemorySystem::UnmappedAccess(const VAddr vaddr, const T value, bool read) {
+     }
+ #endif
+     LOG_ERROR(HW_Memory, "{}", message);
++    if (number >= 64) {
++        LOG_ERROR(HW_Memory, "{} accesses to unmapped memory so far, not all of them listed",
++                  number);
++    }
+     if (Settings::values.enable_exception_handler) {
+         Core::LogException(impl->system, read ? Core::ExceptionType::UnmappedRead
+                                               : Core::ExceptionType::UnmappedWrite);

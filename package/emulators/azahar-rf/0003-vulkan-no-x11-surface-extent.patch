@@ -1,0 +1,109 @@
+azahar-rf: Vulkan without X11 headers, layout from the surface extent
+
+diff --git a/src/core/frontend/emu_window.h b/src/core/frontend/emu_window.h
+index 5b8d09e7f..6b3838744 100644
+--- a/src/core/frontend/emu_window.h
++++ b/src/core/frontend/emu_window.h
+@@ -28,6 +28,7 @@ enum class WindowSystemType : u8 {
+     MacOS,
+     X11,
+     Wayland,
++    EGLFS,
+     LibRetro,
+ };
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_platform.cpp b/src/video_core/renderer_vulkan/vk_platform.cpp
+index 352aba458..836bb07c0 100644
+--- a/src/video_core/renderer_vulkan/vk_platform.cpp
++++ b/src/video_core/renderer_vulkan/vk_platform.cpp
+@@ -11,8 +11,15 @@
+ #define VK_USE_PLATFORM_METAL_EXT
+ #else
+ #define VK_USE_PLATFORM_WAYLAND_KHR
++// Defining VK_USE_PLATFORM_XLIB_KHR makes vulkan.h include <X11/Xlib.h>, which
++// is absent on a Wayland-only or fbdev-only sysroot.  Ask for it only when the
++// header is really there, so an X11 build is unaffected.
++#if defined(__has_include)
++#if __has_include(<X11/Xlib.h>)
+ #define VK_USE_PLATFORM_XLIB_KHR
+ #endif
++#endif
++#endif
+ 
+ #include <memory>
+ #include <vector>
+@@ -145,6 +152,7 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
+         }
+     }
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
++#if defined(VK_USE_PLATFORM_XLIB_KHR)
+     if (window_info.type == Frontend::WindowSystemType::X11) {
+         const vk::XlibSurfaceCreateInfoKHR xlib_ci = {
+             .dpy = static_cast<Display*>(window_info.display_connection),
+@@ -156,7 +164,9 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
+             LOG_ERROR(Render_Vulkan, "Failed to initialize Xlib surface: {}", vk::to_string(res));
+             UNREACHABLE();
+         }
+-    } else if (window_info.type == Frontend::WindowSystemType::Wayland) {
++    } else
++#endif
++    if (window_info.type == Frontend::WindowSystemType::Wayland) {
+         const vk::WaylandSurfaceCreateInfoKHR wayland_ci = {
+             .display = static_cast<wl_display*>(window_info.display_connection),
+             .surface = static_cast<wl_surface*>(window_info.render_surface),
+@@ -231,9 +241,11 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
+         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+         break;
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
++#if defined(VK_USE_PLATFORM_XLIB_KHR)
+     case Frontend::WindowSystemType::X11:
+         extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+         break;
++#endif
+     case Frontend::WindowSystemType::Wayland:
+         extensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+         break;
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+index fd04e0e59..1a12f7d97 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -123,6 +123,39 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+       use_present_thread{Settings::values.async_presentation.GetValue()},
+       is_main_window{!emu_window.isSecondary()},
+       last_render_surface{emu_window.GetWindowInfo().render_surface}, copy_meter{instance} {
++    // Sync framebuffer layout with actual Vulkan surface extent.
++    // On Wayland with a rotated display (e.g. weston transform=rotate-90), SDL reports
++    // the window size asynchronously via Wayland configure events. The VK window has no
++    // GL context creation to force a wl_display_roundtrip(), so OnResize() may fire
++    // before the fullscreen configure arrives and end up with the pre-fullscreen size.
++    // The Vulkan surface capabilities are always authoritative, so use them to correct
++    // the layout before any frames are rendered.
++    const vk::Extent2D actual_extent = swapchain.GetExtent();
++    const auto& current_layout = emu_window.GetFramebufferLayout();
++    if (actual_extent.width > 0 && actual_extent.height > 0 &&
++        (actual_extent.width != current_layout.width ||
++         actual_extent.height != current_layout.height)) {
++        // Don't override the layout if the mismatch is a 90° rotation pair: the VK window's
++        // OnResize() intentionally swaps portrait Wayland surface dims to landscape so that
++        // HybridScreen layout matches what the GL/EGL renderer sees on rotated displays.
++        const bool is_rotation_pair = (actual_extent.width == current_layout.height &&
++                                       actual_extent.height == current_layout.width);
++        if (is_rotation_pair) {
++            LOG_INFO(Render_Vulkan,
++                     "Framebuffer layout ({}x{}) vs Vulkan extent ({}x{}) is a 90° rotation pair; "
++                     "keeping layout as-is (display rotation correction applied in OnResize)",
++                     current_layout.width, current_layout.height,
++                     actual_extent.width, actual_extent.height);
++        } else {
++            LOG_INFO(Render_Vulkan,
++                     "Framebuffer layout ({}x{}) does not match Vulkan surface extent ({}x{}); "
++                     "correcting layout to match Vulkan surface",
++                     current_layout.width, current_layout.height,
++                     actual_extent.width, actual_extent.height);
++            emu_window.UpdateCurrentFramebufferLayout(actual_extent.width, actual_extent.height);
++        }
++    }
++
+ #ifdef ANDROID
+     const bool use_front_buffer = FrontBuffer::IsDisplayEligibleNow(
+         is_main_window, low_refresh_rate, vsync_enabled, Settings::GetFrameLimit());

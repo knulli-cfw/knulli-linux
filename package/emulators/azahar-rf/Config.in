@@ -1,0 +1,8 @@
+config BR2_PACKAGE_AZAHAR_RF
+    bool "azahar-rf"
+    select BR2_PACKAGE_OPENAL
+    select BR2_PACKAGE_SDL2
+    help
+      Azahar RF, a performance fork of Azahar (3DS). Vulkan only.
+
+      https://github.com/rfandango/azahar-rf

@@ -1,0 +1,33 @@
+peel3ds: own core name, target and output dir, apart from the azahar core
+
+--- a/src/citra_libretro/CMakeLists.txt
++++ b/src/citra_libretro/CMakeLists.txt
+@@ -31,7 +31,8 @@
+         citra_libretro.h
+         $<TARGET_OBJECTS:citra_libretro_common>)
+ 
+-set_target_properties(citra_libretro PROPERTIES OUTPUT_NAME "azahar_libretro")
++set_target_properties(citra_libretro PROPERTIES OUTPUT_NAME "peel3ds_libretro"
++    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+ 
+ create_target_directory_groups(citra_libretro)
+ 
+@@ -106,6 +107,6 @@
+   target_link_libraries(citra_libretro PRIVATE "-Wl,-Bsymbolic")
+ endif()
+ 
+-add_custom_target(azahar_libretro DEPENDS citra_libretro)
++add_custom_target(peel3ds_libretro DEPENDS citra_libretro)
+ 
+ target_include_directories(citra_libretro PRIVATE "${PROJECT_SOURCE_DIR}/externals/zstd/lib")
+--- a/src/citra_libretro/environment.cpp
++++ b/src/citra_libretro/environment.cpp
+@@ -299,7 +299,7 @@
+ 
+ void retro_get_system_info(struct retro_system_info* info) {
+     memset(info, 0, sizeof(*info));
+-    info->library_name = "Azahar";
++    info->library_name = "Peel 3DS";
+     info->library_version = Common::g_build_fullname;
+     info->need_fullpath = true;
+     info->valid_extensions = "3ds|3dsx|z3dsx|elf|axf|cci|zcci|cxi|zcxi|app|bcci|bcxi";

@@ -1,0 +1,565 @@
+Fast-forward, the video clock control during it, and normal-speed audio.
+
+diff --git a/src/audio_core/dsp_interface.cpp b/src/audio_core/dsp_interface.cpp
+--- a/src/audio_core/dsp_interface.cpp
++++ b/src/audio_core/dsp_interface.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <string_view>
+ #include <algorithm>
+ #include <cstddef>
+ #include <thread>
+@@ -163,9 +164,195 @@ void DspInterface::OutputFrame(StereoFrame16 frame) {
+ void DspInterface::OutputFrameLocked(StereoFrame16 frame, bool ahead) {
+     std::scoped_lock lock{csnd_mutex};
+     MixCsnd(frame);
++    if (!ahead && QueueInFastForward(frame)) {
++        return;
++    }
++    if (!ahead && !KeepInFastForward(frame)) {
++        return;
++    }
+     PushSamples(frame, ahead);
+ }
+ 
++namespace {
++/// 0: as before r32 (pieces left out), 1: normal-speed sound from a short queue
++int FastForwardAudioMode() {
++    static const int mode = [] {
++        const char* value = std::getenv("PEEL_FF_AUDIO");
++        if (value == nullptr) {
++            return 0;
++        }
++        return std::string_view{value} == "normal" || value[0] == '1' ? 1 : 0;
++    }();
++    return mode;
++}
++/// The longest the queue may grow to, in samples: PEEL_FF_AUDIO_MS, 200 to 3000, 1500 if unset
++std::size_t FastForwardQueueLimit() {
++    static const std::size_t limit = [] {
++        const char* value = std::getenv("PEEL_FF_AUDIO_MS");
++        const long ms = value != nullptr ? std::clamp(std::atol(value), 200L, 3000L) : 1500L;
++        return static_cast<std::size_t>(ms * native_sample_rate / 1000);
++    }();
++    return limit;
++}
++bool FastForwardDiag() {
++    static const bool diag = std::getenv("PEEL_FF_DIAG") != nullptr;
++    return diag;
++}
++bool IsQuiet(const std::array<s16, 2>& s) {
++    // About -48 dB of full scale: what is left out here is not missed
++    constexpr int QUIET = 128;
++    return std::abs(s[0]) < QUIET && std::abs(s[1]) < QUIET;
++}
++} // namespace
++
++bool DspInterface::QueueInFastForward(std::span<const std::array<s16, 2>> samples) {
++    const bool fast = FastForwardAudioMode() == 1 && system.frame_limiter.IsFastForward() &&
++                      sink && sink->ImmediateSubmission();
++    if (!fast) {
++        if (ff_queue_active) {
++            EndFastForwardQueue();
++        }
++        return false;
++    }
++    const auto now = std::chrono::steady_clock::now();
++    if (!ff_queue_active) {
++        ff_queue_active = true;
++        ff_due = 0.0;
++        ff_time = now;
++        ff_count = {};
++    }
++    ff_queue.insert(ff_queue.end(), samples.begin(), samples.end());
++    ff_count.produced += samples.size();
++
++    // Too long a queue: first quiet stretches of 10 ms or more, kept to 2 ms of quiet each,
++    // then the oldest sound down to half the limit, joined over 5 ms
++    const std::size_t limit = FastForwardQueueLimit();
++    if (ff_queue.size() > limit) {
++        constexpr std::size_t QUIET_RUN = native_sample_rate / 100;
++        constexpr std::size_t QUIET_KEEP = native_sample_rate / 500;
++        std::deque<std::array<s16, 2>> kept;
++        std::size_t run = 0;
++        const auto cut_run = [&] {
++            // The middle of the quiet run that ends here
++            if (run >= QUIET_RUN) {
++                const std::size_t remove = run - 2 * QUIET_KEEP;
++                kept.erase(kept.end() - static_cast<std::ptrdiff_t>(run - QUIET_KEEP),
++                           kept.end() - static_cast<std::ptrdiff_t>(QUIET_KEEP));
++                ff_count.quiet_left_out += remove;
++            }
++            run = 0;
++        };
++        for (const auto& s : ff_queue) {
++            if (IsQuiet(s)) {
++                run++;
++            } else {
++                cut_run();
++            }
++            kept.push_back(s);
++        }
++        cut_run();
++        ff_queue.swap(kept);
++        // Not to be done again with the next frame: what quiet left little room is cut too
++        if (ff_queue.size() > limit * 3 / 4) {
++            const std::size_t drop = ff_queue.size() - limit / 2;
++            constexpr std::size_t JOIN = native_sample_rate / 200;
++            std::array<std::array<s16, 2>, JOIN> before{};
++            for (std::size_t i = 0; i < JOIN; i++) {
++                before[i] = ff_queue[i];
++            }
++            ff_queue.erase(ff_queue.begin(), ff_queue.begin() + static_cast<std::ptrdiff_t>(drop));
++            for (std::size_t i = 0; i < JOIN && i < ff_queue.size(); i++) {
++                const float in = static_cast<float>(i + 1) / static_cast<float>(JOIN);
++                for (std::size_t side = 0; side < 2; side++) {
++                    ff_queue[i][side] = static_cast<s16>(
++                        static_cast<float>(ff_queue[i][side]) * in +
++                        static_cast<float>(before[i][side]) * (1.0f - in));
++                }
++            }
++            ff_count.sound_left_out += drop;
++            ff_count.cuts++;
++        }
++    }
++    ff_count.longest_queue = std::max(ff_count.longest_queue, ff_queue.size());
++
++    // What real time takes of it: as much as has passed since the last time. Not more than a
++    // tenth of a second at once (a pause, a load), and what the queue cannot give is not owed.
++    constexpr double MOST_AT_ONCE = native_sample_rate / 10.0;
++    ff_due += std::min(std::chrono::duration<double>(now - ff_time).count() * native_sample_rate,
++                       MOST_AT_ONCE);
++    ff_time = now;
++    const std::size_t due = std::min(ff_queue.size(), static_cast<std::size_t>(ff_due));
++    ff_due -= static_cast<double>(due);
++    if (ff_queue.size() == due) {
++        ff_due = std::min(ff_due, static_cast<double>(samples_per_frame));
++    }
++    if (due != 0) {
++        std::vector<std::array<s16, 2>> out(ff_queue.begin(),
++                                            ff_queue.begin() + static_cast<std::ptrdiff_t>(due));
++        ff_queue.erase(ff_queue.begin(), ff_queue.begin() + static_cast<std::ptrdiff_t>(due));
++        ff_count.played += due;
++        PushSamples(out);
++    }
++    return true;
++}
++
++void DspInterface::EndFastForwardQueue() {
++    // What is still queued is not played after fast-forward ends: the sound would lag the game
++    if (FastForwardDiag()) {
++        LOG_WARNING(Audio, "FF audio: produced {} played {} quiet left out {} sound left out {} "
++                    "in {} cuts, longest queue {} ms, {} ms dropped at the end",
++                    ff_count.produced, ff_count.played, ff_count.quiet_left_out,
++                    ff_count.sound_left_out, ff_count.cuts,
++                    ff_count.longest_queue * 1000 / native_sample_rate,
++                    ff_queue.size() * 1000 / native_sample_rate);
++    }
++    ff_queue.clear();
++    ff_queue_active = false;
++    ff_due = 0.0;
++    // The pieces of the other way start afresh
++    fast_forward_surplus = 0.0;
++    fast_forward_skipping = false;
++}
++
++bool DspInterface::KeepInFastForward(StereoFrame16& frame) {
++    // Pieces of at least this many samples are left out at a time: a seam is heard less than
++    // many of them are
++    constexpr double PIECE = 4.0 * samples_per_frame;
++    const bool fast = system.frame_limiter.IsFastForward() && sink && sink->ImmediateSubmission() &&
++                      FastForwardAudioMode() == 0;
++    if (!fast) {
++        fast_forward_surplus = 0.0;
++        if (!fast_forward_skipping) {
++            return true;
++        }
++    } else {
++        const double speed = std::max(1.0, system.frame_limiter.GetEmulationSpeed());
++        fast_forward_surplus += samples_per_frame * (1.0 - 1.0 / speed);
++        if (!fast_forward_skipping) {
++            if (fast_forward_surplus < PIECE) {
++                return true;
++            }
++            fast_forward_skipping = true;
++            fast_forward_tail = frame;
++        }
++        if (fast_forward_surplus >= samples_per_frame) {
++            fast_forward_surplus -= samples_per_frame;
++            return false;
++        }
++    }
++    // Goes on from here: from what would have come next to what does
++    fast_forward_skipping = false;
++    for (std::size_t i = 0; i < frame.size(); i++) {
++        const float in = static_cast<float>(i + 1) / static_cast<float>(frame.size());
++        for (std::size_t side = 0; side < 2; side++) {
++            frame[i][side] =
++                static_cast<s16>(static_cast<float>(frame[i][side]) * in +
++                                 static_cast<float>(fast_forward_tail[i][side]) * (1.0f - in));
++        }
++    }
++    return true;
++}
++
+ void DspInterface::OutputSample(std::array<s16, 2> sample) {
+     std::scoped_lock lock{production_mutex, csnd_mutex};
+     MixCsnd({&sample, 1});
+@@ -216,9 +403,21 @@ void DspInterface::OutputCsndFrame(const StereoFrame16& frame) {
+ 
+     if (csnd_frames_without_dsp >= CsndFramesBeforeDspIdle) {
+         // The DSP is not running, CSND is the only output.
+-        const std::vector<std::array<s16, 2>> samples(csnd_pending.begin(), csnd_pending.end());
++        std::vector<std::array<s16, 2>> samples;
++        samples.reserve(csnd_pending.size());
++        while (csnd_pending.size() >= samples_per_frame) {
++            StereoFrame16 piece;
++            std::copy_n(csnd_pending.begin(), piece.size(), piece.begin());
++            csnd_pending.erase(csnd_pending.begin(), csnd_pending.begin() + piece.size());
++            if (KeepInFastForward(piece)) {
++                samples.insert(samples.end(), piece.begin(), piece.end());
++            }
++        }
++        samples.insert(samples.end(), csnd_pending.begin(), csnd_pending.end());
+         csnd_pending.clear();
+-        PushSamples(samples);
++        if (!samples.empty() && !QueueInFastForward(samples)) {
++            PushSamples(samples);
++        }
+         return;
+     }
+ 
+diff --git a/src/audio_core/dsp_interface.h b/src/audio_core/dsp_interface.h
+--- a/src/audio_core/dsp_interface.h
++++ b/src/audio_core/dsp_interface.h
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <chrono>
++#include <deque>
+ #include <array>
+ #include <limits>
+ #include <memory>
+@@ -187,6 +189,28 @@ private:
+     std::unique_ptr<Sink> sink;
+     /// Whether frames may be mixed ahead of the emulation, as the emulation thread last found
+     std::atomic<bool> ahead_allowed = false;
++
++    /// Makes `frame` one that can follow the sound handed over last, or returns false if it is
++    /// to be left out: in fast-forward, so that what is left takes as long as real time does
++    bool KeepInFastForward(StereoFrame16& frame);
++    double fast_forward_surplus = 0.0; ///< samples handed over too many
++
++    /// PEEL_FF_AUDIO=normal (r32, #29): in fast-forward the sound is not cut into short pieces
++    /// but played at its own speed from a queue that is kept short: where it grows too long
++    /// quiet stretches are left out first, then the oldest sound. Returns true where it took the
++    /// samples (the caller then hands nothing over itself).
++    bool QueueInFastForward(std::span<const std::array<s16, 2>> samples);
++    void EndFastForwardQueue();
++    std::deque<std::array<s16, 2>> ff_queue;
++    double ff_due = 0.0; ///< samples real time has asked for that were not handed over yet
++    std::chrono::steady_clock::time_point ff_time{}; ///< when samples were last handed over
++    bool ff_queue_active = false;
++    struct FastForwardAudioCount {
++        u64 produced = 0, played = 0, quiet_left_out = 0, sound_left_out = 0, cuts = 0;
++        std::size_t longest_queue = 0;
++    } ff_count;
++    bool fast_forward_skipping = false;
++    StereoFrame16 fast_forward_tail{}; ///< what would have followed the sound handed over last
+     /// Frames the output stage has too many of, for the source to leave out
+     std::atomic<u32> spare_frames = 0;
+     /// What the sink was made for, to tell whether settings that were applied anew ask for
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the LICENSE.txt file included.
+ 
+ #include "core/file_sys/peel_mods.h"
++#include <algorithm>
+ #include <list>
+ #include <numeric>
+ #include <vector>
+@@ -76,6 +77,9 @@ public:
+     bool game_loaded = false;
+     bool first_run_loop = true;
+     bool governing_video_clock = false;
++    bool video_seen = false;
++    bool ff_seen = false;
++    double governed_speed = 1.0;
+     struct retro_hw_render_callback hw_render{};
+ };
+ 
+@@ -390,12 +394,45 @@ void retro_run() {
+         return value && std::string_view{value} == "1";
+     }();
+     auto& system = Core::System::GetInstance();
++    const bool fast_forward = LibRetro::IsFastForwarding();
++    system.frame_limiter.SetFastForward(fast_forward);
+     const auto emulated = use_clock_governor ? system.CoreTiming().GetGlobalTimeUs()
+                                              : std::chrono::microseconds::zero();
+-    const bool external_frame = use_clock_governor && system.frame_limiter.HasVideoStream(emulated) &&
+-                                !LibRetro::IsFastForwarding();
++    // PEEL_FF_GOVERN (r32, #27): what fast-forward does to the clock governor of a video stream.
++    // Before r32 fast-forward released it: a title that keeps a thread busy while its video
++    // plays (all of a raised clock, or more than the host manages at the console's own) then
++    // ran that thread at the full clock again, and the video, which goes by emulated time,
++    // played slower than without fast-forward. 1 (default) governs as at normal speed,
++    // 2 to the fast-forward target the frontend reports, 0 releases it as before.
++    static const int ff_govern = [] {
++        const char* value = std::getenv("PEEL_FF_GOVERN");
++        return value == nullptr ? 1 : (value[0] == '0' ? 0 : (value[0] == '2' ? 2 : 1));
++    }();
++    static const bool ff_diag = std::getenv("PEEL_FF_DIAG") != nullptr;
++    const bool video = use_clock_governor && system.frame_limiter.HasVideoStream(emulated);
++    const bool external_frame = video && (!fast_forward || ff_govern != 0);
++    double external_speed = 1.0;
++    if (external_frame && fast_forward && ff_govern == 2) {
++        // Unlimited counts as four times, the most a limit can be set to
++        const double rate = LibRetro::FastForwardRate();
++        external_speed = rate > 0.0 ? std::max(1.0, rate / SCREEN_REFRESH_RATE)
++                                    : (rate == 0.0 ? 4.0 : 1.0);
++    }
++    if (ff_diag && (external_frame != emu_instance->governing_video_clock ||
++                    video != emu_instance->video_seen || fast_forward != emu_instance->ff_seen ||
++                    external_speed != emu_instance->governed_speed)) {
++        LOG_WARNING(Core_Timing, "FF diag: video={} governed={} fast_forward={} speed={:.2f}",
++                    video, external_frame, fast_forward, external_speed);
++    }
++    emu_instance->video_seen = video;
++    emu_instance->ff_seen = fast_forward;
++    if (external_frame && external_speed != emu_instance->governed_speed) {
++        // What was measured against the other speed says nothing about this one
++        system.CoreTiming().RestartClockGovernorStretch();
++    }
++    emu_instance->governed_speed = external_speed;
+     if (external_frame) {
+-        system.frame_limiter.BeginExternalFrame(emulated);
++        system.frame_limiter.BeginExternalFrame(emulated, external_speed);
+     } else if (emu_instance->governing_video_clock) {
+         system.CoreTiming().RestoreRequestedProcessorClock();
+         LOG_INFO(Core_Timing, "Video clock governor released the requested clock");
+diff --git a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+--- a/src/citra_libretro/environment.cpp
++++ b/src/citra_libretro/environment.cpp
+@@ -170,6 +170,15 @@ bool IsFastForwarding() {
+     return environ_cb(RETRO_ENVIRONMENT_GET_FASTFORWARDING, &active) && active;
+ }
+ 
++double FastForwardRate() {
++    retro_throttle_state state{};
++    if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &state) ||
++        state.mode != RETRO_THROTTLE_FAST_FORWARD) {
++        return -1.0;
++    }
++    return state.rate > 0.0f ? static_cast<double>(state.rate) : 0.0;
++}
++
+ bool HasUpdatedConfig() {
+     bool updated = false;
+     return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated;
+diff --git a/src/citra_libretro/environment.h b/src/citra_libretro/environment.h
+--- a/src/citra_libretro/environment.h
++++ b/src/citra_libretro/environment.h
+@@ -107,6 +107,10 @@ void SubmitAudio(const int16_t* data, size_t frames);
+ bool HasUpdatedConfig();
+ bool IsFastForwarding();
+ 
++/// Frames per second fast-forward is held to, from the frontend's throttle state: 0 when it is
++/// not held to any, below 0 when the frontend does not tell
++double FastForwardRate();
++
+ /// Returns the current framebuffer.
+ uintptr_t GetFramebuffer();
+ 
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -664,7 +664,16 @@ double System::GetStableFrameTimeScale() {
+         std::chrono::duration<double>(now - audio_time_scale_updated).count(), LONGEST_STEP);
+     audio_time_scale_updated = now;
+ 
+-    const double wanted = std::clamp(1.0 / frame_limiter.GetEmulationSpeed(), 0.1, HIGHEST);
++    double wanted = std::clamp(1.0 / frame_limiter.GetEmulationSpeed(), 0.1, HIGHEST);
++    if (frame_limiter.IsFastForward()) {
++        // More than real time is what was asked for. Sound kept to real time would pass more
++        // slowly than everything else in the console does. A video player that goes by the
++        // sound then falls ever further behind what it reads and shows, until its buffers run
++        // over, some seconds in: what one did next was write through a pointer it had never
++        // been given. The sound too much for the device is left out on the way there instead
++        // (see DspInterface::KeepInFastForward).
++        wanted = std::max(wanted, 1.0);
++    }
+     double scale = audio_time_scale.load(std::memory_order_relaxed);
+     scale = wanted > scale ? std::min(wanted, scale + RISE_PER_SECOND * elapsed) : wanted;
+     audio_time_scale.store(scale, std::memory_order_relaxed);
+diff --git a/src/core/core_timing.cpp b/src/core/core_timing.cpp
+--- a/src/core/core_timing.cpp
++++ b/src/core/core_timing.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the license.txt file included.
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cmath>
+ #include <random>
+ #include <tuple>
+@@ -106,7 +107,10 @@ void Timing::GovernProcessorClock(std::chrono::microseconds emulated,
+                             static_cast<double>(clock_governor.emulated_us);
+         // The same of the time the thread itself ran, its waits left out. Not known where the
+         // system does not tell (zero), which then counts as no work at all.
+-        const double own_load = static_cast<double>(clock_governor.cpu_us) * speed_limit /
++        // Below the console's clock only for a host that cannot keep real time: a faster
++        // target (fast-forward, r32) does not take a title below what the console gives it
++        const double own_load = static_cast<double>(clock_governor.cpu_us) *
++                                std::min(speed_limit, 1.0) /
+                                 static_cast<double>(clock_governor.emulated_us);
+         const bool measured = clock_governor.has_baseline;
+         clock_governor.vblanks = 0;
+@@ -182,6 +186,12 @@ void Timing::GovernProcessorClock(std::chrono::microseconds emulated,
+                  "Processor clock: {:.0f} MHz of the {:.0f} MHz asked for is what the host manages",
+                  268.0 * granted, 268.0 * asked);
+     }
++    // PEEL_FF_DIAG (r32): every change, where it is seen (warnings reach the frontend's log)
++    static const bool ff_diag = std::getenv("PEEL_FF_DIAG") != nullptr;
++    if (ff_diag) {
++        LOG_WARNING(Core_Timing, "FF diag: clock {:.0f} of {:.0f} MHz", 268.0 * granted,
++                    268.0 * asked);
++    }
+ }
+ 
+ TimingEventType* Timing::RegisterEvent(const std::string& name, TimedCallback callback) {
+diff --git a/src/core/core_timing.h b/src/core/core_timing.h
+--- a/src/core/core_timing.h
++++ b/src/core/core_timing.h
+@@ -290,6 +290,10 @@ public:
+      * svcGetSystemTick go by, ticks on as before: the instructions take less of it.
+      */
+     void SetProcessorClockMultiplier(u32 multiplier);
++    /// Starts the governor's measuring stretch afresh, keeping the clock it has granted
++    void RestartClockGovernorStretch() {
++        clock_governor = {};
++    }
+     void RestoreRequestedProcessorClock() {
+         SetProcessorClockMultiplier(processor_clock_multiplier);
+     }
+diff --git a/src/core/perf_stats.cpp b/src/core/perf_stats.cpp
+--- a/src/core/perf_stats.cpp
++++ b/src/core/perf_stats.cpp
+@@ -13,6 +13,7 @@
+ #include <fmt/format.h>
+ #include "common/file_util.h"
+ #include "common/hitch_tracker.h"
++#include "common/peel_runtime.h"
+ #include "common/settings.h"
+ #include "common/trace_markers.h"
+ #include "core/core_timing.h"
+@@ -148,6 +149,7 @@ void PerfStats::EndSystemFrame() {
+     accumulated_frametime += frame_time;
+     last_system_frame_time = frame_time;
+     system_frames += 1;
++    Common::PeelMetrics::Add(Common::PeelMetrics::SystemFrames);
+ 
+     // TODO: Track previous frame times in a less stupid way. -OS
+     previous_previous_frame_length = previous_frame_length;
+@@ -161,6 +163,7 @@ void PerfStats::EndGameFrame() {
+ 
+     game_frames += 1;
+     total_game_frames += 1;
++    Common::PeelMetrics::Add(Common::PeelMetrics::GameFrames);
+     PerfStats::game_frames_updated = true;
+ }
+ 
+@@ -312,8 +315,9 @@ bool FrameLimiter::HasVideoStream(microseconds time) const {
+     return consecutive_conversions && time >= previous_conversion && time - previous_conversion <= 100ms;
+ }
+ 
+-void FrameLimiter::BeginExternalFrame(microseconds emulated) {
++void FrameLimiter::BeginExternalFrame(microseconds emulated, double speed) {
+     externally_paced = true;
++    external_speed = speed;
+     previous_system_time_us = emulated;
+     previous_walltime = Clock::now();
+     previous_cpu_time = ThreadCpuTime();
+@@ -397,6 +401,18 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
+     previous_walltime = now;
+ }
+ 
++void FrameLimiter::SetFastForward(bool value) {
++    if (value == fast_forward.load(std::memory_order_relaxed)) {
++        return;
++    }
++    fast_forward.store(value, std::memory_order_relaxed);
++    speed_stretch_start = {};
++    speed_stretch_count = 0;
++    speed_frame_times = {};
++    speed_frame_count = 0;
++    emulation_speed.store(1.0, std::memory_order_relaxed);
++}
++
+ void FrameLimiter::MeasureSpeed(Clock::time_point now, microseconds emulated_time, bool on_schedule,
+                                 double limit) {
+     using Seconds = std::chrono::duration<double>;
+diff --git a/src/core/perf_stats.h b/src/core/perf_stats.h
+--- a/src/core/perf_stats.h
++++ b/src/core/perf_stats.h
+@@ -204,9 +204,11 @@ public:
+     // The frontend owns the VBlank wait. Measure only work inside retro_run.
+     void NoteVideoConversion(std::chrono::microseconds time);
+     bool HasVideoStream(std::chrono::microseconds time) const;
+-    void BeginExternalFrame(std::chrono::microseconds emulated);
++    /// `speed`: what the frontend holds this frame to, 1 for real time (more while fast-forwarding)
++    void BeginExternalFrame(std::chrono::microseconds emulated, double speed = 1.0);
+     void EndExternalFrame() { externally_paced = false; }
+     bool ExternallyPaced() const { return externally_paced; }
++    double ExternalSpeed() const { return external_speed; }
+ 
+     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
+ 
+@@ -264,10 +266,21 @@ public:
+         return emulation_speed.load(std::memory_order_relaxed);
+     }
+ 
++    /**
++     * Tells that the user has asked for more than real time (or no longer does). The speed
++     * measured before such a change says nothing about the time after it and is forgotten.
++     * Emulation thread only.
++     */
++    void SetFastForward(bool value);
++    bool IsFastForward() const {
++        return fast_forward.load(std::memory_order_relaxed);
++    }
++
+ private:
+     std::chrono::microseconds previous_conversion{-1};
+     bool consecutive_conversions = false;
+     bool externally_paced = false;
++    double external_speed = 1.0;
+     void WaitForFrameAdvance();
+     /// `limit` is the speed the emulation is held to, zero if it is not held to any
+     void MeasureSpeed(Clock::time_point now, std::chrono::microseconds emulated_time,
+@@ -290,6 +303,8 @@ private:
+     /// Whether to use frame advancing (i.e. frame by frame)
+     std::atomic_bool frame_advancing_enabled;
+ 
++    std::atomic<bool> fast_forward{false};
++
+     /// Factor on the speed limit, see SetPacingScale
+     std::atomic<double> pacing_scale{1.0};
+ 
+diff --git a/src/video_core/renderer_base.cpp b/src/video_core/renderer_base.cpp
+--- a/src/video_core/renderer_base.cpp
++++ b/src/video_core/renderer_base.cpp
+@@ -373,7 +373,8 @@ void RendererBase::EndFrameParts(bool emulation, bool gpu) {
+         system.CoreTiming().GovernProcessorClock(
+             system.frame_limiter.LastIntervalEmulated(), system.frame_limiter.LastIntervalWork(),
+             system.frame_limiter.LastIntervalCpu(),
+-            system.frame_limiter.ExternallyPaced() ? 1.0 : Settings::GetFrameLimit() / 100.0,
++            system.frame_limiter.ExternallyPaced() ? system.frame_limiter.ExternalSpeed()
++                                                   : Settings::GetFrameLimit() / 100.0,
+             movie == Core::Movie::PlayMode::Recording || movie == Core::Movie::PlayMode::Playing);
+     }
+     if (gpu) {

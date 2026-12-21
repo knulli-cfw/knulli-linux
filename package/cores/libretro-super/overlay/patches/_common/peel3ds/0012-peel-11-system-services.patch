@@ -1,0 +1,1527 @@
+System services: image camera, amiibo, language, shared fonts, sockets and HTTP.
+
+diff --git a/src/citra_libretro/CMakeLists.txt b/src/citra_libretro/CMakeLists.txt
+--- a/src/citra_libretro/CMakeLists.txt
++++ b/src/citra_libretro/CMakeLists.txt
+@@ -26,6 +26,8 @@ endif()
+ 
+ add_library(citra_libretro SHARED
+         citra_libretro.cpp
++        peel_devices.cpp
++        peel_net.cpp
+         citra_libretro.h
+         $<TARGET_OBJECTS:citra_libretro_common>)
+ 
+diff --git a/src/citra_libretro/peel_devices.cpp b/src/citra_libretro/peel_devices.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/citra_libretro/peel_devices.cpp
+@@ -0,0 +1,97 @@
++// Peel: stand-ins for console parts the handheld does not have (camera, NFC reader).
++// Licensed under GPLv2 or any later version.
++//
++// The frontend calls these between retro_run calls, on the same thread, like the other
++// peel_* entry points. All of them are safe to call before a game is running.
++
++#include <cstring>
++#include <memory>
++#include <string>
++#include "common/logging/log.h"
++#include "common/settings.h"
++#include "core/core.h"
++#include "core/frontend/camera/factory.h"
++#include "core/frontend/camera/peel_image_camera.h"
++#include "core/hle/service/cam/cam.h"
++#include "core/hle/service/nfc/nfc.h"
++#include "core/hle/service/sm/sm.h"
++
++namespace {
++
++constexpr const char* kImageCamera = "peel_image";
++
++void RegisterImageCamera() {
++    static bool done = false;
++    if (!done) {
++        Camera::RegisterFactory(kImageCamera, std::make_unique<Camera::PeelImageCameraFactory>());
++        done = true;
++    }
++}
++
++std::shared_ptr<Service::NFC::Module::Interface> Nfc() {
++    auto& system = Core::System::GetInstance();
++    if (!system.IsPoweredOn()) {
++        return nullptr;
++    }
++    return system.ServiceManager().GetService<Service::NFC::Module::Interface>("nfc:u");
++}
++
++} // namespace
++
++/**
++ * Shows a PNG picture to every camera of the console, or the blank camera again.
++ * path: PNG file, or NULL / "" for no picture.
++ * Returns 0 when applied, -1 when the file is not a readable PNG (nothing changes then).
++ */
++extern "C" int peel_camera_image(const char* path) {
++    const bool clear = path == nullptr || path[0] == '\0';
++    if (!clear) {
++        std::vector<u8> rgba;
++        unsigned w = 0, h = 0;
++        if (!Camera::PeelDecodeImage(path, rgba, w, h)) {
++            return -1;
++        }
++        RegisterImageCamera();
++    }
++    for (std::size_t i = 0; i < Settings::values.camera_name.size(); ++i) {
++        Settings::values.camera_name[i] = clear ? "blank" : kImageCamera;
++        Settings::values.camera_config[i] = clear ? "" : path;
++    }
++    auto& system = Core::System::GetInstance();
++    if (system.IsPoweredOn()) {
++        if (auto cam = Service::CAM::GetModule(system)) {
++            cam->ReloadCameraDevices();
++        }
++    }
++    LOG_INFO(Frontend, "Peel camera picture: {}", clear ? "(none)" : path);
++    return 0;
++}
++
++/// 1 when the running game is waiting for an amiibo to be touched, 0 otherwise.
++extern "C" int peel_amiibo_waiting(void) {
++    auto nfc = Nfc();
++    return nfc && nfc->IsSearchingForAmiibos() ? 1 : 0;
++}
++
++/**
++ * Places an amiibo dump (.bin, 540 bytes or more) on the reader.
++ * Returns 1 when the game accepted it, 0 when the game is not waiting for one,
++ * -1 when the file could not be used.
++ */
++extern "C" int peel_amiibo_load(const char* path) {
++    auto nfc = Nfc();
++    if (!nfc || path == nullptr || path[0] == '\0') {
++        return -1;
++    }
++    if (!nfc->IsSearchingForAmiibos()) {
++        return 0;
++    }
++    return nfc->LoadAmiibo(path) ? 1 : -1;
++}
++
++/// Takes the amiibo off the reader.
++extern "C" void peel_amiibo_remove(void) {
++    if (auto nfc = Nfc()) {
++        nfc->RemoveAmiibo();
++    }
++}
+diff --git a/src/core/frontend/camera/peel_image_camera.cpp b/src/core/frontend/camera/peel_image_camera.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/core/frontend/camera/peel_image_camera.cpp
+@@ -0,0 +1,218 @@
++// Peel: a camera that shows one PNG file instead of a real sensor.
++// Licensed under GPLv2 or any later version.
++//
++// The picture is fitted inside the requested resolution with its aspect ratio kept and the
++// rest filled with white, so a QR code keeps a clean quiet zone around it. The converted
++// frame is cached; games poll the camera every frame and the picture never changes.
++
++#include <algorithm>
++#include <mutex>
++#include <new>
++#include <lodepng.h>
++#include "common/file_util.h"
++#include "common/logging/log.h"
++#include "core/frontend/camera/peel_image_camera.h"
++#include "core/hle/service/cam/cam.h"
++
++namespace Camera {
++
++namespace {
++
++// The decoded picture is kept as RGBA per camera, so a photo-sized PNG would use hundreds of MB.
++// The console's cameras deliver at most 640x480, so anything larger is only downscaled anyway.
++constexpr u64 MaxPictureFileSize = 64ull * 1024 * 1024;
++constexpr u64 MaxPicturePixels = 4096ull * 4096;
++// Highest memory the decode may need at once: an 8-bit picture at the pixel limit (RGBA result
++// plus its copy into the vector, 128 MB) with room for a modest file. 16-bit pictures need
++// about twice as much and are refused near the pixel limit.
++constexpr u64 MaxDecodePeakBytes = 160ull * 1024 * 1024;
++
++// Reads the size and pixel format from the PNG header without decoding the picture.
++bool PictureSizeAllowed(const std::string& bytes) {
++    unsigned w = 0, h = 0;
++    LodePNGState state;
++    lodepng_state_init(&state);
++    const unsigned err = lodepng_inspect(&w, &h, &state,
++                                         reinterpret_cast<const u8*>(bytes.data()), bytes.size());
++    const u64 bpp = lodepng_get_bpp(&state.info_png.color);
++    lodepng_state_cleanup(&state);
++    if (err != 0) {
++        LOG_ERROR(Service_CAM, "Peel camera picture not usable: {}", lodepng_error_text(err));
++        return false;
++    }
++    if (static_cast<u64>(w) * h > MaxPicturePixels) {
++        LOG_ERROR(Service_CAM, "Peel camera picture is too large ({}x{})", w, h);
++        return false;
++    }
++    // lodepng holds, in turn: the file and its joined IDAT data, the filtered scanlines and the
++    // raw picture, the raw picture and the RGBA result, then the RGBA result and its vector copy.
++    const u64 raw = static_cast<u64>(h) * ((static_cast<u64>(w) * bpp + 7) / 8);
++    const u64 scanlines = raw + h;
++    const u64 out = static_cast<u64>(w) * h * 4;
++    const u64 peak = 2 * bytes.size() + std::max({scanlines + raw, raw + out, 2 * out});
++    if (peak > MaxDecodePeakBytes) {
++        LOG_ERROR(Service_CAM, "Peel camera picture is too large ({}x{}, {} bits per pixel)", w,
++                  h, bpp);
++        return false;
++    }
++    return true;
++}
++
++} // namespace
++
++bool PeelDecodeImage(const std::string& path, std::vector<u8>& rgba, unsigned& w, unsigned& h) {
++    std::string bytes;
++    w = h = 0;
++    rgba.clear();
++    if (path.empty() || FileUtil::GetSize(path) > MaxPictureFileSize) {
++        return false;
++    }
++    unsigned err = 0;
++    try {
++        if (!FileUtil::ReadFileToString(true, path, bytes) || bytes.empty() ||
++            !PictureSizeAllowed(bytes)) {
++            return false;
++        }
++        err = lodepng::decode(rgba, w, h, reinterpret_cast<const u8*>(bytes.data()),
++                              bytes.size());
++    } catch (const std::bad_alloc&) {
++        LOG_ERROR(Service_CAM, "Peel camera picture does not fit in memory");
++        rgba.clear();
++        rgba.shrink_to_fit();
++        w = h = 0;
++        return false;
++    }
++    if (err != 0 || w == 0 || h == 0) {
++        LOG_ERROR(Service_CAM, "Peel camera picture not usable: {}", lodepng_error_text(err));
++        rgba.clear();
++        w = h = 0;
++        return false;
++    }
++    return true;
++}
++
++PeelImageCamera::PeelImageCamera(std::string path, Service::CAM::Flip flip) : base_flip(flip) {
++    if (!PeelDecodeImage(path, rgba, src_w, src_h)) {
++        LOG_ERROR(Service_CAM, "Peel camera picture \"{}\" could not be read", path);
++    }
++}
++
++void PeelImageCamera::SetResolution(const Service::CAM::Resolution& resolution) {
++    std::scoped_lock lock{frame_mutex};
++    width = resolution.width;
++    height = resolution.height;
++    frame.clear();
++}
++
++void PeelImageCamera::SetFlip(Service::CAM::Flip flip) {
++    std::scoped_lock lock{frame_mutex};
++    game_flip = flip;
++    frame.clear();
++}
++
++void PeelImageCamera::SetFormat(Service::CAM::OutputFormat format) {
++    std::scoped_lock lock{frame_mutex};
++    output_rgb = format == Service::CAM::OutputFormat::RGB565;
++    frame.clear();
++}
++
++bool PeelImageCamera::IsPreviewAvailable() {
++    return Loaded();
++}
++
++namespace {
++
++struct Rgb {
++    int r, g, b;
++};
++
++// Integer BT.601 studio range, the inverse of what the console's Y2R unit expects.
++int LumaOf(const Rgb& c) {
++    return std::clamp(((66 * c.r + 129 * c.g + 25 * c.b + 128) >> 8) + 16, 0, 255);
++}
++int BlueDiffOf(const Rgb& c) {
++    return std::clamp(((-38 * c.r - 74 * c.g + 112 * c.b + 128) >> 8) + 128, 0, 255);
++}
++int RedDiffOf(const Rgb& c) {
++    return std::clamp(((112 * c.r - 94 * c.g - 18 * c.b + 128) >> 8) + 128, 0, 255);
++}
++
++} // namespace
++
++void PeelImageCamera::Rebuild() {
++    const int w = std::max(width, 0), h = std::max(height, 0);
++    std::vector<Rgb> pixels(static_cast<std::size_t>(w) * h, Rgb{255, 255, 255});
++    if (Loaded() && w > 0 && h > 0) {
++        // Fit inside, keep the aspect ratio. Work in 16.16 fixed point.
++        const u64 sx = (static_cast<u64>(src_w) << 16) / w;
++        const u64 sy = (static_cast<u64>(src_h) << 16) / h;
++        const u64 scale = std::max(sx, sy); // source pixels per output pixel
++        const int out_w = std::clamp(static_cast<int>((static_cast<u64>(src_w) << 16) / scale), 1, w);
++        const int out_h = std::clamp(static_cast<int>((static_cast<u64>(src_h) << 16) / scale), 1, h);
++        const int ox = (w - out_w) / 2, oy = (h - out_h) / 2;
++        const int flip = static_cast<int>(base_flip) ^ static_cast<int>(game_flip);
++        const bool mirror_x = flip & 1, mirror_y = flip & 2;
++        for (int y = 0; y < out_h; ++y) {
++            // Average the source block that maps to this output pixel (box filter).
++            const unsigned y0 = static_cast<unsigned>((static_cast<u64>(y) * scale) >> 16);
++            const unsigned y1 = std::clamp<unsigned>(
++                static_cast<unsigned>((static_cast<u64>(y + 1) * scale) >> 16), y0 + 1, src_h);
++            for (int x = 0; x < out_w; ++x) {
++                const unsigned x0 = static_cast<unsigned>((static_cast<u64>(x) * scale) >> 16);
++                const unsigned x1 = std::clamp<unsigned>(
++                    static_cast<unsigned>((static_cast<u64>(x + 1) * scale) >> 16), x0 + 1, src_w);
++                u32 r = 0, g = 0, b = 0, n = 0;
++                for (unsigned v = y0; v < y1; ++v) {
++                    const u8* row = &rgba[(static_cast<std::size_t>(v) * src_w + x0) * 4];
++                    for (unsigned u = x0; u < x1; ++u, row += 4) {
++                        // Blend transparent pixels onto white, as a printed code would be.
++                        const u32 a = row[3];
++                        r += (row[0] * a + 255 * (255 - a)) / 255;
++                        g += (row[1] * a + 255 * (255 - a)) / 255;
++                        b += (row[2] * a + 255 * (255 - a)) / 255;
++                        ++n;
++                    }
++                }
++                int dx = ox + x, dy = oy + y;
++                if (mirror_x) dx = w - 1 - dx;
++                if (mirror_y) dy = h - 1 - dy;
++                pixels[static_cast<std::size_t>(dy) * w + dx] =
++                    Rgb{static_cast<int>(r / n), static_cast<int>(g / n), static_cast<int>(b / n)};
++            }
++        }
++    }
++
++    frame.assign(static_cast<std::size_t>(w) * h, 0);
++    if (output_rgb) {
++        for (std::size_t i = 0; i < pixels.size(); ++i) {
++            const Rgb& c = pixels[i];
++            frame[i] = static_cast<u16>(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
++        }
++        return;
++    }
++    // YUV422: each pixel pair is (Y0 | U << 8), (Y1 | V << 8); chroma is the pair's average.
++    for (std::size_t i = 0; i + 1 < pixels.size(); i += 2) {
++        const Rgb& a = pixels[i];
++        const Rgb& b = pixels[i + 1];
++        const int u = (BlueDiffOf(a) + BlueDiffOf(b)) / 2;
++        const int v = (RedDiffOf(a) + RedDiffOf(b)) / 2;
++        frame[i] = static_cast<u16>(LumaOf(a) | (u << 8));
++        frame[i + 1] = static_cast<u16>(LumaOf(b) | (v << 8));
++    }
++}
++
++std::vector<u16> PeelImageCamera::ReceiveFrame() {
++    std::scoped_lock lock{frame_mutex};
++    if (frame.size() != static_cast<std::size_t>(std::max(width, 0)) * std::max(height, 0) ||
++        frame.empty()) {
++        Rebuild();
++    }
++    return frame;
++}
++
++std::unique_ptr<CameraInterface> PeelImageCameraFactory::Create(const std::string& config,
++                                                                const Service::CAM::Flip& flip) {
++    return std::make_unique<PeelImageCamera>(config, flip);
++}
++
++} // namespace Camera
+diff --git a/src/core/frontend/camera/peel_image_camera.h b/src/core/frontend/camera/peel_image_camera.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/frontend/camera/peel_image_camera.h
+@@ -0,0 +1,55 @@
++// Peel: a camera that shows one PNG file instead of a real sensor.
++// Licensed under GPLv2 or any later version.
++
++#pragma once
++
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++#include "core/frontend/camera/factory.h"
++#include "core/frontend/camera/interface.h"
++
++namespace Camera {
++
++class PeelImageCamera final : public CameraInterface {
++public:
++    PeelImageCamera(std::string path, Service::CAM::Flip base_flip);
++
++    void StartCapture() override {}
++    void StopCapture() override {}
++    void SetResolution(const Service::CAM::Resolution& resolution) override;
++    void SetFlip(Service::CAM::Flip flip) override;
++    void SetEffect(Service::CAM::Effect) override {}
++    void SetFormat(Service::CAM::OutputFormat format) override;
++    void SetFrameRate(Service::CAM::FrameRate) override {}
++    std::vector<u16> ReceiveFrame() override;
++    bool IsPreviewAvailable() override;
++
++    bool Loaded() const {
++        return src_w != 0;
++    }
++
++private:
++    void Rebuild();
++
++    std::vector<u8> rgba; // decoded source, 4 bytes per pixel
++    unsigned src_w = 0, src_h = 0;
++    int width = 0, height = 0;
++    bool output_rgb = false;
++    Service::CAM::Flip base_flip{}, game_flip{};
++    std::vector<u16> frame; // cached result; the picture does not change between frames
++    // ReceiveFrame runs on the capture thread while the game can change the settings above.
++    std::mutex frame_mutex;
++};
++
++class PeelImageCameraFactory final : public CameraFactory {
++public:
++    std::unique_ptr<CameraInterface> Create(const std::string& config,
++                                            const Service::CAM::Flip& flip) override;
++};
++
++/// Decodes a PNG file into RGBA. Returns false when the file is missing or not a PNG.
++bool PeelDecodeImage(const std::string& path, std::vector<u8>& rgba, unsigned& w, unsigned& h);
++
++} // namespace Camera
+diff --git a/src/core/hle/service/apt/apt.cpp b/src/core/hle/service/apt/apt.cpp
+--- a/src/core/hle/service/apt/apt.cpp
++++ b/src/core/hle/service/apt/apt.cpp
+@@ -2,6 +2,8 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cstdlib>
++#include "shared-font.h"
+ #include <boost/serialization/shared_ptr.hpp>
+ #include <boost/serialization/vector.hpp>
+ #include "common/archives.h"
+@@ -276,21 +278,16 @@ bool Module::LoadSharedFont() {
+ }
+ 
+ bool Module::LoadLegacySharedFont() {
+-    // This is the legacy method to load shared font.
+-    // The expected format is a decrypted, uncompressed BCFNT file with the 0x80 byte header
+-    // generated by the APT:U service. The best way to get is by dumping it from RAM. We've provided
+-    // a homebrew app to do this: https://github.com/citra-emu/3dsutils. Put the resulting file
+-    // "shared_font.bin" in the Citra "sysdata" directory.
+-    std::string filepath = FileUtil::GetUserPath(FileUtil::UserPath::SysDataDir) + SHARED_FONT;
+-
+-    FileUtil::CreateFullPath(filepath); // Create path if not already created
+-    FileUtil::IOFile file(filepath, "rb");
+-    if (file.IsOpen()) {
+-        file.ReadBytes(shared_font_mem->GetPointer(), file.GetSize());
+-        return true;
++    const char* selected = std::getenv("PEEL_SHARED_FONT");
++    if (!selected || !*selected) {
++        return false;
+     }
+-
+-    return false;
++    if (!peel_font::load(FileUtil::GetUserPath(FileUtil::UserPath::SysDataDir), selected,
++                         shared_font_mem->GetPointer(), shared_font_mem->GetSize())) {
++        LOG_WARNING(Service_APT, "Selected shared font missing or invalid, using default");
++        return false;
++    }
++    return true;
+ }
+ 
+ void Module::APTInterface::GetSharedFont(Kernel::HLERequestContext& ctx) {
+@@ -300,10 +297,11 @@ void Module::APTInterface::GetSharedFont(Kernel::HLERequestContext& ctx) {
+     if (!apt->shared_font_loaded) {
+         // On real 3DS, font loading happens on booting. However, we load it on demand to coordinate
+         // with CFG region auto configuration, which happens later than APT initialization.
+-        if (apt->LoadSharedFont()) {
++        // Prefer a user-supplied shared font only for games that selected it.
++        if (apt->LoadLegacySharedFont()) {
++            LOG_INFO(Service_APT, "Loaded per-game shared font");
+             apt->shared_font_loaded = true;
+-        } else if (apt->LoadLegacySharedFont()) {
+-            LOG_WARNING(Service_APT, "Loaded shared font by legacy method");
++        } else if (apt->LoadSharedFont()) {
+             apt->shared_font_loaded = true;
+         } else {
+             LOG_ERROR(Service_APT, "shared font file missing - go dump it from your 3ds");
+diff --git a/src/core/hle/service/cfg/cfg.cpp b/src/core/hle/service/cfg/cfg.cpp
+--- a/src/core/hle/service/cfg/cfg.cpp
++++ b/src/core/hle/service/cfg/cfg.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <span>
+ #include <tuple>
+ #include <boost/serialization/array.hpp>
+ #include <boost/serialization/unique_ptr.hpp>
+@@ -83,6 +84,28 @@ struct SaveFileConfig {
+ static_assert(sizeof(SaveFileConfig) == 0x455C,
+               "SaveFileConfig header must be exactly 0x455C bytes");
+ 
++/// Checks that the config savegame header and every used block entry stay inside the file, so a
++/// damaged file cannot make the block accessors read or write outside the buffer.
++bool IsConfigSaveFileValid(std::span<const u8> buffer) {
++    if (buffer.size() < sizeof(SaveFileConfig)) {
++        return false;
++    }
++    const auto* config = reinterpret_cast<const SaveFileConfig*>(buffer.data());
++    if (config->total_entries > CONFIG_FILE_MAX_BLOCK_ENTRIES ||
++        config->data_entries_offset < sizeof(SaveFileConfig) ||
++        config->data_entries_offset > buffer.size()) {
++        return false;
++    }
++    for (u32 i = 0; i < config->total_entries; ++i) {
++        const auto& entry = config->block_entries[i];
++        if (entry.size > 4 && (entry.offset_or_data > buffer.size() ||
++                               entry.size > buffer.size() - entry.offset_or_data)) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ } // namespace
+ 
+ static constexpr u16 C(const char code[2]) {
+@@ -648,6 +671,9 @@ void Module::Interface::GetConfig(Kernel::HLERequestContext& ctx) {
+ 
+     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
+     std::vector<u8> data(size);
++    if (block_id == LanguageBlockID) {
++        cfg->ApplyLanguageSetting();
++    }
+     rb.Push(cfg->GetConfigBlock(block_id, size, AccessFlag::UserRead, data.data()));
+     buffer.Write(data.data(), 0, data.size());
+     rb.PushMappedBuffer(buffer);
+@@ -661,6 +687,9 @@ void Module::Interface::GetSystemConfig(Kernel::HLERequestContext& ctx) {
+ 
+     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
+     std::vector<u8> data(size);
++    if (block_id == LanguageBlockID) {
++        cfg->ApplyLanguageSetting();
++    }
+     rb.Push(cfg->GetConfigBlock(block_id, size, AccessFlag::SystemRead, data.data()));
+     buffer.Write(data.data(), 0, data.size());
+     rb.PushMappedBuffer(buffer);
+@@ -676,6 +705,9 @@ void Module::Interface::SetSystemConfig(Kernel::HLERequestContext& ctx) {
+     buffer.Read(data.data(), 0, data.size());
+ 
+     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
++    if (block_id == LanguageBlockID) {
++        cfg->ApplyLanguageSetting(); // (so that it does not replace what is written now)
++    }
+     rb.Push(cfg->SetConfigBlock(block_id, size, AccessFlag::SystemWrite, data.data()));
+     rb.PushMappedBuffer(buffer);
+ }
+@@ -794,10 +826,18 @@ ResultVal<void*> Module::GetConfigBlockPointer(u32 block_id, u32 size, AccessFla
+     void* pointer;
+ 
+     // The data is located in the block header itself if the size is less than 4 bytes
+-    if (itr->size <= 4)
++    if (itr->size <= 4) {
+         pointer = &itr->offset_or_data;
+-    else
++    } else if (itr->offset_or_data > CONFIG_SAVEFILE_SIZE ||
++               itr->size > CONFIG_SAVEFILE_SIZE - itr->offset_or_data) {
++        // Damaged entry (e.g. a stale header past total_entries): fail instead of going OOB.
++        LOG_ERROR(Service_CFG, "Config block 0x{:X} has invalid offset 0x{:X} and size {}",
++                  block_id, itr->offset_or_data, itr->size);
++        return Result(ErrorDescription::InvalidSize, ErrorModule::Config,
++                      ErrorSummary::WrongArgument, ErrorLevel::Permanent);
++    } else {
+         pointer = &cfg_config_file_buffer[itr->offset_or_data];
++    }
+ 
+     return pointer;
+ }
+@@ -880,6 +920,13 @@ Result Module::CreateConfigBlock(u32 block_id, u16 size, AccessFlag access_flags
+             }
+         }
+ 
++        if (offset > CONFIG_SAVEFILE_SIZE || size > CONFIG_SAVEFILE_SIZE - offset) {
++            LOG_ERROR(Service_CFG, "No room for config block 0x{:X} (offset 0x{:X}, size {})",
++                      block_id, offset, size);
++            config->block_entries[config->total_entries] = {};
++            return ResultUnknown;
++        }
++
+         config->block_entries[config->total_entries].offset_or_data = offset;
+ 
+         // Write the data at the new offset
+@@ -916,7 +963,11 @@ Result Module::UpdateConfigNANDSavegame() {
+     FileSys::Path path("/config");
+ 
+     auto config_result = cfg_system_save_data_archive->OpenFile(path, mode);
+-    ASSERT_MSG(config_result.Succeeded(), "could not open file");
++    if (config_result.Failed()) {
++        // e.g. read-only or full storage: keep running with the in-memory config.
++        LOG_ERROR(Service_CFG, "Could not open the config savegame for writing");
++        return config_result.Code();
++    }
+ 
+     auto config = std::move(config_result).Unwrap();
+     config->Write(0, CONFIG_SAVEFILE_SIZE, true, false, cfg_config_file_buffer.data());
+@@ -1014,9 +1065,26 @@ Result Module::LoadConfigNANDSaveFile() {
+ 
+     // Read the file if it already exists
+     if (config_result.Succeeded()) {
+-        auto config = std::move(config_result).Unwrap();
+-        config->Read(0, CONFIG_SAVEFILE_SIZE, cfg_config_file_buffer.data());
+-        return ResultSuccess;
++        {
++            auto config = std::move(config_result).Unwrap();
++            // A short file must not leave stale bytes behind the data that was read.
++            cfg_config_file_buffer.fill(0);
++            config->Read(0, CONFIG_SAVEFILE_SIZE, cfg_config_file_buffer.data());
++        }
++        if (IsConfigSaveFileValid(cfg_config_file_buffer)) {
++            return ResultSuccess;
++        }
++
++        // Damaged config: keep a copy for inspection (never replacing an earlier one), then
++        // fall back to the default config like a missing file.
++        LOG_CRITICAL(Service_CFG, "Config savegame is damaged, recreating it with defaults "
++                                  "(system settings such as user name are reset)");
++        FileSys::Path bad_path("/config.bad");
++        if (cfg_system_save_data_archive->OpenFile(bad_path, open_mode).Succeeded()) {
++            LOG_WARNING(Service_CFG, "config.bad already exists, not replacing it");
++        } else if (cfg_system_save_data_archive->RenameFile(config_path, bad_path).IsError()) {
++            LOG_ERROR(Service_CFG, "Could not rename the damaged config to config.bad");
++        }
+     }
+ 
+     return FormatConfig();
+@@ -1144,6 +1212,8 @@ void Module::UpdatePreferredRegionCode() {
+     }
+ #ifdef HAVE_LIBRETRO
+     // Apply language set in core options first
++    LOG_INFO(Service_CFG, "Language {} replaces the stored {}", LibRetro::settings.language_value,
++             GetRawSystemLanguage());
+     SetSystemLanguage(LibRetro::settings.language_value);
+ #endif
+ 
+@@ -1168,6 +1238,23 @@ void Module::UpdatePreferredRegionCode() {
+     }
+ }
+ 
++void Module::ApplyLanguageSetting() {
++    if (Settings::values.region_value.GetValue() == Settings::REGION_VALUE_AUTO_SELECT) {
++        UpdatePreferredRegionCode();
++        return;
++    }
++#ifdef HAVE_LIBRETRO
++    // With a fixed region there is nothing to choose from: the language is used as it is set
++    if (!language_applied && system.IsPoweredOn()) {
++        language_applied = true;
++        LOG_INFO(Service_CFG, "Language {} replaces the stored {}, region {} fixed",
++                 LibRetro::settings.language_value, GetRawSystemLanguage(),
++                 Settings::values.region_value.GetValue());
++        SetSystemLanguage(LibRetro::settings.language_value);
++    }
++#endif
++}
++
+ void Module::SetUsername(const std::u16string& name) {
+     ASSERT(name.size() <= 10);
+     UsernameBlock block{};
+@@ -1205,9 +1292,7 @@ void Module::SetSystemLanguage(SystemLanguage language) {
+ }
+ 
+ SystemLanguage Module::GetSystemLanguage() {
+-    if (Settings::values.region_value.GetValue() == Settings::REGION_VALUE_AUTO_SELECT) {
+-        UpdatePreferredRegionCode();
+-    }
++    ApplyLanguageSetting();
+     return GetRawSystemLanguage();
+ }
+ 
+diff --git a/src/core/hle/service/cfg/cfg.h b/src/core/hle/service/cfg/cfg.h
+--- a/src/core/hle/service/cfg/cfg.h
++++ b/src/core/hle/service/cfg/cfg.h
+@@ -647,6 +647,8 @@ public:
+ 
+ private:
+     void UpdatePreferredRegionCode();
++    /// Puts the language of the settings into the config block before a program reads it
++    void ApplyLanguageSetting();
+     SystemLanguage GetRawSystemLanguage();
+ 
+     Core::System& system;
+@@ -656,6 +658,7 @@ private:
+     std::unique_ptr<FileSys::ArchiveBackend> cfg_system_save_data_archive;
+     u32 preferred_region_code = 0;
+     bool preferred_region_chosen = false;
++    bool language_applied = false; // (not in save states)
+     MCUData mcu_data{};
+     std::string mac_address{};
+ 
+diff --git a/src/core/hle/service/http/http_c.cpp b/src/core/hle/service/http/http_c.cpp
+--- a/src/core/hle/service/http/http_c.cpp
++++ b/src/core/hle/service/http/http_c.cpp
+@@ -4,8 +4,11 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <charconv>
+ #include <chrono>
+ #include <cstdlib>
++#include <cstring>
++#include <limits>
+ #include <mutex>
+ #include <tuple>
+ #include <unordered_map>
+@@ -18,6 +21,7 @@
+ #include "common/file_util.h"
+ #include "common/scope_exit.h"
+ #include "common/string_util.h"
++#include "common/swap.h"
+ #include "common/web_util.h"
+ #include "core/core.h"
+ #include "core/file_sys/archive_ncch.h"
+@@ -34,8 +38,6 @@ SERIALIZE_EXPORT_IMPL(Service::HTTP::SessionData)
+ 
+ namespace Service::HTTP {
+ 
+-#include "ctr-common-1-cert.h"
+-#include "ctr-common-1-key.h"
+ 
+ namespace ErrCodes {
+ enum {
+@@ -476,11 +478,17 @@ void Context::MakeRequest() {
+     }
+ }
+ 
++// httplib defaults to a 300 s connect (and TLS handshake) timeout. ~Context waits for the
++// request thread, so an unreachable server could stall game exit for minutes; bound it.
++// Read/write timeouts keep httplib's 5 s defaults.
++static constexpr std::chrono::seconds RequestConnectionTimeout{10};
++
+ void Context::MakeRequestNonSSL(httplib::Request& request, const Common::URLInfo& url_info,
+                                 std::vector<Context::RequestHeader>& pending_headers) {
+     httplib::Error error{-1};
+     std::unique_ptr<httplib::Client> client =
+         std::make_unique<httplib::Client>(url_info.host, url_info.port);
++    client->set_connection_timeout(RequestConnectionTimeout);
+ 
+     client->set_header_writer(
+         [this, &pending_headers](httplib::Stream& strm, httplib::Headers& httplib_headers) {
+@@ -541,6 +549,7 @@ void Context::MakeRequestSSL(httplib::Request& request, const Common::URLInfo& u
+     // https://www.3dbrew.org/wiki/SSL_Services#SSLOpt
+     // Hack: Since for now RootCerts are not implemented we set the VerifyMode to None.
+     client->enable_server_certificate_verification(false);
++    client->set_connection_timeout(RequestConnectionTimeout);
+ 
+     client->set_header_writer(
+         [this, &pending_headers](httplib::Stream& strm, httplib::Headers& httplib_headers) {
+@@ -2221,7 +2230,20 @@ void HTTP_C::GetDownloadSizeState(Kernel::HLERequestContext& ctx) {
+         const auto& headers = http_context.response.headers;
+         const auto& it = headers.find("Content-Length");
+         if (it != headers.end()) {
+-            content_length = std::stoi(it->second);
++            // Server-controlled text: never throw. Unparsable -> 0, too large -> u32 max.
++            u64 value = 0;
++            const char* first = it->second.data();
++            const char* last = first + it->second.size();
++            while (first != last && (*first == ' ' || *first == '\t')) {
++                ++first;
++            }
++            const auto [ptr, ec] = std::from_chars(first, last, value);
++            if (ec == std::errc::result_out_of_range ||
++                (ec == std::errc{} && value > std::numeric_limits<u32>::max())) {
++                content_length = std::numeric_limits<u32>::max();
++            } else if (ec == std::errc{}) {
++                content_length = static_cast<u32>(value);
++            }
+         }
+     }
+ 
+@@ -2289,6 +2311,65 @@ bool HTTP_C::EnsureContextExists(IPC::RequestParser rp, Context::Handle context_
+     return false;
+ }
+ 
++/**
++ * Bounds-checked equivalent of RomFS::GetFile for a file in the root directory.
++ * The ClCertA system title is parsed at every boot, so a damaged image must be
++ * ignored (empty result) instead of reading out of bounds or looping forever.
++ */
++static RomFS::RomFSFile GetRootRomFSFileChecked(const std::vector<u8>& romfs,
++                                                const std::u16string& name) {
++    constexpr u32 INVALID_FIELD = 0xFFFFFFFF;
++    constexpr std::size_t HeaderSize = 0x28, DirMetaSize = 0x18, FileMetaSize = 0x20;
++    const std::size_t size = romfs.size();
++    const auto fits = [size](u64 offset, u64 length) {
++        return offset <= size && length <= size - offset;
++    };
++    const auto read_u32 = [&romfs](u64 offset) {
++        u32_le value;
++        std::memcpy(&value, romfs.data() + offset, sizeof(value));
++        return static_cast<u32>(value);
++    };
++    const auto read_u64 = [&romfs](u64 offset) {
++        u64_le value;
++        std::memcpy(&value, romfs.data() + offset, sizeof(value));
++        return static_cast<u64>(value);
++    };
++
++    if (!fits(0, HeaderSize)) {
++        return {};
++    }
++    const u64 dir_table_offset = read_u32(0x0C);
++    const u64 file_table_offset = read_u32(0x1C);
++    const u64 data_offset = read_u32(0x24);
++    if (!fits(dir_table_offset, DirMetaSize)) {
++        return {};
++    }
++    u32 file_offset = read_u32(dir_table_offset + 0x0C); // root first_file_offset
++    // Every entry is at least FileMetaSize bytes, so a valid chain cannot be longer than this.
++    for (std::size_t steps = 0; file_offset != INVALID_FIELD && steps <= size / FileMetaSize;
++         ++steps) {
++        const u64 entry = file_table_offset + file_offset;
++        if (!fits(entry, FileMetaSize)) {
++            return {};
++        }
++        const u32 name_length = read_u32(entry + 0x1C);
++        if (!fits(entry + FileMetaSize, name_length)) {
++            return {};
++        }
++        if (name_length == name.size() * sizeof(char16_t) &&
++            std::memcmp(romfs.data() + entry + FileMetaSize, name.data(), name_length) == 0) {
++            const u64 file_data_offset = data_offset + read_u64(entry + 0x08);
++            const u64 file_data_length = read_u64(entry + 0x10);
++            if (file_data_offset < data_offset || !fits(file_data_offset, file_data_length)) {
++                return {};
++            }
++            return RomFS::RomFSFile(romfs.data() + file_data_offset, file_data_length);
++        }
++        file_offset = read_u32(entry + 0x04); // next_file_offset
++    }
++    return {};
++}
++
+ void HTTP_C::DecryptClCertA() {
+     if (!HW::AES::IsNormalKeyAvailable(HW::AES::KeySlotID::SSLKey)) {
+         LOG_ERROR(Service_HTTP, "NormalKey in KeySlot 0x0D missing");
+@@ -2309,21 +2390,27 @@ void HTTP_C::DecryptClCertA() {
+     open_mode.read_flag.Assign(1);
+     auto file_result = archive.OpenFile(file_path, open_mode, 0);
+     if (file_result.Failed()) {
+-        LOG_ERROR(Service_HTTP, "ClCertA file missing, using default");
+-
+-        cert_file_data.resize(ctr_common_1_cert_bin_size);
+-        memcpy(cert_file_data.data(), ctr_common_1_cert_bin, cert_file_data.size());
+-
+-        key_file_data.resize(ctr_common_1_key_bin_size);
+-        memcpy(key_file_data.data(), ctr_common_1_key_bin, key_file_data.size());
++        LOG_ERROR(Service_HTTP, "ClCertA file missing");
++        return;
+     } else {
+         auto romfs = std::move(file_result).Unwrap();
++        // The real image is a few KiB; refuse absurd sizes from a damaged header.
++        constexpr u64 MaxClCertARomFSSize = 16 * 1024 * 1024;
++        if (romfs->GetSize() > MaxClCertARomFSSize) {
++            LOG_ERROR(Service_HTTP, "ClCertA RomFS size {} is invalid, ignoring it",
++                      romfs->GetSize());
++            return;
++        }
+         std::vector<u8> romfs_buffer(romfs->GetSize());
+-        romfs->Read(0, romfs_buffer.size(), romfs_buffer.data());
++        const auto read_result = romfs->Read(0, romfs_buffer.size(), romfs_buffer.data());
+         romfs->Close();
++        if (read_result.Failed()) {
++            LOG_ERROR(Service_HTTP, "ClCertA RomFS could not be read, ignoring it");
++            return;
++        }
+ 
+         const RomFS::RomFSFile cert_file =
+-            RomFS::GetFile(romfs_buffer.data(), {u"ctr-common-1-cert.bin"});
++            GetRootRomFSFileChecked(romfs_buffer, u"ctr-common-1-cert.bin");
+         if (cert_file.Length() == 0) {
+             LOG_ERROR(Service_HTTP, "ctr-common-1-cert.bin missing");
+             return;
+@@ -2338,7 +2425,7 @@ void HTTP_C::DecryptClCertA() {
+         memcpy(cert_file_data.data(), cert_file.Data(), cert_file.Length());
+ 
+         const RomFS::RomFSFile key_file =
+-            RomFS::GetFile(romfs_buffer.data(), {u"ctr-common-1-key.bin"});
++            GetRootRomFSFileChecked(romfs_buffer, u"ctr-common-1-key.bin");
+         if (key_file.Length() == 0) {
+             LOG_ERROR(Service_HTTP, "ctr-common-1-key.bin missing");
+             return;
+diff --git a/src/core/hle/service/nfc/nfc_device.cpp b/src/core/hle/service/nfc/nfc_device.cpp
+--- a/src/core/hle/service/nfc/nfc_device.cpp
++++ b/src/core/hle/service/nfc/nfc_device.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include <array>
+ #include <chrono>
++#include <string>
++#include <vector>
+ #include <boost/crc.hpp>
+ #include <cryptopp/osrng.h>
+ 
+@@ -39,6 +41,82 @@ void NfcDevice::serialize(Archive& ar, const unsigned int) {
+ }
+ SERIALIZE_IMPL(NfcDevice)
+ 
++namespace {
++
++// Largest amiibo dump read back when rewriting it. Real dumps are 540 to a few hundred more bytes.
++constexpr u64 MaxAmiiboDumpSize = 64 * 1024;
++
++// Writes a file through a temporary file in the same folder, so a crash or power loss leaves
++// either the old or the new file, never a truncated one. fill() writes the whole content.
++template <typename Fill>
++bool WriteFileDurably(const std::string& path, Fill&& fill) {
++    const bool use_tmp = FileUtil::CanAtomicRename();
++    const std::string write_path = use_tmp ? (path + ".peel_tmp") : path;
++    FileUtil::IOFile file(write_path, "wb");
++    if (!file.IsOpen() || !fill(file) || !file.Sync() || !file.Close()) {
++        file.Close();
++        if (use_tmp) {
++            FileUtil::Delete(write_path);
++        }
++        return false;
++    }
++    if (use_tmp) {
++        if (!FileUtil::Rename(write_path, path)) {
++            FileUtil::Delete(write_path);
++            return false;
++        }
++        FileUtil::SyncDirectory(std::string(FileUtil::GetParentPath(path)));
++    }
++    return true;
++}
++
++// Replaces the first tag-sized bytes of an amiibo dump. Bytes a longer dump keeps after the tag
++// (e.g. a signature) are carried over, and the dump is copied once to "<name>.bak" before the
++// emulator first changes it. On failure the original file is left as it was.
++bool WriteAmiiboFile(const std::string& path, const u8* data) {
++    constexpr std::size_t tag_size = sizeof(EncryptedNTAG215File);
++    std::vector<u8> original;
++    {
++        FileUtil::IOFile src(path, "rb");
++        if (src.IsOpen()) {
++            const u64 size = src.GetSize();
++            if (size > MaxAmiiboDumpSize) {
++                LOG_ERROR(Service_NFC, "Amiibo file \"{}\" is too large ({} bytes)", path, size);
++                return false;
++            }
++            original.resize(static_cast<std::size_t>(size));
++            if (!original.empty() &&
++                src.ReadBytes(original.data(), original.size()) != original.size()) {
++                LOG_ERROR(Service_NFC, "Could not read back amiibo file \"{}\"", path);
++                return false;
++            }
++        }
++    }
++
++    if (!original.empty()) {
++        const std::string backup_path = path + ".bak";
++        if (!FileUtil::Exists(backup_path) &&
++            !WriteFileDurably(backup_path, [&](FileUtil::IOFile& f) {
++                return f.WriteBytes(original.data(), original.size()) == original.size();
++            })) {
++            LOG_WARNING(Service_NFC, "Could not back up amiibo file \"{}\"", path);
++        }
++    }
++
++    return WriteFileDurably(path, [&](FileUtil::IOFile& f) {
++        if (f.WriteBytes(data, tag_size) != tag_size) {
++            return false;
++        }
++        if (original.size() <= tag_size) {
++            return true;
++        }
++        const std::size_t tail = original.size() - tag_size;
++        return f.WriteBytes(original.data() + tag_size, tail) == tail;
++    });
++}
++
++} // namespace
++
+ NfcDevice::NfcDevice(Core::System& system_) : system{system_} {
+     tag_in_range_event =
+         system.Kernel().CreateEvent(Kernel::ResetType::OneShot, "NFC::tag_in_range_event");
+@@ -71,7 +149,10 @@ bool NfcDevice::LoadAmiibo(std::string filename) {
+         return false;
+     }
+ 
+-    if (!amiibo_file.ReadBytes(&tag.file, sizeof(tag.file))) {
++    // Dumps without the last page (the 8-byte password) are common: it stays zero, as before.
++    // A shorter one would leave more of the tag zeroed and is refused.
++    tag.file = {};
++    if (amiibo_file.ReadBytes(&tag.file, sizeof(tag.file)) < sizeof(tag.file) - 8) {
+         LOG_ERROR(Service_NFC, "Could not read amiibo data from file \"{}\"", filename);
+         tag.file = {};
+         return false;
+@@ -298,28 +379,15 @@ Result NfcDevice::Flush() {
+         }
+     }
+ 
+-    FileUtil::IOFile amiibo_file(amiibo_filename, "wb");
+-    bool write_failed = false;
+-
+-    if (!amiibo_file.IsOpen()) {
++    if (amiibo_filename.empty()) {
+         LOG_ERROR(Service_NFC, "Could not open amiibo file \"{}\"", amiibo_filename);
+-        write_failed = true;
+-    }
+-    if (!is_plain_amiibo) {
+-        if (!write_failed &&
+-            !amiibo_file.WriteBytes(&encrypted_tag.file, sizeof(EncryptedNTAG215File))) {
+-            LOG_ERROR(Service_NFC, "Could not write to amiibo file \"{}\"", amiibo_filename);
+-            write_failed = true;
+-        }
+-    } else {
+-        if (!write_failed && !amiibo_file.WriteBytes(&tag.file, sizeof(EncryptedNTAG215File))) {
+-            LOG_ERROR(Service_NFC, "Could not write to amiibo file \"{}\"", amiibo_filename);
+-            write_failed = true;
+-        }
++        return ResultOperationFailed;
+     }
+-    amiibo_file.Close();
+ 
+-    if (write_failed) {
++    const u8* data = is_plain_amiibo ? reinterpret_cast<const u8*>(&tag.file)
++                                     : reinterpret_cast<const u8*>(&encrypted_tag.file);
++    if (!WriteAmiiboFile(amiibo_filename, data)) {
++        LOG_ERROR(Service_NFC, "Could not write to amiibo file \"{}\"", amiibo_filename);
+         return ResultOperationFailed;
+     }
+ 
+diff --git a/src/core/hle/service/soc/soc_u.cpp b/src/core/hle/service/soc/soc_u.cpp
+--- a/src/core/hle/service/soc/soc_u.cpp
++++ b/src/core/hle/service/soc/soc_u.cpp
+@@ -3,7 +3,10 @@
+ // Refer to the LICENSE.txt file included.
+ 
+ #include <algorithm>
++#include <chrono>
++#include <cstdlib>
+ #include <cstring>
++#include <mutex>
+ #include <type_traits>
+ #include <unordered_map>
+ #include <vector>
+@@ -12,6 +15,7 @@
+ #include "common/bit_field.h"
+ #include "common/common_types.h"
+ #include "common/logging/log.h"
++#include "common/peel_stall.h"
+ #include "common/scope_exit.h"
+ #include "common/swap.h"
+ #include "core/core.h"
+@@ -74,6 +78,46 @@ namespace Service::SOC {
+ 
+ const s32 SOCKET_ERROR_VALUE = -1;
+ 
++// Peel: host-side network calls that must not stall the emulation thread.
++static bool PeelSocFlag(const char* name, bool default_value) {
++    const char* const value = std::getenv(name);
++    if (value == nullptr || value[0] == '\0') {
++        return default_value;
++    }
++    return value[0] != '0';
++}
++
++// PEEL_SOC_IFPROBE_UDP=0 restores the TCP connect to 8.8.8.8:53 (one network round trip,
++// up to the OS connect timeout on a lossy network). UDP connect() only does a route lookup.
++static bool PeelSocUdpInterfaceProbe() {
++    static const bool enabled = PeelSocFlag("PEEL_SOC_IFPROBE_UDP", true);
++    return enabled;
++}
++
++// PEEL_SOC_IFPROBE_RETRY_MS: after a failed interface probe, answer "not found" without
++// probing again for this long. 0 = probe on every call (old behaviour).
++static std::chrono::milliseconds PeelSocInterfaceRetry() {
++    static const std::chrono::milliseconds retry = [] {
++        const char* const value = std::getenv("PEEL_SOC_IFPROBE_RETRY_MS");
++        if (value == nullptr || value[0] == '\0') {
++            return std::chrono::milliseconds(1000);
++        }
++        return std::chrono::milliseconds(std::max(0L, std::strtol(value, nullptr, 10)));
++    }();
++    return retry;
++}
++
++// PEEL_SOC_ASYNC_DNS=1 runs GetHostByName / GetAddrInfo through RunAsync like Connect: only
++// the calling guest thread waits. Off by default: a lookup still running makes a state save
++// or load fail after its 5 s wait, where the lookup on the emulation thread only delays it.
++static bool PeelSocAsyncDns() {
++    static const bool enabled = PeelSocFlag("PEEL_SOC_ASYNC_DNS", false);
++    return enabled;
++}
++
++// gethostbyname / gethostbyaddr return a shared static buffer; serialize them and the copy.
++static std::mutex peel_hostent_mutex;
++
+ static u32 SocketProtocolToPlatform(u32 protocol) {
+     switch (protocol) {
+     case 0:
+@@ -642,9 +686,14 @@ union CTRSockAddr {
+     static std::pair<sockaddr_storage, socklen_t> ToPlatform(CTRSockAddr const& ctr_addr) {
+         sockaddr_storage result{};
+         socklen_t result_len = sizeof(result.ss_family);
+-        ASSERT_MSG(ctr_addr.raw.len == sizeof(CTRSockAddrIn) ||
+-                       ctr_addr.raw.len == sizeof(CTRSockAddrIn6),
+-                   "Unhandled address size (len) in CTRSockAddr::ToPlatform");
++        if (ctr_addr.raw.len != sizeof(CTRSockAddrIn) &&
++            ctr_addr.raw.len != sizeof(CTRSockAddrIn6)) {
++            // Guest-supplied: a zero length makes the host call fail with EINVAL
++            // instead of aborting the emulator.
++            LOG_ERROR(Service_SOC, "Unhandled address size (len={}) in CTRSockAddr::ToPlatform",
++                      ctr_addr.raw.len);
++            return std::make_pair(result, socklen_t{0});
++        }
+         result.ss_family = SocketDomainToPlatform(ctr_addr.raw.sa_family);
+ 
+         // We can not guarantee ABI compatibility between platforms so we copy the fields manually
+@@ -667,7 +716,11 @@ union CTRSockAddr {
+             break;
+         }
+         default:
+-            ASSERT_MSG(false, "Unhandled address family (sa_family) in CTRSockAddr::ToPlatform");
++            // Guest-supplied (e.g. AF_UNSPEC connect): pass only the family so the host
++            // call decides (disconnect or EINVAL) instead of aborting the emulator.
++            LOG_ERROR(Service_SOC,
++                      "Unhandled address family ({}) in CTRSockAddr::ToPlatform",
++                      ctr_addr.raw.sa_family);
+             break;
+         }
+         return std::make_pair(result, result_len);
+@@ -675,7 +728,7 @@ union CTRSockAddr {
+ 
+     /// Convert a platform-specific sockaddr to a 3DS CTRSockAddr
+     static CTRSockAddr FromPlatform(sockaddr_storage const& addr) {
+-        CTRSockAddr result;
++        CTRSockAddr result{};
+         result.raw.sa_family = static_cast<u8>(SocketDomainFromPlatform(addr.ss_family));
+         // We can not guarantee ABI compatibility between platforms so we copy the fields manually
+         switch (addr.ss_family) {
+@@ -696,7 +749,9 @@ union CTRSockAddr {
+             break;
+         }
+         default:
+-            ASSERT_MSG(false, "Unhandled address family (sa_family) in CTRSockAddr::ToPlatform");
++            // Leave len = 0 so the guest sees an empty address instead of aborting.
++            LOG_ERROR(Service_SOC, "Unhandled address family ({}) in CTRSockAddr::FromPlatform",
++                      addr.ss_family);
+             break;
+         }
+         return result;
+@@ -884,8 +939,9 @@ void SOC_U::Bind(Kernel::HLERequestContext& ctx) {
+     }
+     SocketHolder& holder = socket_holder_optional->get();
+ 
+-    CTRSockAddr ctr_sock_addr;
+-    std::memcpy(&ctr_sock_addr, sock_addr_buf.data(), std::min<size_t>(len, sizeof(ctr_sock_addr)));
++    CTRSockAddr ctr_sock_addr{};
++    std::memcpy(&ctr_sock_addr, sock_addr_buf.data(),
++                std::min<size_t>({len, sizeof(ctr_sock_addr), sock_addr_buf.size()}));
+ 
+     auto [sock_addr, sock_addr_len] = CTRSockAddr::ToPlatform(ctr_sock_addr);
+ 
+@@ -1158,9 +1214,9 @@ void SOC_U::SendToOther(Kernel::HLERequestContext& ctx) {
+ 
+     s32 ret = -1;
+     if (addr_len > 0) {
+-        CTRSockAddr ctr_dest_addr;
++        CTRSockAddr ctr_dest_addr{};
+         std::memcpy(&ctr_dest_addr, dest_addr_buffer.data(),
+-                    std::min<size_t>(addr_len, sizeof(ctr_dest_addr)));
++                    std::min<size_t>({addr_len, sizeof(ctr_dest_addr), dest_addr_buffer.size()}));
+         auto [dest_addr, dest_addr_len] = CTRSockAddr::ToPlatform(ctr_dest_addr);
+         ret = static_cast<s32>(
+             ::sendto(holder.socket_fd, reinterpret_cast<const char*>(input_buff.data()), len, flags,
+@@ -1207,9 +1263,12 @@ s32 SOC_U::SendToImpl(SocketHolder& holder, u32 len, u32 flags, u32 addr_len,
+     }
+ #endif // _WIN32
+ 
++    // Never send more than the guest actually provided (callers clamp addr_len likewise).
++    len = static_cast<u32>(std::min<size_t>(len, input_buff.size()));
++
+     s32 ret = -1;
+     if (addr_len > 0) {
+-        CTRSockAddr ctr_dest_addr;
++        CTRSockAddr ctr_dest_addr{};
+         std::memcpy(&ctr_dest_addr, dest_addr_buff,
+                     std::min<size_t>(addr_len, sizeof(ctr_dest_addr)));
+         auto [dest_addr, dest_addr_len] = CTRSockAddr::ToPlatform(ctr_dest_addr);
+@@ -1252,6 +1311,7 @@ void SOC_U::SendToSingle(Kernel::HLERequestContext& ctx) {
+     }
+     SocketHolder& holder = socket_holder_optional->get();
+ 
++    addr_len = static_cast<u32>(std::min<size_t>(addr_len, dest_addr_buff.size()));
+     s32 ret = SendToImpl(holder, len, flags, addr_len, input_buff, dest_addr_buff.data());
+ 
+     LOG_SEND_RECV(Service_SOC, "called, fd={}, ret={}", socket_handle, static_cast<s32>(ret));
+@@ -1529,6 +1589,15 @@ void SOC_U::Poll(Kernel::HLERequestContext& ctx) {
+     const u32 pid = rp.PopPID();
+     auto input_fds = rp.PopStaticBuffer();
+ 
++    if (nfds > input_fds.size() / sizeof(CTRPollFD)) {
++        LOG_ERROR(Service_SOC, "nfds={} exceeds the pollfd buffer ({} bytes)", nfds,
++                  input_fds.size());
++        IPC::RequestBuilder rb = rp.MakeBuilder(2, 0);
++        rb.Push(ResultSuccess);
++        rb.Push(TranslateError(EINVAL));
++        return;
++    }
++
+     struct AsyncData {
+         // Input
+         s32 timeout;
+@@ -1632,18 +1701,19 @@ void SOC_U::GetSockName(Kernel::HLERequestContext& ctx) {
+     }
+     SocketHolder& holder = socket_holder_optional->get();
+ 
+-    sockaddr_storage dest_addr;
++    sockaddr_storage dest_addr{};
+     socklen_t dest_addr_len = sizeof(dest_addr);
+     s32 ret =
+         ::getsockname(holder.socket_fd, reinterpret_cast<sockaddr*>(&dest_addr), &dest_addr_len);
+ 
+-    CTRSockAddr ctr_dest_addr = CTRSockAddr::FromPlatform(dest_addr);
+-    std::vector<u8> dest_addr_buff(sizeof(ctr_dest_addr));
+-    std::memcpy(dest_addr_buff.data(), &ctr_dest_addr, sizeof(ctr_dest_addr));
+-
+     if (ret != 0)
+         ret = TranslateError(GET_ERRNO);
+ 
++    // On failure dest_addr was not filled in: return an empty address, do not convert it.
++    CTRSockAddr ctr_dest_addr = ret == 0 ? CTRSockAddr::FromPlatform(dest_addr) : CTRSockAddr{};
++    std::vector<u8> dest_addr_buff(sizeof(ctr_dest_addr));
++    std::memcpy(dest_addr_buff.data(), &ctr_dest_addr, sizeof(ctr_dest_addr));
++
+     if (dest_addr_buff.size() > max_addr_len) {
+         LOG_DEBUG(Service_SOC, "CTRSockAddr is too long, truncating data.");
+         dest_addr_buff.resize(max_addr_len);
+@@ -1722,9 +1792,12 @@ void SOC_U::GetHostByAddr(Kernel::HLERequestContext& ctx) {
+     [[maybe_unused]] u32 out_buf_len = rp.Pop<u32>();
+     auto addr = rp.PopStaticBuffer();
+ 
+-    auto [platform_addr, platform_addr_len] =
+-        CTRSockAddr::ToPlatform(*reinterpret_cast<CTRSockAddr*>(addr.data()));
++    CTRSockAddr ctr_addr{};
++    std::memcpy(&ctr_addr, addr.data(), std::min(addr.size(), sizeof(ctr_addr)));
++    auto [platform_addr, platform_addr_len] = CTRSockAddr::ToPlatform(ctr_addr);
+ 
++    // Held until the IPC reply is built: an async GetHostByName may share the static hostent.
++    std::lock_guard hostent_lock(peel_hostent_mutex);
+     struct hostent* result =
+         ::gethostbyaddr(reinterpret_cast<char*>(&platform_addr), platform_addr_len, type);
+ 
+@@ -1747,6 +1820,54 @@ void SOC_U::GetHostByName(Kernel::HLERequestContext& ctx) {
+     [[maybe_unused]] u32 out_buf_len = rp.Pop<u32>();
+     auto host_name = rp.PopStaticBuffer();
+ 
++    if (PeelSocAsyncDns()) {
++        struct AsyncData {
++            std::vector<u8> host_name;
++            bool found{};
++            int error{};
++            std::vector<u8> out;
++        };
++        auto async_data = std::make_shared<AsyncData>();
++        async_data->host_name = std::move(host_name);
++        async_data->host_name.push_back(0); // the guest string may lack its terminator
++        // errno is per thread. Start the worker from the caller's value: a failed lookup that
++        // leaves errno untouched then reports the same code as on the emulation thread (a fresh
++        // thread's 0 would turn into ret=0, "success" without a hostent).
++        const int caller_error = GET_ERRNO;
++        ctx.RunAsync(
++            [async_data, caller_error](Kernel::HLERequestContext& ctx) {
++                std::lock_guard hostent_lock(peel_hostent_mutex);
++#ifdef _WIN32
++                WSASetLastError(caller_error);
++#else
++                errno = caller_error;
++#endif
++                struct hostent* result =
++                    ::gethostbyname(reinterpret_cast<char*>(async_data->host_name.data()));
++                // errno is per thread: read it here, not in the result function.
++                async_data->error = result ? 0 : GET_ERRNO;
++                if (result) {
++                    async_data->found = true;
++                    async_data->out = HostEntToHostByNameData(result);
++                }
++                return 0;
++            },
++            [async_data](Kernel::HLERequestContext& ctx) {
++                IPC::RequestBuilder rb(ctx, 0x0D, 2, 2);
++                rb.Push(ResultSuccess);
++                s32 ret;
++                if (!async_data->found) {
++                    rb.Push(ret = TranslateError(async_data->error));
++                } else {
++                    rb.Push(ret = 0);
++                    rb.PushStaticBuffer(std::move(async_data->out), 0);
++                }
++                LOG_DEBUG(Service_SOC, "called, ret={}", static_cast<s32>(ret));
++            });
++        return;
++    }
++
++    std::lock_guard hostent_lock(peel_hostent_mutex);
+     struct hostent* result = ::gethostbyname(reinterpret_cast<char*>(host_name.data()));
+ 
+     IPC::RequestBuilder rb = rp.MakeBuilder(2, 2);
+@@ -1774,20 +1895,21 @@ void SOC_U::GetPeerName(Kernel::HLERequestContext& ctx) {
+     }
+     SocketHolder& holder = socket_holder_optional->get();
+ 
+-    sockaddr_storage dest_addr;
++    sockaddr_storage dest_addr{};
+     socklen_t dest_addr_len = sizeof(dest_addr);
+     const int ret =
+         ::getpeername(holder.socket_fd, reinterpret_cast<sockaddr*>(&dest_addr), &dest_addr_len);
+ 
+-    CTRSockAddr ctr_dest_addr = CTRSockAddr::FromPlatform(dest_addr);
+-    std::vector<u8> dest_addr_buff(sizeof(ctr_dest_addr));
+-    std::memcpy(dest_addr_buff.data(), &ctr_dest_addr, sizeof(ctr_dest_addr));
+-
+     int result = 0;
+     if (ret != 0) {
+         result = TranslateError(GET_ERRNO);
+     }
+ 
++    // On failure (e.g. ENOTCONN) dest_addr was not filled in: return an empty address.
++    CTRSockAddr ctr_dest_addr = ret == 0 ? CTRSockAddr::FromPlatform(dest_addr) : CTRSockAddr{};
++    std::vector<u8> dest_addr_buff(sizeof(ctr_dest_addr));
++    std::memcpy(dest_addr_buff.data(), &ctr_dest_addr, sizeof(ctr_dest_addr));
++
+     if (dest_addr_buff.size() > max_addr_len) {
+         LOG_DEBUG(Service_SOC, "CTRSockAddr is too long, truncating data.");
+         dest_addr_buff.resize(max_addr_len);
+@@ -1831,9 +1953,9 @@ void SOC_U::Connect(Kernel::HLERequestContext& ctx) {
+     async_data->fd_info = &holder;
+     async_data->pid = pid;
+ 
+-    CTRSockAddr ctr_input_addr;
++    CTRSockAddr ctr_input_addr{};
+     std::memcpy(&ctr_input_addr, input_addr_buf.data(),
+-                std::min<size_t>(input_addr_len, sizeof(ctr_input_addr)));
++                std::min<size_t>({input_addr_len, sizeof(ctr_input_addr), input_addr_buf.size()}));
+ 
+     async_data->input_addr = CTRSockAddr::ToPlatform(ctr_input_addr);
+     async_data->socket_handle = socket_handle;
+@@ -2062,61 +2184,97 @@ void SOC_U::GetAddrInfoImpl(Kernel::HLERequestContext& ctx) {
+     auto service = rp.PopStaticBuffer();
+     auto hints_buff = rp.PopStaticBuffer();
+ 
+-    const char* node_data = node_length > 0 ? reinterpret_cast<const char*>(node.data()) : nullptr;
+-    const char* service_data =
+-        service_length > 0 ? reinterpret_cast<const char*>(service.data()) : nullptr;
+-
+-    s32 ret = -1;
+-    addrinfo* out = nullptr;
+-    if (hints_size > 0) {
+-        CTRAddrInfo ctr_hints;
+-        std::memcpy(&ctr_hints, hints_buff.data(), hints_size);
+-        addrinfo hints = CTRAddrInfo::ToPlatform(ctr_hints);
+-        // Mimic what soc does in real hardware
+-        if (hints.ai_socktype != 0 && hints.ai_protocol == 0) {
+-            hints.ai_protocol = hints.ai_socktype == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
+-        }
+-        if (hints.ai_protocol != 0 && hints.ai_socktype == 0) {
+-            hints.ai_socktype = hints.ai_protocol == IPPROTO_TCP ? SOCK_STREAM : SOCK_DGRAM;
++    // Inputs and outputs live in shared data so the lookup can run off the emulation thread.
++    struct AsyncData {
++        std::vector<u8> node, service, hints_buff;
++        s32 ret = -1;
++        u32 count = 0;
++        std::vector<u8> out_buff;
++    };
++    auto d = std::make_shared<AsyncData>();
++    d->node = std::move(node);
++    d->service = std::move(service);
++    d->hints_buff = std::move(hints_buff);
++
++    auto resolve = [d, node_length, service_length, hints_size, out_size] {
++        const char* node_data =
++            node_length > 0 ? reinterpret_cast<const char*>(d->node.data()) : nullptr;
++        const char* service_data =
++            service_length > 0 ? reinterpret_cast<const char*>(d->service.data()) : nullptr;
++
++        s32 ret = -1;
++        addrinfo* out = nullptr;
++        PEEL_STALL_SCOPE("soc-getaddrinfo");
++        if (hints_size > 0) {
++            CTRAddrInfo ctr_hints{};
++            std::memcpy(&ctr_hints, d->hints_buff.data(),
++                        std::min<size_t>({hints_size, sizeof(ctr_hints), d->hints_buff.size()}));
++            addrinfo hints = CTRAddrInfo::ToPlatform(ctr_hints);
++            // Mimic what soc does in real hardware
++            if (hints.ai_socktype != 0 && hints.ai_protocol == 0) {
++                hints.ai_protocol = hints.ai_socktype == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
++            }
++            if (hints.ai_protocol != 0 && hints.ai_socktype == 0) {
++                hints.ai_socktype = hints.ai_protocol == IPPROTO_TCP ? SOCK_STREAM : SOCK_DGRAM;
++            }
++            ret = getaddrinfo(node_data, service_data, &hints, &out);
++        } else {
++            ret = getaddrinfo(node_data, service_data, nullptr, &out);
+         }
+-        ret = getaddrinfo(node_data, service_data, &hints, &out);
+-    } else {
+-        ret = getaddrinfo(node_data, service_data, nullptr, &out);
+-    }
+ 
+-    std::vector<u8> out_buff(out_size);
+-    u32 count = 0;
++        std::vector<u8> out_buff(out_size);
++        u32 count = 0;
+ 
+-    if (ret != 0) {
++        if (ret != 0) {
+ #ifdef _WIN32
+-        ret = TranslateGaiError(ret);
++            ret = TranslateGaiError(ret);
+ #else
+-        ret = ret == EAI_SYSTEM ? TranslateError(GET_ERRNO) : TranslateGaiError(ret);
++            ret = ret == EAI_SYSTEM ? TranslateError(GET_ERRNO) : TranslateGaiError(ret);
+ #endif
+-        out_buff.resize(0);
+-    } else {
+-        std::size_t pos = 0;
+-        addrinfo* cur = out;
+-        while (cur != nullptr) {
+-            if (sizeof(CTRAddrInfo) <= out_size - pos) {
+-                // According to 3dbrew, this function fills whatever it can and does not error even
+-                // if the buffer is not big enough. However the count returned is always correct.
+-                CTRAddrInfo ctr_addr = CTRAddrInfo::FromPlatform(*cur);
+-                std::memcpy(out_buff.data() + pos, &ctr_addr, sizeof(ctr_addr));
+-                pos += sizeof(ctr_addr);
++            out_buff.resize(0);
++        } else {
++            std::size_t pos = 0;
++            addrinfo* cur = out;
++            while (cur != nullptr) {
++                if (sizeof(CTRAddrInfo) <= out_size - pos) {
++                    // According to 3dbrew, this function fills whatever it can and does not error
++                    // even if the buffer is not big enough. However the count returned is always
++                    // correct.
++                    CTRAddrInfo ctr_addr = CTRAddrInfo::FromPlatform(*cur);
++                    std::memcpy(out_buff.data() + pos, &ctr_addr, sizeof(ctr_addr));
++                    pos += sizeof(ctr_addr);
++                }
++                cur = cur->ai_next;
++                count++;
+             }
+-            cur = cur->ai_next;
+-            count++;
++            if (out != nullptr)
++                freeaddrinfo(out);
+         }
+-        if (out != nullptr)
+-            freeaddrinfo(out);
+-    }
++        d->ret = ret;
++        d->count = count;
++        d->out_buff = std::move(out_buff);
++    };
+ 
+-    IPC::RequestBuilder rb = rp.MakeBuilder(3, 2);
+-    rb.Push(ResultSuccess);
+-    rb.Push(ret);
+-    rb.Push(count);
+-    rb.PushStaticBuffer(std::move(out_buff), 0);
++    auto reply = [d](Kernel::HLERequestContext& ctx) {
++        IPC::RequestBuilder rb(ctx, 0x0F, 3, 2);
++        rb.Push(ResultSuccess);
++        rb.Push(d->ret);
++        rb.Push(d->count);
++        rb.PushStaticBuffer(std::move(d->out_buff), 0);
++    };
++
++    if (PeelSocAsyncDns()) {
++        // Like Connect: only the calling guest thread sleeps while the host resolver runs.
++        ctx.RunAsync(
++            [resolve](Kernel::HLERequestContext& ctx) {
++                resolve();
++                return 0;
++            },
++            reply);
++    } else {
++        resolve();
++        reply(ctx);
++    }
+ }
+ 
+ void SOC_U::GetNameInfoImpl(Kernel::HLERequestContext& ctx) {
+@@ -2127,8 +2285,9 @@ void SOC_U::GetNameInfoImpl(Kernel::HLERequestContext& ctx) {
+     s32 flags = NameInfoFlagsToPlatform(rp.Pop<s32>());
+     auto sa_buff = rp.PopStaticBuffer();
+ 
+-    CTRSockAddr ctr_sa;
+-    std::memcpy(&ctr_sa, sa_buff.data(), socklen);
++    CTRSockAddr ctr_sa{};
++    std::memcpy(&ctr_sa, sa_buff.data(),
++                std::min<size_t>({socklen, sizeof(ctr_sa), sa_buff.size()}));
+     auto [sa, sa_len] = CTRSockAddr::ToPlatform(ctr_sa);
+ 
+     std::vector<u8> host(hostlen);
+@@ -2170,11 +2329,15 @@ void SOC_U::SendToMultiple(Kernel::HLERequestContext& ctx) {
+     }
+     SocketHolder& holder = socket_holder_optional->get();
+ 
+-    u32 count = total_addr_len / addr_len;
++    // Only walk the addresses the guest actually provided; addr_len == 0 sends once unaddressed.
++    total_addr_len = static_cast<u32>(std::min<size_t>(total_addr_len, dest_addr_buff.size()));
++    u32 count = addr_len != 0 ? total_addr_len / addr_len : 0;
+     s32 ret = 0;
+     u32 i = 0;
+     do {
+-        ret = SendToImpl(holder, len, flags, addr_len, input_buff,
++        const auto this_addr_len = static_cast<u32>(
++            std::min<size_t>(addr_len, dest_addr_buff.size() - size_t{i} * addr_len));
++        ret = SendToImpl(holder, len, flags, this_addr_len, input_buff,
+                          dest_addr_buff.data() + (i * addr_len));
+         i++;
+     } while (i < count && ret >= 0);
+@@ -2283,6 +2446,22 @@ std::optional<SOC_U::InterfaceInfo> SOC_U::GetDefaultInterfaceInfo() {
+         return InterfaceInfo(this->interface_info);
+     }
+ 
++    // Peel: remember a failed probe for a while (GetHostId may be polled every frame).
++    // Only touched from the emulation thread.
++    static std::chrono::steady_clock::time_point peel_probe_failed_at{};
++    static bool peel_probe_failed = false;
++    const auto peel_retry = PeelSocInterfaceRetry();
++    if (peel_probe_failed && peel_retry.count() > 0 &&
++        std::chrono::steady_clock::now() - peel_probe_failed_at < peel_retry) {
++        return std::nullopt;
++    }
++    SCOPE_EXIT({
++        peel_probe_failed = !this->interface_info_cached;
++        if (peel_probe_failed) {
++            peel_probe_failed_at = std::chrono::steady_clock::now();
++        }
++    });
++
+     InterfaceInfo ret;
+ 
+     SocketHolder::SOCKET sock_fd = -1;
+@@ -2292,7 +2471,9 @@ std::optional<SOC_U::InterfaceInfo> SOC_U::GetDefaultInterfaceInfo() {
+     socklen_t s_info_len = sizeof(struct sockaddr_in);
+     sockaddr_in s_info;
+ 
+-    if ((sock_fd = ::socket(AF_INET, SOCK_STREAM, 0)) == static_cast<SocketHolder::SOCKET>(-1)) {
++    // A connected UDP socket gets the routed source address without sending a packet.
++    const int probe_type = PeelSocUdpInterfaceProbe() ? SOCK_DGRAM : SOCK_STREAM;
++    if ((sock_fd = ::socket(AF_INET, probe_type, 0)) == static_cast<SocketHolder::SOCKET>(-1)) {
+         return std::nullopt;
+     }
+ 

@@ -1,0 +1,3188 @@
+Local wireless rooms, Download Play and the optional wireless log.
+
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -88,6 +88,20 @@ public:
+     struct retro_hw_render_callback hw_render{};
+ };
+ 
++// Peel: link trades over a network room (peel_net.cpp)
++void PeelNetCoreInit();
++void PeelNetCoreBlock(bool block);
++void PeelNetCoreUnload();
++void PeelNetCoreShutdown();
++bool PeelNetConnected();
++void PeelNetCoreFrame();
++
++// Peel: stall log (peel_stall.inc)
++namespace PeelStallWatch {
++void Start();
++void Stop();
++} // namespace PeelStallWatch
++
+ CitraLibRetro* emu_instance;
+ 
+ void retro_init() {
+@@ -111,14 +125,17 @@ void retro_init() {
+         std::make_shared<Frontend::ImageInterface>());
+ 
+     LibRetro::Input::Init();
++    PeelNetCoreInit();
+ }
+ 
+ void retro_deinit() {
+     LOG_DEBUG(Frontend, "Shutting down core...");
++    PeelNetCoreBlock(true);
+     if (Core::System::GetInstance().IsPoweredOn()) {
+         Core::System::GetInstance().Shutdown();
+     }
+ 
++    PeelNetCoreShutdown();
+     LibRetro::Input::Shutdown();
+ 
+     delete emu_instance;
+@@ -328,6 +345,7 @@ void retro_run() {
+     }
+ 
+     Common::FrameTrace::BeginFrame();
++    PeelNetCoreFrame();
+     // Check to see if we actually have any config updates to process.
+     if (LibRetro::HasUpdatedConfig()) {
+         LibRetro::ParseCoreOptions();
+@@ -745,8 +763,10 @@ static void context_destroy() {
+ 
+ void retro_reset() {
+     LOG_DEBUG(Frontend, "retro_reset");
++    PeelNetCoreBlock(true);
+     Core::System::GetInstance().Shutdown();
+     emu_instance->game_loaded = do_load_game();
++    PeelNetCoreBlock(false);
+     emu_instance->first_run_loop = true;
+ }
+ 
+@@ -768,6 +788,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+         FileSys::PeelMods::status = FileSys::PeelMods::started = {};
+     }
+     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
++    PeelNetCoreBlock(false);
+     Common::PeelExit::Phase(PEEL_PHASE_LOADING);
+ 
+ #if CITRA_ARCH(x86_64) && CITRA_HAS_SSE42
+@@ -936,6 +957,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+ 
+ void retro_unload_game() {
+     LOG_DEBUG(Frontend, "Unloading game...");
++    PeelNetCoreUnload();
+     Core::System::GetInstance().Shutdown();
+     Common::PeelExit::Phase(PEEL_PHASE_UNLOADED);
+ }
+@@ -1027,6 +1049,10 @@ bool retro_unserialize(const void* data, size_t size) {
+     auto& system = Core::System::GetInstance();
+     if (!system.IsPoweredOn())
+         return false;
++    if (PeelNetConnected()) {
++        LOG_WARNING(Frontend, "Unable to load a state while in a link room");
++        return false;
++    }
+ 
+     if (!DrainAsyncOperations(system)) {
+         return false;
+diff --git a/src/citra_libretro/peel_net.cpp b/src/citra_libretro/peel_net.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/citra_libretro/peel_net.cpp
+@@ -0,0 +1,1247 @@
++// Peel: local wireless (UDS) over a network room, for link trades and link battles.
++// Licensed under GPLv2 or any later version.
++//
++// The 3DS local wireless service (nwm::UDS) already sends its frames through
++// Network::RoomMember. Azahar's Qt and Android frontends add the menus that create and join
++// rooms; the libretro core had none, and never called Network::Init, so UDS stayed offline.
++//
++// What this file adds:
++//   * Network::Init in retro_init. UDS binds to the room member once, when a game starts its
++//     services, so the member has to exist before any game is loaded.
++//   * C entry points for the frontend: host a room, join one, leave, read the state, and
++//     find Peel rooms on the same Wi-Fi (UDP probe on port 24873).
++//   * Join retries for what two copies of the same setup run into: a console MAC that is already
++//     in the room is left to the room to pick, a taken nickname gets "-2", "-3", ..., and a
++//     console ID that is already in the room is replaced by a random one for this session.
++//   * The room MAC is the console's own MAC (cfg sysdata/mac.txt), as Azahar's desktop client
++//     does: games read that MAC from the shared page and nwm::SOC when they start, while every
++//     local wireless frame carries the room MAC, so the two have to be the same (GitHub #53).
++//     PEEL_NET_ROOM_MAC=1 brings back the old way (the room always picks a random MAC).
++//
++// Rooms are the same protocol (network_version 4) as Azahar's own, so a PC running Azahar can
++// join a Peel room or host one for Peel.
++//
++// Threads. Every entry point may be called from any thread and returns at once, except
++// peel_net_scan (waits for answers). host / join / leave only record the request; one control
++// thread carries the requests out in order: closing the old room or connection, opening the
++// room, resolving the address and joining (RoomMember::Join blocks for up to 5 s). The room
++// member's own network thread reports the member list through a callback, which keeps a copy
++// for peel_net_status, so no other thread reads the member's lists while that thread writes
++// them. While the core shuts a game down (PeelNetCoreBlock / PeelNetCoreUnload), host and join
++// are refused. The game's name, ID and the console's user name and ID are copied on the core
++// thread between frames (PeelNetCoreFrame), so the frontend's threads never read the running
++// system, not even while the game resets itself or a new one loads.
++
++#include <arpa/inet.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cctype>
++#include <chrono>
++#include <condition_variable>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <random>
++#include <shared_mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "common/common_types.h"
++#include "network/network.h"
++#include "network/room.h"
++#include "network/room_member.h"
++#include "network/verify_user.h"
++
++#ifdef PEEL_NET_TEST
++#include <fmt/format.h>
++#else
++#include "common/logging/log.h"
++#include "core/core.h"
++#include "core/hle/service/cfg/cfg.h"
++#include "core/loader/loader.h"
++#endif
++
++namespace {
++
++constexpr u16 kDefaultPort = 24872; // Network::DefaultRoomPort, the port Azahar suggests
++constexpr u16 kProbePort = 24873;
++constexpr int kMaxMembers = 4;
++constexpr const char* kProbeAsk = "PEEL-ROOM?1";
++constexpr const char* kProbeTell = "PEEL-ROOM!1";
++
++// ---- what we need from the running system (stubbed by the PC test) ----
++
++struct SystemInfo {
++    std::string username;     // 3DS profile name
++    std::string console_hash; // SHA-256 of the console ID, as Azahar sends it
++    std::string game_name;
++    u64 game_id = 0;
++    Network::MacAddress mac = Network::NoPreferredMac; // console MAC (cfg); unknown: NoPreferred
++};
++
++#ifdef PEEL_NET_TEST
++SystemInfo g_test_info{"PeelTest", "0000", "", 0};
++} // namespace
++extern "C" void peel_net_test_set(const char* user, const char* hash, const char* game,
++                                  unsigned long long id) {
++    g_test_info = {user ? user : "", hash ? hash : "", game ? game : "", id};
++}
++namespace {
++#define NET_LOG(f, ...) fmt::print(stderr, "[peel_net] " f "\n" __VA_OPT__(, ) __VA_ARGS__)
++#else
++#define NET_LOG(...) LOG_INFO(Network, __VA_ARGS__)
++#endif
++
++// The running game, as last seen by the core thread (PeelNetCoreFrame).
++struct Snapshot {
++    bool valid = false;
++    SystemInfo info;
++    const void* loader = nullptr; // identifies the loaded game; changes when the game resets
++    u32 frame = 0;
++};
++std::mutex g_snap_mutex;
++Snapshot g_snap;
++
++// Copies the running game for host / join; false when no game runs.
++bool GetGame(SystemInfo& out) {
++#ifdef PEEL_NET_TEST
++    out = g_test_info;
++    return true;
++#else
++    std::lock_guard lock(g_snap_mutex);
++    if (!g_snap.valid)
++        return false;
++    out = g_snap.info;
++    return true;
++#endif
++}
++
++void InvalidateGame() {
++    std::lock_guard lock(g_snap_mutex);
++    g_snap.valid = false;
++    g_snap.loader = nullptr;
++}
++
++// ---- state shared with the frontend ----
++
++enum class Phase { Off, Connecting, Joined, Failed };
++
++struct MemberView {
++    std::string nickname;
++    std::string game;
++    u64 game_id = 0;
++};
++
++struct State {
++    std::mutex mutex;
++    u32 generation = 0;   // bumped by every host / join / leave; stale work stops writing
++    Phase phase = Phase::Off;
++    bool hosting = false;
++    std::string error;    // stable English token, see API.md
++    std::string address;  // what we connect to
++    u16 port = 0;
++    std::string nickname; // the name the room accepted
++    std::string room_name;
++    // Copied on the room member's network thread whenever the room sends its information.
++    std::string seen_room_name;
++    std::vector<MemberView> members;
++    std::string drop_reason; // why the room dropped us after we were in (kicked, banned, ...)
++    bool dropped = false;    // Joined turned into Failed because the member left the room
++};
++
++State g_state;
++std::atomic<bool> g_net_ready{false};
++// Held shared while reading Network's room member from frontend threads, exclusive while
++// Network::Shutdown frees it.
++std::shared_mutex g_life;
++
++// Serializes the entry points that start or stop work, and guards g_blocked.
++std::mutex g_api;
++bool g_blocked = false;
++
++// The control thread and its requests.
++struct Request {
++    enum Kind { Host, Join, Leave, Quit } kind;
++    u32 generation = 0;
++    std::string address;
++    u16 port = 0;
++    std::string nickname;
++    std::string password;
++    std::string room_name;
++    SystemInfo sys;
++};
++std::thread g_control;
++std::mutex g_queue_mutex;
++std::condition_variable g_queue_cv;
++std::deque<Request> g_queue;
++
++// UDP responder for peel_net_scan while we host. Started and stopped on the control thread.
++std::thread g_probe_thread;
++std::atomic<bool> g_probe_run{false};
++int g_probe_fd = -1;
++
++std::string Clip(const std::string& s, std::size_t limit); // further down
++
++bool Current(u32 gen) {
++    std::lock_guard lock(g_state.mutex);
++    return gen == g_state.generation;
++}
++
++std::string ErrorName(Network::RoomMember::Error e) {
++    using E = Network::RoomMember::Error;
++    switch (e) {
++    case E::LostConnection:
++        return "lost_connection";
++    case E::HostKicked:
++        return "kicked";
++    case E::UnknownError:
++        return "unknown";
++    case E::NameCollision:
++        return "name_taken";
++    case E::MacCollision:
++        return "mac_taken";
++    case E::ConsoleIdCollision:
++        return "console_id_taken";
++    case E::WrongVersion:
++        return "wrong_version";
++    case E::WrongPassword:
++        return "wrong_password";
++    case E::CouldNotConnect:
++        return "could_not_connect";
++    case E::RoomIsFull:
++        return "room_full";
++    case E::HostBanned:
++        return "banned";
++    default:
++        return "unknown";
++    }
++}
++
++// Room nicknames must match ^[ a-zA-Z0-9._-]{4,20}$. Keep what fits, leave room for "-9".
++std::string CleanNickname(const std::string& want, const std::string& fallback_hash) {
++    std::string out;
++    for (unsigned char c : want) {
++        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
++            c == ' ' || c == '.' || c == '_' || c == '-') {
++            out.push_back(static_cast<char>(c));
++        }
++    }
++    while (!out.empty() && out.front() == ' ')
++        out.erase(out.begin());
++    while (!out.empty() && out.back() == ' ')
++        out.pop_back();
++    if (out.size() > 17)
++        out.resize(17);
++    if (out.size() < 4) {
++        // Non-Latin profile names (Korean, Japanese, ...) end up here.
++        out = "Peel" + fallback_hash.substr(0, 4);
++    }
++    return out;
++}
++
++std::string RandomHex(size_t n) {
++    std::random_device rd;
++    std::mt19937_64 gen(rd());
++    static const char* hex = "0123456789abcdef";
++    std::string s;
++    for (size_t i = 0; i < n; ++i)
++        s.push_back(hex[gen() & 15]);
++    return s;
++}
++
++bool IsIn(Network::RoomMember::State s) {
++    return s == Network::RoomMember::State::Joined || s == Network::RoomMember::State::Moderator;
++}
++
++// Turns Joined into Failed once the room has dropped the member (host closed the room, Wi-Fi
++// lost, kicked). Caller holds g_state.mutex and g_life (shared).
++void CheckDropped() {
++    if (g_state.phase != Phase::Joined)
++        return;
++    auto member = Network::GetRoomMember().lock();
++    if (member && IsIn(member->GetState())) // atomic read
++        return;
++    g_state.phase = Phase::Failed;
++    g_state.dropped = true;
++    const auto& why = g_state.drop_reason;
++    g_state.error = (why == "kicked" || why == "banned") ? why : "lost_connection";
++}
++
++void SetFailed(u32 gen, const std::string& error) {
++    std::lock_guard lock(g_state.mutex);
++    if (gen != g_state.generation)
++        return;
++    g_state.phase = Phase::Failed;
++    g_state.error = error;
++}
++
++// ---- probe responder (host side of peel_net_scan) ----
++
++void ProbeLoop() {
++    char buf[256];
++    while (g_probe_run.load()) {
++        pollfd pfd{g_probe_fd, POLLIN, 0};
++        if (poll(&pfd, 1, 250) <= 0)
++            continue;
++        sockaddr_in from{};
++        socklen_t len = sizeof(from);
++        ssize_t n = recvfrom(g_probe_fd, buf, sizeof(buf) - 1, 0,
++                             reinterpret_cast<sockaddr*>(&from), &len);
++        if (n <= 0)
++            continue;
++        buf[n] = 0;
++        if (std::strcmp(buf, kProbeAsk) != 0)
++            continue;
++        std::string name, game;
++        u16 port;
++        bool password = false;
++        int members = 0;
++        {
++            std::lock_guard lock(g_state.mutex);
++            name = g_state.room_name;
++            port = g_state.port;
++        }
++        if (auto room = Network::GetRoom().lock()) {
++            if (room->GetState() != Network::Room::State::Open)
++                continue;
++            auto info = room->GetRoomInformation();
++            members = static_cast<int>(room->GetRoomMemberList().size());
++            game = info.preferred_game;
++            password = room->HasPassword();
++        }
++        // Tab separated: magic, port, members, max, password flag, room name, game name.
++        std::string reply = std::string(kProbeTell) + "\t" + std::to_string(port) + "\t" +
++                            std::to_string(members) + "\t" + std::to_string(kMaxMembers) + "\t" +
++                            (password ? "1" : "0") + "\t" + name + "\t" + game;
++        sendto(g_probe_fd, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&from),
++               len);
++    }
++}
++
++void StartProbe() {
++    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (fd < 0)
++        return;
++    int one = 1;
++    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++    sockaddr_in addr{};
++    addr.sin_family = AF_INET;
++    addr.sin_port = htons(kProbePort);
++    addr.sin_addr.s_addr = htonl(INADDR_ANY);
++    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
++        close(fd);
++        NET_LOG("probe port {} busy; scan will not find this room", kProbePort);
++        return;
++    }
++    g_probe_fd = fd;
++    g_probe_run = true;
++    g_probe_thread = std::thread(ProbeLoop);
++}
++
++void StopProbe() {
++    if (!g_probe_run.exchange(false))
++        return;
++    if (g_probe_thread.joinable())
++        g_probe_thread.join();
++    close(g_probe_fd);
++    g_probe_fd = -1;
++}
++
++// ---- control thread ----
++
++// Closes whatever the last request opened. Control thread only.
++void Teardown() {
++    StopProbe();
++    if (auto member = Network::GetRoomMember().lock()) {
++        // Leave() joins the member's network thread, which only exists once connected.
++        if (member->IsConnected())
++            member->Leave();
++    }
++    if (auto room = Network::GetRoom().lock()) {
++        if (room->GetState() == Network::Room::State::Open)
++            room->Destroy();
++    }
++    std::lock_guard lock(g_state.mutex);
++    g_state.seen_room_name.clear();
++    g_state.members.clear();
++}
++
++// "192.168.0.5", "192.168.0.5:24872" or a host name, to a numeric IPv4 address.
++// Blocks on DNS for host names; control thread only.
++// "192.168.0.5" or "192.168.0.5:24872" to a numeric IPv4 address and port. Host names are not
++// looked up: a lookup cannot be cancelled and could outlive the core at exit.
++bool Resolve(std::string text, std::string& ip, u16& port) {
++    auto colon = text.rfind(':');
++    if (colon != std::string::npos) {
++        const std::string digits = text.substr(colon + 1);
++        if (digits.empty() || digits.size() > 5 ||
++            digits.find_first_not_of("0123456789") != std::string::npos)
++            return false;
++        long p = std::strtol(digits.c_str(), nullptr, 10);
++        if (p <= 0 || p > 65535)
++            return false;
++        port = static_cast<u16>(p);
++        text.resize(colon);
++    }
++    in_addr numeric{};
++    if (inet_pton(AF_INET, text.c_str(), &numeric) != 1)
++        return false;
++    ip = text;
++    return true;
++}
++
++// Joins with retries. Control thread only. Returns true when in the room.
++bool JoinWithRetries(u32 gen, const std::string& address, u16 port, std::string nickname,
++                     const std::string& password, const SystemInfo& sys) {
++    auto member = Network::GetRoomMember().lock();
++    if (!member) {
++        SetFailed(gen, "network_off");
++        return false;
++    }
++
++    std::mutex err_mutex;
++    std::condition_variable err_cv;
++    bool have_error = false;
++    Network::RoomMember::Error last_error{};
++    auto err_handle = member->BindOnError([&](const Network::RoomMember::Error& e) {
++        std::lock_guard lock(err_mutex);
++        last_error = e;
++        have_error = true;
++        err_cv.notify_all();
++    });
++
++    std::string console_hash = sys.console_hash.empty() ? RandomHex(64) : sys.console_hash;
++    // The console's own MAC, so the room MAC is the one games already know (see the top of this
++    // file). PEEL_NET_ROOM_MAC=1: the room picks one, as before.
++    static const bool room_picks_mac = [] {
++        const char* v = std::getenv("PEEL_NET_ROOM_MAC");
++        return v && v[0] == '1';
++    }();
++    Network::MacAddress preferred_mac = room_picks_mac ? Network::NoPreferredMac : sys.mac;
++    // A hand-edited mac.txt can hold an all-zero or a multicast (group bit set) MAC, which is not
++    // a station address; let the room pick then.
++    if (preferred_mac == Network::MacAddress{} || (preferred_mac[0] & 0x01) != 0) {
++        preferred_mac = Network::NoPreferredMac;
++    }
++    const std::string base = nickname;
++#ifdef PEEL_NET_TEST
++    Network::GameInfo game{sys.game_name, sys.game_id};
++#endif
++    bool ok = false;
++    std::string fail = "could_not_connect";
++
++    for (int attempt = 0; attempt < 8 && Current(gen); ++attempt) {
++        {
++            std::lock_guard lock(err_mutex);
++            have_error = false;
++        }
++#ifdef PEEL_NET_TEST
++        member->SendGameInfo(game); // no game loader in the PC test; the core's loader sets it
++#endif
++        // Blocks up to 5 s while it reaches the room; a failed Join leaves the member Idle.
++        member->Join(nickname, console_hash, address.c_str(), port, 0, preferred_mac, password);
++
++        // The room answers the join request on the member's own thread.
++        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
++        while (std::chrono::steady_clock::now() < deadline && Current(gen)) {
++            auto s = member->GetState();
++            if (IsIn(s) || s == Network::RoomMember::State::Idle)
++                break;
++            std::unique_lock lock(err_mutex);
++            err_cv.wait_for(lock, std::chrono::milliseconds(50));
++        }
++        if (IsIn(member->GetState())) {
++            ok = true;
++            break;
++        }
++        if (!Current(gen))
++            break;
++        {
++            // A refusal sets the state to Idle just before it reports the reason.
++            std::unique_lock lock(err_mutex);
++            err_cv.wait_for(lock, std::chrono::seconds(1), [&] { return have_error; });
++        }
++
++        Network::RoomMember::Error e;
++        bool got;
++        {
++            std::lock_guard lock(err_mutex);
++            e = last_error;
++            got = have_error;
++        }
++        if (member->IsConnected()) {
++            // Still waiting for the room after 6 s: give up on this attempt.
++            member->Leave();
++        }
++        if (!got) {
++            fail = "timeout";
++            break;
++        }
++        fail = ErrorName(e);
++        using E = Network::RoomMember::Error;
++        if (e == E::NameCollision) {
++            nickname = base + "-" + std::to_string(attempt + 2);
++            NET_LOG("name taken, trying {}", nickname);
++            continue;
++        }
++        if (e == E::ConsoleIdCollision) {
++            // Same console setup copied to two devices: keep the session apart.
++            console_hash = RandomHex(64);
++            NET_LOG("console ID already in the room, using a session ID");
++            continue;
++        }
++        if (e == E::MacCollision) {
++            if (preferred_mac != Network::NoPreferredMac) {
++                // Same mac.txt on two devices, or our own stale peer after a Wi-Fi drop: this
++                // one gets a room MAC games do not know. A warning, so it reaches the app log.
++                preferred_mac = Network::NoPreferredMac;
++#ifdef PEEL_NET_TEST
++                NET_LOG("console MAC already in the room; this session uses a room-assigned MAC");
++#else
++                LOG_WARNING(Network, "console MAC already in the room; this session uses a "
++                                     "room-assigned MAC (local play may not find this device)");
++#endif
++            }
++            continue; // the room picks a new random MAC next time
++        }
++        break; // wrong password, full, version, banned, no answer: the user has to act
++    }
++    member->Unbind(err_handle);
++
++    // A newer request: the control thread closes this connection before it starts the next.
++    if (!ok) {
++        SetFailed(gen, fail);
++        return false;
++    }
++    std::lock_guard lock(g_state.mutex);
++    if (gen != g_state.generation)
++        return false;
++    g_state.phase = Phase::Joined;
++    g_state.error.clear();
++    g_state.nickname = nickname;
++    NET_LOG("in room {} as {}", g_state.hosting ? g_state.room_name : g_state.seen_room_name,
++            nickname);
++    return true;
++}
++
++void RunHost(const Request& r) {
++    auto room = Network::GetRoom().lock();
++    if (!room) {
++        SetFailed(r.generation, "network_off");
++        return;
++    }
++    if (!room->Create(r.room_name, "", "", r.port, r.password, kMaxMembers, r.nickname,
++                      r.sys.game_name, r.sys.game_id,
++                      std::make_unique<Network::VerifyUser::NullBackend>(), {})) {
++        NET_LOG("cannot open port {}", r.port);
++        SetFailed(r.generation, "port_in_use");
++        return;
++    }
++    StartProbe();
++    if (!JoinWithRetries(r.generation, "127.0.0.1", r.port, r.nickname, r.password, r.sys)) {
++        // We could not even join our own room (or the request was replaced): close it again.
++        Teardown();
++        std::lock_guard lock(g_state.mutex);
++        if (r.generation == g_state.generation)
++            g_state.hosting = false;
++    }
++}
++
++void RunJoin(const Request& r) {
++    std::string ip;
++    u16 port = r.port;
++    if (!Resolve(r.address, ip, port)) {
++        SetFailed(r.generation, "bad_address");
++        return;
++    }
++    {
++        std::lock_guard lock(g_state.mutex);
++        if (r.generation != g_state.generation)
++            return;
++        g_state.port = port;
++    }
++    JoinWithRetries(r.generation, ip, port, r.nickname, r.password, r.sys);
++}
++
++void ControlLoop() {
++    // The member's network thread reports the room's information and member list; keep a
++    // copy for peel_net_status (the member's own lists are only safe to read on that thread).
++    std::weak_ptr<Network::RoomMember> weak = Network::GetRoomMember();
++    Network::RoomMember::CallbackHandle<Network::RoomInformation> info_handle;
++    if (auto member = weak.lock()) {
++        info_handle =
++            member->BindOnRoomInformationChanged([weak](const Network::RoomInformation& info) {
++                auto m = weak.lock();
++                if (!m)
++                    return;
++                std::vector<MemberView> list;
++                for (const auto& x : m->GetMemberInformation()) {
++                    if (list.size() == 16) // the menu shows four
++                        break;
++                    list.push_back({Clip(x.nickname, 20), Clip(x.game_info.name, 64),
++                                    x.game_info.id});
++                }
++                std::lock_guard lock(g_state.mutex);
++                g_state.seen_room_name = Clip(info.name, 64);
++                g_state.members = std::move(list);
++            });
++    }
++    // Why the room dropped us once we were in (JoinWithRetries handles errors while joining).
++    Network::RoomMember::CallbackHandle<Network::RoomMember::Error> error_handle;
++    if (auto member = weak.lock()) {
++        error_handle = member->BindOnError([](const Network::RoomMember::Error& e) {
++            std::lock_guard lock(g_state.mutex);
++            const std::string why = ErrorName(e);
++            if (g_state.phase == Phase::Joined) {
++                g_state.drop_reason = why;
++            } else if (g_state.phase == Phase::Failed && g_state.dropped &&
++                       (why == "kicked" || why == "banned")) {
++                // The room sets the member Idle before it says why; status may have looked
++                // in between and written lost_connection.
++                g_state.drop_reason = why;
++                g_state.error = why;
++            }
++        });
++    }
++    for (;;) {
++        Request r;
++        {
++            std::unique_lock lock(g_queue_mutex);
++            g_queue_cv.wait(lock, [] { return !g_queue.empty(); });
++            r = std::move(g_queue.front());
++            g_queue.pop_front();
++        }
++        Teardown();
++        if (r.kind == Request::Quit)
++            break;
++        if (r.kind == Request::Leave || !Current(r.generation))
++            continue;
++        if (r.kind == Request::Host)
++            RunHost(r);
++        else
++            RunJoin(r);
++    }
++    if (auto member = weak.lock()) {
++        if (info_handle)
++            member->Unbind(info_handle);
++        if (error_handle)
++            member->Unbind(error_handle);
++    }
++}
++
++// Queues a request. A new request replaces the ones still waiting (they are stale anyway).
++void Post(Request r) {
++    {
++        std::lock_guard lock(g_queue_mutex);
++        if (r.kind != Request::Quit) {
++            std::deque<Request> keep;
++            for (auto& q : g_queue)
++                if (q.kind == Request::Quit)
++                    keep.push_back(std::move(q));
++            g_queue.swap(keep);
++        }
++        g_queue.push_back(std::move(r));
++    }
++    g_queue_cv.notify_one();
++}
++
++// Marks the old session stale and shows "off" at once; the control thread closes it.
++// Caller holds g_api.
++void RequestLeave() {
++    u32 gen;
++    {
++        std::lock_guard lock(g_state.mutex);
++        gen = ++g_state.generation;
++        g_state.phase = Phase::Off;
++        g_state.hosting = false;
++        g_state.error.clear();
++        g_state.room_name.clear();
++        g_state.seen_room_name.clear();
++        g_state.drop_reason.clear();
++        g_state.dropped = false;
++        g_state.address.clear();
++        g_state.port = 0;
++    }
++    Request r{};
++    r.kind = Request::Leave;
++    r.generation = gen;
++    Post(std::move(r));
++}
++
++// Text from the room (names, game titles) as the menu can take it: at most `limit` bytes,
++// whole UTF-8 characters only, control characters and broken sequences left out. The status
++// and scan results then always fit the frontend's 4096-byte buffer and always parse.
++std::string Clip(const std::string& s, std::size_t limit) {
++    std::string out;
++    for (std::size_t i = 0; i < s.size();) {
++        const unsigned char c = static_cast<unsigned char>(s[i]);
++        std::size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
++        bool good = len != 0 && i + len <= s.size() && !(c < 0x20 || c == 0x7f);
++        for (std::size_t k = 1; good && k < len; ++k)
++            good = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
++        if (good && len == 2)
++            good = c >= 0xC2; // no overlong forms
++        if (good && len == 3) {
++            const unsigned char d = static_cast<unsigned char>(s[i + 1]);
++            good = !(c == 0xE0 && d < 0xA0) && !(c == 0xED && d >= 0xA0); // overlong, surrogates
++        }
++        if (good && len == 4) {
++            const unsigned char d = static_cast<unsigned char>(s[i + 1]);
++            good = !(c == 0xF0 && d < 0x90) && (c < 0xF4 || (c == 0xF4 && d < 0x90));
++        }
++        if (!good) {
++            ++i;
++            continue;
++        }
++        if (out.size() + len > limit)
++            break;
++        out.append(s, i, len);
++        i += len;
++    }
++    return out;
++}
++
++void JsonString(std::string& out, const std::string& s) {
++    out.push_back('"');
++    for (unsigned char c : s) {
++        if (c == '"' || c == '\\') {
++            out.push_back('\\');
++            out.push_back(static_cast<char>(c));
++        } else if (c < 0x20 || c == 0x7f) {
++            char b[8];
++            std::snprintf(b, sizeof(b), "\\u%04x", c);
++            out += b;
++        } else {
++            out.push_back(static_cast<char>(c));
++        }
++    }
++    out.push_back('"');
++}
++
++std::vector<std::string> LocalAddresses() {
++    std::vector<std::string> out;
++    ifaddrs* list = nullptr;
++    if (getifaddrs(&list) != 0)
++        return out;
++    for (ifaddrs* a = list; a; a = a->ifa_next) {
++        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET)
++            continue;
++        if ((a->ifa_flags & IFF_LOOPBACK) || !(a->ifa_flags & IFF_UP))
++            continue;
++        char ip[INET_ADDRSTRLEN];
++        inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr, ip,
++                  sizeof(ip));
++        out.emplace_back(ip);
++    }
++    freeifaddrs(list);
++    return out;
++}
++
++// Broadcast addresses to probe: every IPv4 interface's own, plus 255.255.255.255.
++std::vector<in_addr> BroadcastAddresses() {
++    std::vector<in_addr> out;
++    in_addr all{};
++    all.s_addr = htonl(INADDR_BROADCAST);
++    out.push_back(all);
++    ifaddrs* list = nullptr;
++    if (getifaddrs(&list) != 0)
++        return out;
++    for (ifaddrs* a = list; a; a = a->ifa_next) {
++        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_broadaddr)
++            continue;
++        if ((a->ifa_flags & IFF_LOOPBACK) || !(a->ifa_flags & IFF_UP) ||
++            !(a->ifa_flags & IFF_BROADCAST))
++            continue;
++        in_addr b = reinterpret_cast<sockaddr_in*>(a->ifa_broadaddr)->sin_addr;
++        bool dup = false;
++        for (const auto& x : out)
++            dup = dup || x.s_addr == b.s_addr;
++        if (!dup)
++            out.push_back(b);
++    }
++    freeifaddrs(list);
++    return out;
++}
++
++void CopyOut(const std::string& s, char* buf, int size) {
++    if (!buf || size <= 0)
++        return;
++    int n = std::min<int>(static_cast<int>(s.size()), size - 1);
++    std::memcpy(buf, s.data(), n);
++    buf[n] = 0;
++}
++
++// ---- test aid: environment-driven host/join and a status file (no frontend needed) ----
++
++std::thread g_auto_thread;
++std::atomic<bool> g_auto_run{false};
++
++} // namespace
++
++extern "C" int peel_net_host(const char* nickname, int port, const char* password);
++extern "C" int peel_net_join(const char* address, int port, const char* nickname,
++                             const char* password);
++extern "C" int peel_net_status(char* buf, int size);
++
++namespace {
++
++// PEEL_NET_HOST=1 or PEEL_NET_JOIN=<address>: once a game has been running for 5 s, host or join
++// (PEEL_NET_NICK, PEEL_NET_PORT, PEEL_NET_PASSWORD). PEEL_NET_STATUS_FILE=<path>: write
++// peel_net_status there every 2 s. For tests on the handheld before the menu has the feature.
++void AutoLoop() {
++    const char* host = std::getenv("PEEL_NET_HOST");
++    const char* join = std::getenv("PEEL_NET_JOIN");
++    const char* nick = std::getenv("PEEL_NET_NICK");
++    const char* port_s = std::getenv("PEEL_NET_PORT");
++    const char* pw = std::getenv("PEEL_NET_PASSWORD");
++    const char* status_file = std::getenv("PEEL_NET_STATUS_FILE");
++    const int port = port_s ? std::atoi(port_s) : 0;
++    const bool want_host = host && host[0] == '1';
++    bool started = !(want_host || (join && *join));
++    int running_ticks = 0;
++    char buf[4096];
++    for (int tick = 0; g_auto_run.load(); ++tick) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(250));
++        SystemInfo unused;
++        running_ticks = GetGame(unused) ? running_ticks + 1 : 0;
++        if (!started && running_ticks >= 20) {
++            int rc = want_host ? peel_net_host(nick, port, pw) : peel_net_join(join, port, nick, pw);
++            started = rc != -2; // -2: the game is stopping; try again once it runs
++            NET_LOG("auto {} -> {}", want_host ? "host" : "join", rc);
++        }
++        if (status_file && tick % 8 == 0) {
++            peel_net_status(buf, sizeof(buf));
++            std::string tmp = std::string(status_file) + ".tmp";
++            if (FILE* f = std::fopen(tmp.c_str(), "w")) {
++                std::fprintf(f, "%s\n", buf);
++                std::fclose(f);
++                std::rename(tmp.c_str(), status_file);
++            }
++        }
++    }
++}
++
++} // namespace
++
++// ---- called from citra_libretro.cpp ----
++
++// retro_init.
++void PeelNetCoreInit() {
++    const char* env = std::getenv("PEEL_NET");
++    if (env && env[0] == '0')
++        return;
++    std::lock_guard api(g_api);
++    if (g_net_ready.load() || !Network::Init())
++        return;
++    g_control = std::thread(ControlLoop);
++    g_net_ready = true;
++    if (std::getenv("PEEL_NET_HOST") || std::getenv("PEEL_NET_JOIN") ||
++        std::getenv("PEEL_NET_STATUS_FILE")) {
++        g_auto_run = true;
++        g_auto_thread = std::thread(AutoLoop);
++    }
++}
++
++#ifndef PEEL_NET_TEST
++// retro_run, on the core thread between frames: copy what host / join need from the running
++// game. Cheap when nothing changed (a pointer compare, and the program ID twice a second).
++void PeelNetCoreFrame() {
++    if (!g_net_ready.load())
++        return;
++    auto& system = Core::System::GetInstance();
++    if (!system.IsPoweredOn()) {
++        InvalidateGame();
++        return;
++    }
++    auto& loader = system.GetAppLoader();
++    {
++        std::lock_guard lock(g_snap_mutex);
++        if (g_snap.valid && g_snap.loader == &loader && (++g_snap.frame % 30) != 0)
++            return;
++    }
++    u64 id = 0;
++    loader.ReadProgramId(id);
++    {
++        std::lock_guard lock(g_snap_mutex);
++        if (g_snap.valid && g_snap.loader == &loader && g_snap.info.game_id == id)
++            return;
++    }
++    SystemInfo info;
++    info.username = Service::CFG::GetUsername(system);
++    info.console_hash = Service::CFG::GetConsoleIdHash(system);
++    info.mac = Service::CFG::GetConsoleMacAddress(system);
++    info.game_id = id;
++    loader.ReadTitle(info.game_name, false);
++    std::lock_guard lock(g_snap_mutex);
++    g_snap.valid = true;
++    g_snap.info = std::move(info);
++    g_snap.loader = &loader;
++    g_snap.frame = 0;
++}
++#endif
++
++// true: the core is about to stop or restart the game (retro_reset and retro_deinit, before
++// System::Shutdown); host and join are refused until false (retro_load_game, retro_reset).
++void PeelNetCoreBlock(bool block) {
++    std::lock_guard api(g_api);
++    g_blocked = block;
++    if (block)
++        InvalidateGame();
++}
++
++// retro_unload_game, before System::Shutdown: leave the room (in the background).
++void PeelNetCoreUnload() {
++    std::lock_guard api(g_api);
++    g_blocked = true;
++    InvalidateGame();
++    if (g_net_ready.load())
++        RequestLeave();
++}
++
++// retro_deinit, after System::Shutdown. Waits until the room is closed (a join attempt in
++// progress can take up to about 5 s to give up).
++void PeelNetCoreShutdown() {
++    {
++        std::lock_guard api(g_api);
++        g_blocked = true;
++        InvalidateGame();
++        if (!g_net_ready.load())
++            return;
++    }
++    if (g_auto_run.exchange(false) && g_auto_thread.joinable())
++        g_auto_thread.join();
++    {
++        std::lock_guard api(g_api);
++        RequestLeave();
++        g_net_ready = false; // from here on every entry point returns at once
++    }
++    Request q{};
++    q.kind = Request::Quit;
++    Post(std::move(q));
++    if (g_control.joinable())
++        g_control.join();
++    std::unique_lock life(g_life);
++    Network::Shutdown();
++}
++
++// true while in a room or on the way into one: loading a save state then would put the game's
++// local-wireless state out of step with the room (Azahar refuses it too).
++bool PeelNetConnected() {
++    std::shared_lock life(g_life);
++    if (!g_net_ready.load())
++        return false;
++    std::lock_guard lock(g_state.mutex);
++    CheckDropped();
++    if (g_state.phase == Phase::Connecting || g_state.phase == Phase::Joined)
++        return true;
++    auto member = Network::GetRoomMember().lock();
++    return member && member->IsConnected();
++}
++
++// ---- frontend API (see API.md) ----
++
++extern "C" {
++
++/// 1 when the core can host/join (built in and not disabled with PEEL_NET=0).
++int peel_net_available(void) {
++    return g_net_ready.load() ? 1 : 0;
++}
++
++/// Hosts a room on this device (all interfaces, port 0 = 24872) and joins it.
++/// 0 = started (poll peel_net_status), -1 = network off, -2 = no game running.
++int peel_net_host(const char* nickname, int port, const char* password) {
++    std::lock_guard api(g_api);
++    if (!g_net_ready.load())
++        return -1;
++    SystemInfo sys;
++    if (g_blocked || !GetGame(sys))
++        return -2;
++    const u16 p = port > 0 && port < 65536 ? static_cast<u16>(port) : kDefaultPort;
++    std::string nick = CleanNickname(nickname && *nickname ? nickname : sys.username,
++                                     sys.console_hash.empty() ? RandomHex(8) : sys.console_hash);
++    std::string room_name = "Peel " + nick;
++    if (room_name.size() > 20)
++        room_name.resize(20);
++    Request r{};
++    r.kind = Request::Host;
++    r.port = p;
++    r.nickname = nick;
++    r.password = password ? password : "";
++    r.room_name = room_name;
++    r.sys = std::move(sys);
++    {
++        std::lock_guard lock(g_state.mutex);
++        r.generation = ++g_state.generation;
++        g_state.phase = Phase::Connecting;
++        g_state.hosting = true;
++        g_state.error.clear();
++        g_state.nickname = nick;
++        g_state.room_name = room_name;
++        g_state.seen_room_name.clear();
++        g_state.drop_reason.clear();
++        g_state.dropped = false;
++        g_state.address = "127.0.0.1";
++        g_state.port = p;
++    }
++    Post(std::move(r));
++    return 0;
++}
++
++/// Joins a room by address: IPv4 or "IPv4:port". port 0 = 24872.
++/// 0 = started (poll peel_net_status), -1 = network off, -2 = no game running, -4 = bad address.
++int peel_net_join(const char* address, int port, const char* nickname, const char* password) {
++    if (!address)
++        return -4;
++    std::string addr = address;
++    while (!addr.empty() && std::isspace(static_cast<unsigned char>(addr.back())))
++        addr.pop_back();
++    while (!addr.empty() && std::isspace(static_cast<unsigned char>(addr.front())))
++        addr.erase(addr.begin());
++    if (addr.empty() || addr.size() > 253)
++        return -4;
++    for (unsigned char c : addr) {
++        if (!((c >= '0' && c <= '9') || c == '.' || c == ':'))
++            return -4; // numeric IPv4 only, optionally with ":port"
++    }
++    std::lock_guard api(g_api);
++    if (!g_net_ready.load())
++        return -1;
++    SystemInfo sys;
++    if (g_blocked || !GetGame(sys))
++        return -2;
++    const u16 p = port > 0 && port < 65536 ? static_cast<u16>(port) : kDefaultPort;
++    std::string nick = CleanNickname(nickname && *nickname ? nickname : sys.username,
++                                     sys.console_hash.empty() ? RandomHex(8) : sys.console_hash);
++    Request r{};
++    r.kind = Request::Join;
++    r.address = addr;
++    r.port = p;
++    r.nickname = nick;
++    r.password = password ? password : "";
++    r.sys = std::move(sys);
++    {
++        std::lock_guard lock(g_state.mutex);
++        r.generation = ++g_state.generation;
++        g_state.phase = Phase::Connecting;
++        g_state.hosting = false;
++        g_state.error.clear();
++        g_state.nickname = nick;
++        g_state.room_name.clear();
++        g_state.seen_room_name.clear();
++        g_state.drop_reason.clear();
++        g_state.dropped = false;
++        g_state.address = addr;
++        g_state.port = p;
++    }
++    Post(std::move(r));
++    return 0;
++}
++
++/// Leaves the room; closes it too when this device hosts it. Safe to call at any time.
++/// Returns at once; the state shows "off" right away while the room closes in the background.
++void peel_net_leave(void) {
++    std::lock_guard api(g_api);
++    if (g_net_ready.load())
++        RequestLeave();
++}
++
++/// Writes the state as one line of JSON into buf (see API.md) and returns
++/// 0 off, 1 connecting, 2 in a room, 3 failed (error says why), -1 network off.
++/// The member list comes from the room and is updated by it about once a second.
++int peel_net_status(char* buf, int size) {
++    std::shared_lock life(g_life);
++    if (!g_net_ready.load()) {
++        CopyOut("{\"v\":1,\"state\":\"unavailable\"}", buf, size);
++        return -1;
++    }
++    int code;
++    std::string room_name, error, nick, address;
++    bool hosting;
++    u16 port;
++    std::vector<MemberView> members;
++    {
++        std::lock_guard lock(g_state.mutex);
++        // A room that drops us after we were in it (host closed, Wi-Fi lost) reports here.
++        CheckDropped();
++        code = static_cast<int>(g_state.phase);
++        room_name = g_state.hosting ? g_state.room_name : g_state.seen_room_name;
++        error = g_state.error;
++        nick = g_state.nickname;
++        address = g_state.address;
++        hosting = g_state.hosting;
++        port = g_state.port;
++        if (g_state.phase == Phase::Joined)
++            members = g_state.members;
++    }
++    std::string out = "{\"v\":1,\"state\":";
++    static const char* names[] = {"off", "connecting", "joined", "failed"};
++    JsonString(out, names[code]);
++    out += ",\"host\":";
++    out += hosting ? "true" : "false";
++    out += ",\"error\":";
++    JsonString(out, error);
++    out += ",\"room\":";
++    JsonString(out, room_name);
++    out += ",\"nick\":";
++    JsonString(out, nick);
++    out += ",\"address\":";
++    JsonString(out, address);
++    out += ",\"port\":" + std::to_string(port);
++    out += ",\"max\":" + std::to_string(kMaxMembers);
++    out += ",\"my_ips\":[";
++    bool first = true;
++    for (const auto& ip : LocalAddresses()) {
++        if (!first)
++            out.push_back(',');
++        first = false;
++        JsonString(out, ip);
++    }
++    out += "],\"members\":[";
++    first = true;
++    for (const auto& m : members) {
++        if (!first)
++            out.push_back(',');
++        first = false;
++        out += "{\"nick\":";
++        JsonString(out, m.nickname);
++        out += ",\"game\":";
++        JsonString(out, m.game);
++        char id[24];
++        std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(m.game_id));
++        out += ",\"game_id\":";
++        JsonString(out, id);
++        out += "}";
++    }
++    out += "]}";
++    CopyOut(out, buf, size);
++    return code;
++}
++
++/// Asks the local network for Peel rooms and waits wait_ms (100..3000) for answers.
++/// Writes a JSON array [{"address","port","members","max","password","room","game"}] and
++/// returns how many rooms answered (-1 = no network to ask on). Azahar's own PC rooms do not
++/// answer; join those by address. Blocks: call it from the menu, not every frame.
++int peel_net_scan(char* buf, int size, int wait_ms) {
++    // Peel: PEEL_NET=0 means no network traffic at all, scans included.
++    if (!g_net_ready.load()) {
++        CopyOut("[]", buf, size);
++        return -1;
++    }
++    if (wait_ms < 100)
++        wait_ms = 100;
++    if (wait_ms > 3000)
++        wait_ms = 3000;
++    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (fd < 0) {
++        CopyOut("[]", buf, size);
++        return -1;
++    }
++    int one = 1;
++    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
++    const auto targets = BroadcastAddresses();
++    // Every interface's broadcast address: 255.255.255.255 alone leaves only through the
++    // default route, and fails when there is none.
++    auto ask = [&] {
++        int sent = 0;
++        for (const auto& t : targets) {
++            sockaddr_in to{};
++            to.sin_family = AF_INET;
++            to.sin_port = htons(kProbePort);
++            to.sin_addr = t;
++            if (sendto(fd, kProbeAsk, std::strlen(kProbeAsk), 0, reinterpret_cast<sockaddr*>(&to),
++                       sizeof(to)) >= 0)
++                ++sent;
++        }
++        return sent;
++    };
++    if (ask() == 0) {
++        close(fd);
++        CopyOut("[]", buf, size);
++        return -1;
++    }
++
++    std::vector<std::string> seen;
++    std::string out = "[";
++    int found = 0;
++    auto start = std::chrono::steady_clock::now();
++    bool resent = false;
++    char rbuf[512];
++    for (;;) {
++        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
++                           std::chrono::steady_clock::now() - start)
++                           .count();
++        if (elapsed >= wait_ms)
++            break;
++        if (!resent && elapsed >= wait_ms / 3) {
++            ask(); // Wi-Fi drops single broadcast frames now and then
++            resent = true;
++        }
++        pollfd pfd{fd, POLLIN, 0};
++        if (poll(&pfd, 1, 50) <= 0)
++            continue;
++        sockaddr_in from{};
++        socklen_t len = sizeof(from);
++        ssize_t n = recvfrom(fd, rbuf, sizeof(rbuf) - 1, 0, reinterpret_cast<sockaddr*>(&from),
++                             &len);
++        if (n <= 0)
++            continue;
++        rbuf[n] = 0;
++        std::vector<std::string> f;
++        std::string cur;
++        for (ssize_t i = 0; i < n; ++i) {
++            if (rbuf[i] == '\t') {
++                f.push_back(cur);
++                cur.clear();
++            } else {
++                cur.push_back(rbuf[i]);
++            }
++        }
++        f.push_back(cur);
++        if (f.size() < 7 || f[0] != kProbeTell)
++            continue;
++        if (found == 12) // what the menu lists; more answers than that are not rooms
++            break;
++        if (f[1].size() > 5) // a port
++            continue;
++        char ip[INET_ADDRSTRLEN];
++        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
++        std::string key = std::string(ip) + ":" + f[1];
++        bool dup = false;
++        for (const auto& s : seen)
++            dup = dup || s == key;
++        if (dup)
++            continue;
++        seen.push_back(key);
++        if (found)
++            out.push_back(',');
++        ++found;
++        out += "{\"address\":";
++        JsonString(out, ip);
++        out += ",\"port\":" + std::to_string(std::atoi(f[1].c_str()));
++        out += ",\"members\":" + std::to_string(std::atoi(f[2].c_str()));
++        out += ",\"max\":" + std::to_string(std::atoi(f[3].c_str()));
++        out += ",\"password\":";
++        out += f[4] == "1" ? "true" : "false";
++        out += ",\"room\":";
++        JsonString(out, Clip(f[5], 40));
++        out += ",\"game\":";
++        JsonString(out, Clip(f[6], 64));
++        out += "}";
++    }
++    close(fd);
++    out += "]";
++    CopyOut(out, buf, size);
++    return found;
++}
++
++} // extern "C"
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -113,6 +113,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
+     frontend/applets/swkbd.h
+     frontend/camera/blank_camera.cpp
+     frontend/camera/blank_camera.h
++    frontend/camera/peel_image_camera.cpp
++    frontend/camera/peel_image_camera.h
+     frontend/camera/factory.cpp
+     frontend/camera/factory.h
+     frontend/camera/interface.cpp
+diff --git a/src/core/file_sys/archive_ncch.cpp b/src/core/file_sys/archive_ncch.cpp
+--- a/src/core/file_sys/archive_ncch.cpp
++++ b/src/core/file_sys/archive_ncch.cpp
+@@ -23,6 +23,8 @@
+ #include "core/file_sys/ncch_container.h"
+ #include "core/hle/service/am/am.h"
+ #include "core/hle/service/fs/archive.h"
++#include "core/hle/service/fs/fs_user.h"
++#include "core/hle/service/sm/sm.h"
+ #include "core/loader/loader.h"
+ #include "country_list.app.romfs.h"
+ #include "mii.app.romfs.h"
+@@ -91,7 +93,15 @@ ResultVal<std::unique_ptr<FileBackend>> NCCHArchive::OpenFile(const Path& path,
+     std::unique_ptr<FileUtil::IOFileBase> file = std::make_unique<FileUtil::NullIOFile>();
+ 
+     if (media_type == Service::FS::MediaType::GameCard) {
+-        const auto& cartridge = Core::System::GetInstance().GetCartridge();
++        auto& system = Core::System::GetInstance();
++        std::string cartridge = system.GetCartridge();
++        if (cartridge.empty()) {
++            // Nothing was put in the slot by the frontend: the running game is the card then, so it
++            // finds its other partitions, such as the download play child
++            if (auto fs_user = system.ServiceManager().GetService<Service::FS::FS_USER>("fs:USER")) {
++                cartridge = fs_user->GetRegisteredGamecardPath();
++            }
++        }
+         if (cartridge.empty()) {
+             return ResultNotFound;
+         }
+diff --git a/src/core/hle/service/dlp/dlp_srvr.cpp b/src/core/hle/service/dlp/dlp_srvr.cpp
+--- a/src/core/hle/service/dlp/dlp_srvr.cpp
++++ b/src/core/hle/service/dlp/dlp_srvr.cpp
+@@ -128,8 +128,16 @@ bool DLP_SRVR::CacheContentFileInMemory(u32 process_id) {
+         return false;
+     }
+ 
+-    distribution_content.resize(child_file.Length());
+-    memcpy(distribution_content.data(), child_file.Data(), child_file.Length());
++    // Keep the buffer that was read instead of a second copy: a child is tens of megabytes
++    const u64 child_offset = child_file.Data() - romfs_buffer.data();
++    const u64 child_length = child_file.Length();
++    if (child_offset > romfs_buffer.size() || child_length > romfs_buffer.size() - child_offset) {
++        LOG_ERROR(Service_DLP, "DLP child is cut off");
++        return false;
++    }
++    romfs_buffer.resize(child_offset + child_length);
++    romfs_buffer.erase(romfs_buffer.begin(), romfs_buffer.begin() + child_offset);
++    distribution_content = std::move(romfs_buffer);
+ 
+     FileSys::CIAContainer cia_container;
+     if (cia_container.Load(distribution_content) != Loader::ResultStatus::Success) {
+@@ -147,9 +155,9 @@ bool DLP_SRVR::CacheContentFileInMemory(u32 process_id) {
+     // load up title_broadcast_info
+     memset(&title_broadcast_info, 0, sizeof(title_broadcast_info));
+     title_broadcast_info.title_id = dlp_child_tid;
+-    title_broadcast_info.title_size = child_file.Length();
++    title_broadcast_info.title_size = child_length;
+     title_broadcast_info.transfer_size = cia_container.GetMetadataOffset();
+-    title_broadcast_info.required_size = child_file.Length(); // TODO: verify on HW
++    title_broadcast_info.required_size = child_length; // TODO: verify on HW
+ 
+     memcpy(title_broadcast_info.icon.data(), smdh->large_icon.data(), smdh->large_icon.size());
+ 
+@@ -260,7 +268,7 @@ void DLP_SRVR::Finalize(Kernel::HLERequestContext& ctx) {
+ 
+     EndConnectionManager();
+ 
+-    distribution_content.clear();
++    std::vector<u8>{}.swap(distribution_content);
+ 
+     FinalizeDlpBase();
+ 
+diff --git a/src/core/hle/service/nwm/nwm_uds.cpp b/src/core/hle/service/nwm/nwm_uds.cpp
+--- a/src/core/hle/service/nwm/nwm_uds.cpp
++++ b/src/core/hle/service/nwm/nwm_uds.cpp
+@@ -26,6 +26,7 @@
+ #include "core/hle/service/nwm/uds_connection.h"
+ #include "core/hle/service/nwm/uds_data.h"
+ #include "core/memory.h"
++#include "network/peel_net_diag.h"
+ 
+ SERIALIZE_EXPORT_IMPL(Service::NWM::NWM_UDS)
+ SERVICE_CONSTRUCT_IMPL(Service::NWM::NWM_UDS)
+@@ -77,6 +78,121 @@ std::list<Network::WifiPacket> NWM_UDS::GetReceivedBeacons(const MacAddress& sen
+     return std::move(received_beacons);
+ }
+ 
++namespace {
++namespace Diag = Network::PeelDiag;
++
++/// Peel diagnostics: counts a frame by kind. `base` is tx_beacon or rx_beacon.
++void DiagCountFrame(const Network::WifiPacket& packet, Diag::Counter base) {
++    using Type = Network::WifiPacket::PacketType;
++    int kind = Diag::tx_other;
++    switch (packet.type) {
++    case Type::Beacon:
++        kind = Diag::tx_beacon;
++        break;
++    case Type::Authentication:
++        kind = Diag::tx_auth;
++        break;
++    case Type::AssociationResponse:
++        kind = Diag::tx_assoc;
++        break;
++    case Type::Deauthentication:
++        kind = Diag::tx_deauth;
++        break;
++    case Type::NodeMap:
++        kind = Diag::tx_nodemap;
++        break;
++    case Type::Data:
++        if (packet.data.size() >= sizeof(LLCHeader) + sizeof(u16) &&
++            GetFrameEtherType(packet.data) == EtherType::EAPoL) {
++            kind = GetEAPoLFrameType(packet.data) == EAPoLStartMagic ? Diag::tx_eap_start
++                                                                     : Diag::tx_eap_logoff;
++        } else if (packet.destination_address == Network::BroadcastMac) {
++            kind = Diag::tx_data_bc;
++        } else {
++            kind = Diag::tx_data;
++        }
++        break;
++    default:
++        break;
++    }
++    Diag::Add(static_cast<Diag::Counter>(base + (kind - Diag::tx_beacon)));
++}
++
++/// This device's MAC in the room, or "none". Read from the copy the member's network thread keeps
++/// (Diag::g_room_mac), not RoomMember::GetMacAddress, whose not-connected ASSERT would crash if the
++/// room drops us between a state check and the call.
++std::string DiagRoomMac() {
++    const u64 v = Diag::g_room_mac.load(std::memory_order_relaxed);
++    return (v & Diag::kRoomMacSet) ? Diag::MacStr(v & ~Diag::kRoomMacSet) : std::string("none");
++}
++
++const char* DiagStatusName(NetworkStatus status) {
++    switch (status) {
++    case NetworkStatus::NotConnected:
++        return "off";
++    case NetworkStatus::ConnectedAsHost:
++        return "host";
++    case NetworkStatus::Connecting:
++        return "connecting";
++    case NetworkStatus::ConnectedAsClient:
++        return "client";
++    case NetworkStatus::ConnectedAsSpectator:
++        return "spectator";
++    }
++    return "?";
++}
++
++/// Beacon senders seen by HandleBeaconFrame: since the last summary, and since start (for the
++/// one-line "first beacon from" note). Only used with PEEL_NET_DIAG=1.
++struct DiagBeacons {
++    std::mutex mutex;
++    std::vector<Network::MacAddress> window;
++    std::vector<Network::MacAddress> ever;
++};
++DiagBeacons g_diag_beacons;
++
++void DiagNoteBeacon(const Network::WifiPacket& packet) {
++    bool first = false;
++    {
++        std::scoped_lock lock(g_diag_beacons.mutex);
++        auto& w = g_diag_beacons.window;
++        if (w.size() < 8 && std::find(w.begin(), w.end(), packet.transmitter_address) == w.end()) {
++            w.push_back(packet.transmitter_address);
++        }
++        auto& e = g_diag_beacons.ever;
++        if (e.size() < 16 && std::find(e.begin(), e.end(), packet.transmitter_address) == e.end()) {
++            e.push_back(packet.transmitter_address);
++            first = true;
++        }
++    }
++    if (first) {
++        PEEL_NET_DIAG_LOG(Service_NWM, "netdiag first beacon from {} len={} chan={}",
++                 Diag::Tail(packet.transmitter_address), packet.data.size(), packet.channel);
++    }
++}
++
++/// Short, one-way tags for the node a game registers (never the seed or the name itself).
++void DiagLogNode(const char* what, const NodeInfo& node, u16 version) {
++    const u64 fcs = node.friend_code_seed;
++    const u16 fcs_tag = static_cast<u16>(fcs ^ (fcs >> 16) ^ (fcs >> 32) ^ (fcs >> 48));
++    u32 name_hash = 2166136261u; // FNV-1a
++    std::size_t len = 0;
++    std::string ascii;
++    for (u16 c : node.username) {
++        if (c == 0) {
++            break;
++        }
++        ++len;
++        name_hash = (name_hash ^ c) * 16777619u;
++        ascii.push_back(c < 0x80 ? static_cast<char>(c) : '?');
++    }
++    PEEL_NET_DIAG_LOG(Service_NWM, "netdiag {}: ver=0x{:x} fcs={} name=#{:04x} len={}{}", what,
++                      version, fcs ? fmt::format("set#{:04x}", fcs_tag) : std::string("zero"),
++                      (name_hash ^ (name_hash >> 16)) & 0xFFFF, len,
++                      ascii == "AZAHAR" ? " (default name)" : "");
++}
++} // namespace
++
+ /// Sends a WifiPacket to the room we're currently connected to.
+ void SendPacket(Network::WifiPacket& packet) {
+     if (auto room_member = Network::GetRoomMember().lock()) {
+@@ -84,9 +200,14 @@ void SendPacket(Network::WifiPacket& packet) {
+             room_member->GetState() == Network::RoomMember::State::Moderator) {
+ 
+             packet.transmitter_address = room_member->GetMacAddress();
++            if (Diag::On()) {
++                DiagCountFrame(packet, Diag::tx_beacon);
++            }
+             room_member->SendWifiPacket(packet);
++            return;
+         }
+     }
++    PEEL_NET_DIAG_INC(tx_not_in_room);
+ }
+ 
+ u16 NWM_UDS::GetNextAvailableNodeId() {
+@@ -100,6 +221,21 @@ u16 NWM_UDS::GetNextAvailableNodeId() {
+     return 0;
+ }
+ 
++namespace {
++// Peel: limits for frames that arrive from the room. Anyone in the room can send any bytes.
++constexpr std::size_t PeelMaxFrame = 0x2000;      ///< no console frame is near this
++constexpr std::size_t PeelMaxBeacon = 0x800;      ///< a beacon with every tag is about 0x300
++constexpr std::size_t PeelMaxNodeMap = 64;        ///< clients plus spectators the host tracks
++constexpr std::size_t PeelMaxQueuedPackets = 256; ///< per bound channel, until the game pulls
++constexpr std::size_t PeelMaxDataSize = 0x172 << 2; ///< the largest PullPacket buffer
++
++/// Whether a logoff frame's numbers are ones a host can send.
++bool PeelUsableLogoff(const EAPoLLogoffPacket& logoff) {
++    return logoff.max_nodes >= 1 && logoff.max_nodes <= UDSMaxNodes &&
++           logoff.connected_nodes <= logoff.max_nodes;
++}
++} // namespace
++
+ void NWM_UDS::BroadcastNodeMap() {
+     // Note: This is not how UDS on a 3ds does it but it shouldn't be
+     // necessary for citra
+@@ -133,16 +269,24 @@ void NWM_UDS::BroadcastNodeMap() {
+ void NWM_UDS::HandleNodeMapPacket(const Network::WifiPacket& packet) {
+     std::scoped_lock lock(connection_status_mutex);
+     if (connection_status.status == NetworkStatus::ConnectedAsHost) {
++        PEEL_NET_DIAG_INC(d_nodemap_host);
+         LOG_DEBUG(Service_NWM, "Ignored NodeMapPacket since connection_status is host");
+         return;
+     }
+ 
+-    node_map.clear();
+     std::size_t num_entries;
+     Network::MacAddress address;
+     u16 id;
+     std::memcpy(&num_entries, packet.data.data(), sizeof(num_entries));
+     std::size_t offset = sizeof(num_entries);
++    // Peel: the count has to fit the frame (its length is at least 8, see OnWifiPacketReceived)
++    if (num_entries > PeelMaxNodeMap ||
++        num_entries > (packet.data.size() - offset) / (sizeof(address) + sizeof(id))) {
++        PEEL_NET_DIAG_INC(d_nodemap_count);
++        LOG_ERROR(Service_NWM, "Ignored NodeMapPacket with an impossible entry count");
++        return;
++    }
++    node_map.clear();
+     for (std::size_t i = 0; i < num_entries; ++i) {
+         std::memcpy(&address, packet.data.data() + offset, sizeof(address));
+         std::memcpy(&id, packet.data.data() + offset + sizeof(address), sizeof(id));
+@@ -153,6 +297,14 @@ void NWM_UDS::HandleNodeMapPacket(const Network::WifiPacket& packet) {
+ }
+ 
+ void NWM_UDS::HandleBeaconFrame(const Network::WifiPacket& packet) {
++    // Peel: up to MaxBeaconFrames of these are kept until the game asks
++    if (packet.data.size() > PeelMaxBeacon) {
++        PEEL_NET_DIAG_INC(d_beacon_big);
++        return;
++    }
++    if (Diag::On()) {
++        DiagNoteBeacon(packet);
++    }
+     std::scoped_lock lock(beacon_mutex);
+     const auto unique_beacon =
+         std::find_if(received_beacons.begin(), received_beacons.end(),
+@@ -167,24 +319,32 @@ void NWM_UDS::HandleBeaconFrame(const Network::WifiPacket& packet) {
+     received_beacons.emplace_back(packet);
+ 
+     // Discard old beacons if the buffer is full.
+-    if (received_beacons.size() > MaxBeaconFrames)
++    if (received_beacons.size() > MaxBeaconFrames) {
++        PEEL_NET_DIAG_INC(d_beacon_evict);
+         received_beacons.pop_front();
++    }
+ }
+ 
+ void NWM_UDS::HandleAssociationResponseFrame(const Network::WifiPacket& packet) {
+     auto assoc_result = GetAssociationResult(packet.data);
+ 
+-    ASSERT_MSG(std::get<AssocStatus>(assoc_result) == AssocStatus::Successful,
+-               "Could not join network");
+     {
+         std::scoped_lock lock(connection_status_mutex);
+         if (connection_status.status != NetworkStatus::Connecting) {
++            PEEL_NET_DIAG_INC(d_assoc_state);
+             LOG_DEBUG(Service_NWM,
+                       "Ignored AssociationResponseFrame because connection status is {}",
+                       static_cast<u32>(connection_status.status));
+             return;
+         }
+     }
++    // Peel: a refusal (from anyone in the room) is not a reason to end the game. The connection
++    // attempt just gets no answer, like a host that went away.
++    if (std::get<AssocStatus>(assoc_result) != AssocStatus::Successful) {
++        PEEL_NET_DIAG_INC(d_assoc_refused);
++        LOG_ERROR(Service_NWM, "The network refused the connection");
++        return;
++    }
+ 
+     // Send the EAPoL-Start packet to the server.
+     using Network::WifiPacket;
+@@ -202,8 +362,22 @@ void NWM_UDS::HandleAssociationResponseFrame(const Network::WifiPacket& packet)
+ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+     std::scoped_lock lock{connection_status_mutex};
+ 
+-    if (GetEAPoLFrameType(packet.data) == EAPoLStartMagic) {
++    // Peel: the frame type sits right behind the LLC header
++    if (packet.data.size() < sizeof(LLCHeader) + sizeof(u16)) {
++        PEEL_NET_DIAG_INC(d_eap_short);
++        return;
++    }
++    const bool is_start = GetEAPoLFrameType(packet.data) == EAPoLStartMagic;
++    if (packet.data.size() <
++        sizeof(LLCHeader) + (is_start ? sizeof(EAPoLStartPacket) : sizeof(EAPoLLogoffPacket))) {
++        PEEL_NET_DIAG_INC(d_eap_short);
++        LOG_ERROR(Service_NWM, "Ignored a cut-off EAPoL frame");
++        return;
++    }
++
++    if (is_start) {
+         if (connection_status.status != NetworkStatus::ConnectedAsHost) {
++            PEEL_NET_DIAG_INC(d_start_state);
+             LOG_DEBUG(Service_NWM, "Connection sequence aborted, because connection status is {}",
+                       static_cast<u32>(connection_status.status));
+             return;
+@@ -211,20 +385,30 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+ 
+         auto node_it = node_map.find(packet.transmitter_address);
+         if (node_it == node_map.end()) {
++            PEEL_NET_DIAG_INC(d_start_no_auth);
+             LOG_DEBUG(Service_NWM, "Connection sequence aborted, because the AuthenticationFrame "
+                                    "of the client wasn't recieved");
+             return;
+         }
+         if (node_it->second.connected) {
++            PEEL_NET_DIAG_INC(d_start_dup);
+             LOG_DEBUG(Service_NWM,
+                       "Connection sequence aborted, because the client is already connected");
+             return;
+         }
+ 
+-        ASSERT(connection_status.max_nodes != connection_status.total_nodes);
+-
+         auto eapol_start = DeserializeEAPolStartPacket(packet.data);
+ 
++        // Peel: two clients can both be let in for the last slot (the slot is only taken
++        // here). The second one is turned away instead of ending the game.
++        if (eapol_start.connection_type == ConnectionType::Client &&
++            connection_status.max_nodes == connection_status.total_nodes) {
++            PEEL_NET_DIAG_INC(d_start_full);
++            LOG_ERROR(Service_NWM, "Connection sequence aborted, because the network is full");
++            node_map.erase(node_it);
++            return;
++        }
++
+         auto node = DeserializeNodeInfo(eapol_start.node);
+ 
+         if (eapol_start.connection_type == ConnectionType::Client) {
+@@ -244,6 +428,11 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+             node_map[packet.transmitter_address].connected = true;
+             node_map[packet.transmitter_address].spec = false;
+ 
++            if (Diag::On()) {
++                PEEL_NET_DIAG_LOG(Service_NWM, "netdiag host: client {} is node {} ({}/{})",
++                         Diag::Tail(packet.transmitter_address), node_id,
++                         connection_status.total_nodes, connection_status.max_nodes);
++            }
+             BroadcastNodeMap();
+         } else if (eapol_start.connection_type == ConnectionType::Spectator) {
+             node_map[packet.transmitter_address].node_id = NodeIDSpec;
+@@ -276,6 +465,11 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+         SignalEventAsync(connection_status_event);
+     } else if (connection_status.status == NetworkStatus::Connecting) {
+         auto logoff = ParseEAPoLLogoffFrame(packet.data);
++        if (!PeelUsableLogoff(logoff)) {
++            PEEL_NET_DIAG_INC(d_logoff_counts);
++            LOG_ERROR(Service_NWM, "Ignored an EAPoL-Logoff with impossible node counts");
++            return;
++        }
+ 
+         network_info.host_mac_address = packet.transmitter_address;
+         network_info.total_nodes = logoff.connected_nodes;
+@@ -289,7 +483,8 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+         node_info.resize(network_info.max_nodes);
+         for (const auto& node : logoff.nodes) {
+             const u16 index = node.network_node_id;
+-            if (!index) {
++            // Peel: node IDs are 1..max_nodes; anything else has no slot
++            if (!index || index > node_info.size() || index > UDSMaxNodes) {
+                 continue;
+             }
+ 
+@@ -310,6 +505,14 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+ 
+         // We're now connected, signal the application
+         connection_status.status_change_reason = NetworkStatusChangeReason::ConnectionEstablished;
++        if (Diag::On()) {
++            PEEL_NET_DIAG_LOG(Service_NWM,
++                              "netdiag connected: node {} host {} nodes {}/{} bits=0x{:x}",
++                              static_cast<u16>(connection_status.network_node_id),
++                              Diag::Tail(network_info.host_mac_address),
++                              connection_status.total_nodes, connection_status.max_nodes,
++                              static_cast<u16>(connection_status.node_bitmask));
++        }
+         // Some games require ConnectToNetwork to block, for now it doesn't
+         // If blocking is implemented this lock needs to be changed,
+         // otherwise it might cause deadlocks
+@@ -322,6 +525,16 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+         // We use this information because in the current implementation the host
+         // isn't broadcasting the node information
+         auto logoff = ParseEAPoLLogoffFrame(packet.data);
++        // Peel: only the host of this network describes it, and only with numbers that fit it
++        if (packet.transmitter_address != network_info.host_mac_address ||
++            !PeelUsableLogoff(logoff) || logoff.connected_nodes > network_info.max_nodes) {
++            if (Diag::On()) {
++                Diag::Add(packet.transmitter_address != network_info.host_mac_address
++                              ? Diag::d_logoff_not_host
++                              : Diag::d_logoff_counts);
++            }
++            return;
++        }
+ 
+         network_info.total_nodes = logoff.connected_nodes;
+         connection_status.total_nodes = logoff.connected_nodes;
+@@ -334,7 +547,7 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+         node_info.resize(network_info.max_nodes);
+         for (const auto& node : logoff.nodes) {
+             const u16 index = node.network_node_id;
+-            if (!index) {
++            if (!index || index > node_info.size() || index > UDSMaxNodes) { // Peel
+                 continue;
+             }
+ 
+@@ -346,16 +559,34 @@ void NWM_UDS::HandleEAPoLPacket(const Network::WifiPacket& packet) {
+         connection_status.changed_nodes = old_bitmask ^ connection_status.node_bitmask;
+ 
+         SignalEventAsync(connection_status_event);
++    } else {
++        // Peel diagnostics: a logoff while hosting or not connected is ignored
++        PEEL_NET_DIAG_INC(d_logoff_state);
+     }
+ }
+ 
+ void NWM_UDS::HandleSecureDataPacket(const Network::WifiPacket& packet) {
++    // Peel: a whole header, and a payload that is really in the frame and fits the largest
++    // buffer a game can pull into. PullPacket relies on this.
++    if (packet.data.size() < sizeof(LLCHeader) + sizeof(SecureDataHeader)) {
++        PEEL_NET_DIAG_INC(d_sdata_size);
++        return;
++    }
+     const auto secure_data = ParseSecureDataHeader(packet.data);
++    if (secure_data.protocol_size < sizeof(SecureDataHeader) ||
++        secure_data.GetActualDataSize() > PeelMaxDataSize ||
++        secure_data.GetActualDataSize() >
++            packet.data.size() - sizeof(LLCHeader) - sizeof(SecureDataHeader)) {
++        PEEL_NET_DIAG_INC(d_sdata_size);
++        LOG_ERROR(Service_NWM, "Ignored a SecureData frame with an impossible size");
++        return;
++    }
+     std::scoped_lock lock{connection_status_mutex};
+ 
+     if (connection_status.status != NetworkStatus::ConnectedAsHost &&
+         connection_status.status != NetworkStatus::ConnectedAsClient &&
+         connection_status.status != NetworkStatus::ConnectedAsSpectator) {
++        PEEL_NET_DIAG_INC(d_sdata_state);
+         LOG_TRACE(Service_NWM, "Ignored SecureDataPacket because connection status is {}",
+                   static_cast<u32>(connection_status.status));
+         return;
+@@ -363,6 +594,7 @@ void NWM_UDS::HandleSecureDataPacket(const Network::WifiPacket& packet) {
+ 
+     if (secure_data.src_node_id == connection_status.network_node_id) {
+         // Ignore packets that came from ourselves.
++        PEEL_NET_DIAG_INC(d_sdata_own);
+         return;
+     }
+ 
+@@ -373,6 +605,7 @@ void NWM_UDS::HandleSecureDataPacket(const Network::WifiPacket& packet) {
+         // case just ignore it.
+         if (packet.destination_address != Network::BroadcastMac &&
+             connection_status.status != NetworkStatus::ConnectedAsHost) {
++            PEEL_NET_DIAG_INC(d_sdata_not_mine);
+             LOG_ERROR(Service_NWM, "Received packet addressed to others but we're not a host");
+             return;
+         }
+@@ -382,30 +615,44 @@ void NWM_UDS::HandleSecureDataPacket(const Network::WifiPacket& packet) {
+             // Broadcast the packet so the right receiver can get it.
+             // TODO(B3N30): Is there a flag that makes this kind of routing be unicast instead of
+             // multicast? Perhaps this is a way to allow spectators to see some of the packets.
++            PEEL_NET_DIAG_INC(host_route);
+             Network::WifiPacket out_packet = packet;
+             out_packet.destination_address = Network::BroadcastMac;
+             SendPacket(out_packet);
++        } else {
++            // Peel diagnostics: a client sees the host's re-broadcast for another client
++            PEEL_NET_DIAG_INC(d_sdata_other);
+         }
+         return;
+     }
+ 
+     // The packet is addressed to us (or to everyone using the broadcast node id), handle it.
+     // TODO(B3N30): We don't currently send nor handle management frames.
+-    ASSERT(!secure_data.is_management);
++    if (secure_data.is_management) { // Peel: dropped, not a reason to end the game
++        PEEL_NET_DIAG_INC(d_sdata_mgmt);
++        return;
++    }
+ 
+     // TODO(B3N30): Allow more than one bind node per channel.
+     auto channel_info = channel_data.find(secure_data.data_channel);
+     // Ignore packets from channels we're not interested in.
+     if (channel_info == channel_data.end()) {
++        PEEL_NET_DIAG_INC(d_sdata_no_bind);
+         return;
+     }
+ 
+     if (channel_info->second.network_node_id != BroadcastNetworkNodeId &&
+         channel_info->second.network_node_id != secure_data.src_node_id) {
++        PEEL_NET_DIAG_INC(d_sdata_src);
+         return;
+     }
+ 
+     // Add the received packet to the data queue.
++    // Peel: a game that does not pull loses the oldest packets, as a full radio buffer would
++    if (channel_info->second.received_packets.size() >= PeelMaxQueuedPackets) {
++        PEEL_NET_DIAG_INC(d_sdata_q_full);
++        channel_info->second.received_packets.pop_front();
++    }
+     channel_info->second.received_packets.emplace_back(packet.data);
+ 
+     // Signal the data event. We can do this directly because we use SignalEventAsync
+@@ -438,6 +685,7 @@ void NWM_UDS::SendAssociationResponseFrame(const MacAddress& address) {
+     {
+         std::scoped_lock lock(connection_status_mutex);
+         if (connection_status.status != NetworkStatus::ConnectedAsHost) {
++            PEEL_NET_DIAG_INC(d_assoc_send_state);
+             LOG_ERROR(Service_NWM, "Connection sequence aborted, because connection status is {}",
+                       static_cast<u32>(connection_status.status));
+             return;
+@@ -466,19 +714,30 @@ void NWM_UDS::HandleAuthenticationFrame(const Network::WifiPacket& packet) {
+         {
+             std::scoped_lock lock(connection_status_mutex);
+             if (connection_status.status != NetworkStatus::ConnectedAsHost) {
++                PEEL_NET_DIAG_INC(d_auth_state);
+                 LOG_ERROR(Service_NWM,
+                           "Connection sequence aborted, because connection status is {}",
+                           static_cast<u32>(connection_status.status));
+                 return;
+             }
+             if (node_map.find(packet.transmitter_address) != node_map.end()) {
++                PEEL_NET_DIAG_INC(d_auth_dup_mac);
+                 LOG_ERROR(Service_NWM, "Connection sequence aborted, because there is already a "
+                                        "connected client with that MAC-Adress");
+                 return;
+             }
+ 
++            // Peel: clients that never finish connecting and spectators are not counted in
++            // total_nodes; without a cap made-up addresses fill the table
++            if (node_map.size() >= PeelMaxNodeMap) {
++                PEEL_NET_DIAG_INC(d_auth_table);
++                LOG_ERROR(Service_NWM, "Connection sequence aborted, too many nodes");
++                return;
++            }
++
+             if (connection_status.max_nodes == connection_status.total_nodes) {
+                 // Reject connection attempt
++                PEEL_NET_DIAG_INC(d_auth_full);
+                 LOG_ERROR(Service_NWM, "Reached maximum nodes, but reject packet wasn't sent.");
+                 // TODO(B3N30): Figure out what packet is sent here
+                 return;
+@@ -501,10 +760,12 @@ void NWM_UDS::HandleDeauthenticationFrame(const Network::WifiPacket& packet) {
+     std::scoped_lock lock{connection_status_mutex};
+ 
+     if (connection_status.status != NetworkStatus::ConnectedAsHost) {
++        PEEL_NET_DIAG_INC(d_deauth_state);
+         LOG_ERROR(Service_NWM, "Got deauthentication frame but we are not the host");
+         return;
+     }
+     if (node_map.find(packet.transmitter_address) == node_map.end()) {
++        PEEL_NET_DIAG_INC(d_deauth_unknown);
+         LOG_ERROR(Service_NWM, "Got deauthentication frame from unknown node");
+         return;
+     }
+@@ -551,7 +812,35 @@ void NWM_UDS::HandleDataFrame(const Network::WifiPacket& packet) {
+ 
+ /// Callback to parse and handle a received wifi packet.
+ void NWM_UDS::OnWifiPacketReceived(const Network::WifiPacket& packet) {
++    if (Diag::On()) {
++        DiagCountFrame(packet, Diag::rx_beacon);
++    }
+     if (!initialized) {
++        PEEL_NET_DIAG_INC(d_not_init);
++        return;
++    }
++    // Peel: each handler reads a fixed header from the start of the frame without looking at
++    // its length (an empty frame has no memory behind it at all), so check it here once.
++    std::size_t least = 0;
++    switch (packet.type) {
++    case Network::WifiPacket::PacketType::Authentication:
++        least = sizeof(AuthenticationFrame);
++        break;
++    case Network::WifiPacket::PacketType::AssociationResponse:
++        least = sizeof(AssociationResponseFrame);
++        break;
++    case Network::WifiPacket::PacketType::Data:
++        least = sizeof(LLCHeader);
++        break;
++    case Network::WifiPacket::PacketType::NodeMap:
++        least = sizeof(std::size_t);
++        break;
++    default:
++        break;
++    }
++    if (packet.data.size() < least || packet.data.size() > PeelMaxFrame) {
++        PEEL_NET_DIAG_INC(d_bad_len);
++        LOG_DEBUG(Service_NWM, "Ignored a frame of impossible length {}", packet.data.size());
+         return;
+     }
+     switch (packet.type) {
+@@ -599,6 +888,8 @@ boost::optional<Network::MacAddress> NWM_UDS::GetNodeMacAddress(u16 dest_node_id
+ void NWM_UDS::ShutdownHLE() {
+     initialized = false;
+ 
++    // Peel: the network thread works on these under the same lock
++    std::scoped_lock lock(connection_status_mutex);
+     for (auto& bind_node : channel_data) {
+         SignalEventAsync(bind_node.second.event);
+     }
+@@ -651,8 +942,8 @@ void NWM_UDS::RecvBeaconBroadcastData(Kernel::HLERequestContext& ctx) {
+     auto beacons = GetReceivedBeacons(mac_address);
+ 
+     BeaconDataReplyHeader data_reply_header{};
+-    data_reply_header.total_entries = static_cast<u32>(beacons.size());
+     data_reply_header.max_output_size = out_buffer_size;
++    u32 entries_written = 0; // Peel: only the entries that fit are counted
+ 
+     // Write each of the received beacons into the buffer
+     for (const auto& beacon : beacons) {
+@@ -664,13 +955,45 @@ void NWM_UDS::RecvBeaconBroadcastData(Kernel::HLERequestContext& ctx) {
+         entry.header_size = sizeof(BeaconEntryHeader);
+         entry.mac_address = beacon.transmitter_address;
+ 
+-        ASSERT(cur_buffer_size < out_buffer_size);
++        // Peel: an entry that does not fit whole is left out (and so are the ones after it)
++        if (cur_buffer_size + sizeof(BeaconEntryHeader) + beacon.data.size() > out_buffer_size) {
++            break;
++        }
+ 
+         out_buffer.Write(&entry, cur_buffer_size, sizeof(BeaconEntryHeader));
+         cur_buffer_size += sizeof(BeaconEntryHeader);
+         const unsigned char* beacon_data = beacon.data.data();
+         out_buffer.Write(beacon_data, cur_buffer_size, beacon.data.size());
+         cur_buffer_size += beacon.data.size();
++        ++entries_written;
++    }
++    data_reply_header.total_entries = entries_written;
++    if (Diag::On()) {
++        Diag::Add(Diag::scan_calls);
++        Diag::Add(Diag::scan_entries, entries_written);
++        // One line the first time the game looks for each kind of network (up to 8 kinds), so a
++        // game that alternates filters does not write a line per scan.
++        static std::mutex scan_keys_mutex;
++        static std::array<u64, 8> scan_keys{};
++        static std::size_t scan_keys_used = 0;
++        const u64 key = (u64{wlan_comm_id} << 32) | (u64{id & 0xFF} << 24) |
++                        (mac_address == Network::BroadcastMac ? 0 : 1);
++        bool first_time = false;
++        {
++            std::scoped_lock lock(scan_keys_mutex);
++            const auto end = scan_keys.begin() + scan_keys_used;
++            if (scan_keys_used < scan_keys.size() && std::find(scan_keys.begin(), end, key) == end) {
++                scan_keys[scan_keys_used++] = key;
++                first_time = true;
++            }
++        }
++        if (first_time) {
++            PEEL_NET_DIAG_LOG(Service_NWM, "netdiag scan: wlan=0x{:08x} id={} for={} got={}",
++                     wlan_comm_id, id,
++                     mac_address == Network::BroadcastMac ? std::string("any")
++                                                          : Diag::Tail(mac_address),
++                     entries_written);
++        }
+     }
+ 
+     // Update the total size in the structure and write it to the buffer again.
+@@ -738,6 +1061,9 @@ void NWM_UDS::InitializeWithVersion(Kernel::HLERequestContext& ctx) {
+     auto sharedmem = rp.PopObject<Kernel::SharedMemory>();
+ 
+     CheckSpoofFriendCodeSeed(ctx, node);
++    if (Diag::On()) {
++        DiagLogNode("uds init", node, version);
++    }
+ 
+     auto result = Initialize(sharedmem_size, node, version, std::move(sharedmem));
+ 
+@@ -756,6 +1082,9 @@ void NWM_UDS::InitializeDeprecated(Kernel::HLERequestContext& ctx) {
+     auto sharedmem = rp.PopObject<Kernel::SharedMemory>();
+ 
+     CheckSpoofFriendCodeSeed(ctx, node);
++    if (Diag::On()) {
++        DiagLogNode("uds init (old)", node, 0x100);
++    }
+ 
+     // The deprecated version uses fixed 0x100 as the version
+     auto result = Initialize(sharedmem_size, node, 0x100, std::move(sharedmem));
+@@ -991,6 +1320,22 @@ Result NWM_UDS::BeginHostingNetwork(std::span<const u8> network_info_buffer,
+ 
+     SignalEventAsync(connection_status_event);
+ 
++    if (Diag::On()) {
++        std::scoped_lock lock(connection_status_mutex);
++        const std::string room = DiagRoomMac();
++        const std::string host = Diag::MacStr(network_info.host_mac_address);
++        PEEL_NET_DIAG_LOG(Service_NWM,
++                 "netdiag host: host_mac={} room_mac={} cfg_mac={} chan={} wlan=0x{:08x} id={} "
++                 "netid=..{:04x} max={}{}",
++                 host, room, Diag::MacStr(CFG::GetConsoleMacAddress(system)), network_channel,
++                 static_cast<u32>(network_info.wlan_comm_id), network_info.id,
++                 static_cast<u32>(network_info.network_id) & 0xFFFF, network_info.max_nodes,
++                 room == "none"  ? " (not in a room: beacons are not sent, and this host_mac stays "
++                                   "after a join)"
++                 : room != host ? " (host_mac differs from room_mac)"
++                                : "");
++    }
++
+     // Start broadcasting the network, send a beacon frame every 102.4ms.
+     system.CoreTiming().ScheduleEvent(msToCycles(DefaultBeaconInterval * MillisecondsPerTU),
+                                       beacon_broadcast_event, 0);
+@@ -1197,17 +1542,20 @@ ResultStatus NWM_UDS::SendToHLE(u32 dest_node_id, u8 data_channel, u32 data_size
+         LOG_ERROR(Service_NWM,
+                   "You are not connected as a client or a host. (you are connected as type {})",
+                   connection_status.status);
++        PEEL_NET_DIAG_INC(sendto_not_conn);
+         return ResultStatus::SendError_NotConnected;
+     }
+ 
+     // There should never be a dest_node_id of 0
+     if (dest_node_id == 0) {
+         LOG_ERROR(Service_NWM, "dest_node_id is 0");
++        PEEL_NET_DIAG_INC(sendto_bad_node);
+         return ResultStatus::SendError_BadNode;
+     }
+ 
+     if (dest_node_id == connection_status.network_node_id) {
+         LOG_ERROR(Service_NWM, "tried to send packet to itself");
++        PEEL_NET_DIAG_INC(sendto_bad_node);
+         return ResultStatus::SendError_BadNode;
+     }
+ 
+@@ -1218,6 +1566,7 @@ ResultStatus NWM_UDS::SendToHLE(u32 dest_node_id, u8 data_channel, u32 data_size
+     auto dest_address = GetNodeMacAddress(dest_node_id, flags);
+     if (!dest_address) {
+         LOG_ERROR(Service_NWM, "Destination address was 0");
++        PEEL_NET_DIAG_INC(sendto_no_mac);
+         return ResultStatus::SendError_BadMacAddress;
+     }
+ 
+@@ -1225,6 +1574,7 @@ ResultStatus NWM_UDS::SendToHLE(u32 dest_node_id, u8 data_channel, u32 data_size
+     if (data_size > MaxSize) {
+         LOG_ERROR(Service_NWM, "Data size was greater than the max packet size {} > {}", data_size,
+                   MaxSize);
++        PEEL_NET_DIAG_INC(sendto_too_big);
+         return ResultStatus::SendError_PacketSizeTooLarge;
+     }
+     // TODO(B3N30): Increment the sequence number after each sent packet.
+@@ -1325,6 +1675,18 @@ Common::Expected<int, ResultStatus> NWM_UDS::PullPacketHLE(u32 bind_node_id, u32
+ 
+     const auto& next_packet = channel->second.received_packets.front();
+ 
++    // Peel: HandleSecureDataPacket only queues packets that pass this; a packet that does not
++    // (from a save state, say) is thrown away instead of blocking the channel for good.
++    if (next_packet.size() < sizeof(LLCHeader) + sizeof(SecureDataHeader) ||
++        ParseSecureDataHeader(next_packet).protocol_size < sizeof(SecureDataHeader) ||
++        ParseSecureDataHeader(next_packet).GetActualDataSize() >
++            next_packet.size() - sizeof(LLCHeader) - sizeof(SecureDataHeader)) {
++        PEEL_NET_DIAG_INC(d_pull_bad);
++        channel->second.received_packets.pop_front();
++        output_buffer.resize(buff_size);
++        return int(0);
++    }
++
+     auto secure_data = ParseSecureDataHeader(next_packet);
+     auto data_size = secure_data.GetActualDataSize();
+ 
+@@ -1332,7 +1694,8 @@ Common::Expected<int, ResultStatus> NWM_UDS::PullPacketHLE(u32 bind_node_id, u32
+         *reinterpret_cast<SecureDataHeader*>(secure_data_out) = secure_data;
+     }
+ 
+-    if (data_size > max_out_buff_size) {
++    // Peel: buff_size too, the copy below goes into a buffer of that size
++    if (data_size > max_out_buff_size || data_size > buff_size) {
+         LOG_ERROR(Service_NWM, "Data size was too large.");
+         return Common::Unexpected(ResultStatus::RecvError_PacketSizeTooLarge);
+     }
+@@ -1343,6 +1706,7 @@ Common::Expected<int, ResultStatus> NWM_UDS::PullPacketHLE(u32 bind_node_id, u32
+                 next_packet.data() + sizeof(LLCHeader) + sizeof(SecureDataHeader), data_size);
+ 
+     channel->second.received_packets.pop_front();
++    PEEL_NET_DIAG_INC(pulled);
+     return int(data_size);
+ }
+ 
+@@ -1369,6 +1733,7 @@ public:
+                 Kernel::ThreadWakeupReason reason) {
+         IPC::RequestBuilder rb(ctx, command_id, 1, 0);
+         if (reason == Kernel::ThreadWakeupReason::Timeout) {
++            PEEL_NET_DIAG_INC(connect_timeout);
+             LOG_ERROR(Service_NWM, "timed out when trying to connect to UDS server");
+             rb.Push(Result(ErrorDescription::Timeout, ErrorModule::UDS, ErrorSummary::Canceled,
+                            ErrorLevel::Status));
+@@ -1392,9 +1757,24 @@ private:
+ 
+ void NWM_UDS::ConnectToNetworkHLE(NetworkInfo net_info, u8 connection_type,
+                                   std::vector<u8> passphrase) {
+-    network_info = net_info;
++    {
++        // Peel: under the lock, as the member thread reads network_info (HandleEAPoLPacket, the
++        // diagnostics summary) while holding it.
++        std::scoped_lock lock(connection_status_mutex);
++        network_info = net_info;
++        conn_type = static_cast<ConnectionType>(connection_type);
++    }
+ 
+-    conn_type = static_cast<ConnectionType>(connection_type);
++    if (Diag::On()) {
++        const std::string room = DiagRoomMac();
++        PEEL_NET_DIAG_LOG(Service_NWM,
++                 "netdiag connect: to host {} type={} chan={} wlan=0x{:08x} id={} netid=..{:04x} "
++                 "me={}",
++                 Diag::Tail(network_info.host_mac_address), connection_type, network_info.channel,
++                 static_cast<u32>(network_info.wlan_comm_id), network_info.id,
++                 static_cast<u32>(network_info.network_id) & 0xFFFF,
++                 room == "none" ? std::string("not in a room") : room);
++    }
+ 
+     // Start the connection sequence
+     StartConnectionSequence(network_info.host_mac_address);
+@@ -1477,10 +1857,14 @@ ResultStatus NWM_UDS::DisconnectNetworkHLE() {
+ 
+     SendPacket(deauth);
+ 
+-    for (auto& bind_node : channel_data) {
+-        SignalEventAsync(bind_node.second.event);
++    {
++        // Peel: the network thread works on these under the same lock
++        std::scoped_lock lock(connection_status_mutex);
++        for (auto& bind_node : channel_data) {
++            SignalEventAsync(bind_node.second.event);
++        }
++        channel_data.clear();
+     }
+-    channel_data.clear();
+ 
+     return ResultStatus::ResultSuccess;
+ }
+@@ -1558,14 +1942,30 @@ void NWM_UDS::DecryptBeaconData(Kernel::HLERequestContext& ctx) {
+     NetworkInfo net_info;
+     std::memcpy(&net_info, network_struct_buffer.data(), sizeof(net_info));
+ 
++    // Peel: these tags are what a beacon from the room carried. Tags that are cut off or of
++    // another kind give an empty node list instead of ending the game.
++    const auto refuse = [&rp] {
++        PEEL_NET_DIAG_INC(d_decrypt_bad);
++        IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
++        rb.Push(ResultSuccess);
++        rb.PushStaticBuffer(std::vector<u8>(sizeof(NodeInfo) * UDSMaxNodes), 0);
++    };
++    if (encrypted_data0_buffer.size() < 4 || encrypted_data1_buffer.size() < 4) {
++        LOG_ERROR(Service_NWM, "Beacon data tags too short");
++        refuse();
++        return;
++    }
++
+     // Read the encrypted data.
+     // The first 4 bytes should be the OUI and the OUI Type of the tags.
+     std::array<u8, 3> oui;
+     std::memcpy(oui.data(), encrypted_data0_buffer.data(), oui.size());
+-    ASSERT_MSG(oui == NintendoOUI, "Unexpected OUI");
+-
+-    ASSERT_MSG(encrypted_data0_buffer[3] == static_cast<u8>(NintendoTagId::EncryptedData0),
+-               "Unexpected tag id");
++    if (oui != NintendoOUI ||
++        encrypted_data0_buffer[3] != static_cast<u8>(NintendoTagId::EncryptedData0)) {
++        LOG_ERROR(Service_NWM, "Unexpected OUI or tag id in beacon data");
++        refuse();
++        return;
++    }
+ 
+     std::vector<u8> beacon_data(encrypted_data0_buffer.size() - 4 + encrypted_data1_buffer.size() -
+                                 4);
+@@ -1579,11 +1979,38 @@ void NWM_UDS::DecryptBeaconData(Kernel::HLERequestContext& ctx) {
+ 
+     // The beacon data header contains the MD5 hash of the data.
+     BeaconData beacon_header;
++    if (beacon_data.size() < sizeof(beacon_header)) { // Peel
++        refuse();
++        return;
++    }
+     std::memcpy(&beacon_header, beacon_data.data(), sizeof(beacon_header));
+ 
+     // TODO(Subv): Verify the MD5 hash of the data and return 0xE1211005 if invalid.
++    // Peel diagnostics: only counted and logged, the result is not used.
++    if (Diag::On()) {
++        // The host hashes its header + max_nodes node entries; games pass whole tag buffers
++        // (zero padding after that), so only that range is checked.
++        const std::size_t hashed_len =
++            sizeof(BeaconData) + std::size_t{net_info.max_nodes} * sizeof(BeaconNodeInfo);
++        if (net_info.max_nodes == 0 || beacon_data.size() < hashed_len) {
++            Diag::Add(Diag::md5_short);
++        } else {
++            const bool match = BeaconDataHashMatches(beacon_data, net_info.max_nodes);
++            const u32 before = Diag::Add(match ? Diag::md5_ok : Diag::md5_bad);
++            if (!match && before % 64 == 0) {
++                PEEL_NET_DIAG_LOG(Service_NWM,
++                            "netdiag beacon from {}: node list MD5 differs (#{}): beacon key "
++                            "(host_mac, wlan, id, network id) or node count differs",
++                            Diag::Tail(net_info.host_mac_address), before + 1);
++            }
++        }
++    }
+ 
+-    const std::size_t num_nodes = net_info.max_nodes;
++    // Peel: no more nodes than the output holds, and no more than the data has
++    const std::size_t num_nodes =
++        std::min<std::size_t>({net_info.max_nodes, UDSMaxNodes,
++                               (beacon_data.size() - sizeof(beacon_header)) /
++                                   sizeof(BeaconNodeInfo)});
+ 
+     std::vector<NodeInfo> nodes;
+     nodes.reserve(num_nodes);
+@@ -1733,6 +2160,58 @@ NWM_UDS::NWM_UDS(Core::System& system) : ServiceFramework("nwm::UDS"), system(sy
+ 
+     system.Kernel().GetSharedPageHandler().SetMacAddress(GetMacAddress());
+ 
++    if (Diag::On()) {
++        const auto cfg_mac = CFG::GetConsoleMacAddress(system);
++        Diag::g_cfg_mac.store(Diag::MacToU64(cfg_mac), std::memory_order_relaxed);
++        PEEL_NET_DIAG_LOG(Service_NWM,
++                          "netdiag nwm start: shared_page_mac={} cfg_mac={} room_mac={}",
++                          Diag::MacStr(GetMacAddress()), Diag::MacStr(cfg_mac), DiagRoomMac());
++        // The 5 s summary, called on the room member's network thread.
++        Diag::SetProvider(this, [this](const Network::MacAddress& room_mac) {
++            std::string s;
++            {
++                std::scoped_lock lock(connection_status_mutex);
++                const ConnectionStatus& cs = connection_status;
++                std::size_t queued = 0;
++                for (const auto& bind : channel_data) {
++                    queued += bind.second.received_packets.size();
++                }
++                std::size_t connected = 0;
++                for (const auto& node : node_map) {
++                    connected += node.second.connected ? 1 : 0;
++                }
++                s = fmt::format("init={} st={} node={} bits=0x{:x} nodes={}/{} host={} chan={} "
++                                "wlan=0x{:08x} id={} binds={} queued={} nodemap={}/{}",
++                                initialized.load() ? 1 : 0, DiagStatusName(cs.status),
++                                static_cast<u16>(cs.network_node_id),
++                                static_cast<u16>(cs.node_bitmask), cs.total_nodes, cs.max_nodes,
++                                Diag::Tail(network_info.host_mac_address), network_channel,
++                                static_cast<u32>(network_info.wlan_comm_id), network_info.id,
++                                channel_data.size(), queued, connected, node_map.size());
++                if (cs.status == NetworkStatus::ConnectedAsHost &&
++                    network_info.host_mac_address != room_mac) {
++                    s += " HOST_MAC_NOT_ROOM_MAC";
++                }
++            }
++            {
++                std::scoped_lock lock(beacon_mutex);
++                s += fmt::format(" scan_list={}", received_beacons.size());
++                for (const auto& beacon : received_beacons) {
++                    s += ' ' + Diag::Tail(beacon.transmitter_address);
++                }
++            }
++            {
++                std::scoped_lock lock(g_diag_beacons.mutex);
++                s += fmt::format(" beacons5s={}", g_diag_beacons.window.size());
++                for (const auto& mac : g_diag_beacons.window) {
++                    s += ' ' + Diag::Tail(mac);
++                }
++                g_diag_beacons.window.clear();
++            }
++            return s;
++        });
++    }
++
+     if (auto room_member = Network::GetRoomMember().lock()) {
+         wifi_packet_received = room_member->BindOnWifiPacketReceived(
+             [this](const Network::WifiPacket& packet) { OnWifiPacketReceived(packet); });
+@@ -1742,6 +2221,9 @@ NWM_UDS::NWM_UDS(Core::System& system) : ServiceFramework("nwm::UDS"), system(sy
+ }
+ 
+ NWM_UDS::~NWM_UDS() {
++    if (Diag::On()) {
++        Diag::ClearProvider(this);
++    }
+     if (auto room_member = Network::GetRoomMember().lock())
+         room_member->Unbind(wifi_packet_received);
+ 
+diff --git a/src/core/hle/service/nwm/uds_beacon.cpp b/src/core/hle/service/nwm/uds_beacon.cpp
+--- a/src/core/hle/service/nwm/uds_beacon.cpp
++++ b/src/core/hle/service/nwm/uds_beacon.cpp
+@@ -230,6 +230,20 @@ void DecryptBeacon(const NetworkInfo& network_info, std::vector<u8>& buffer) {
+     aes.ProcessData(buffer.data(), buffer.data(), buffer.size());
+ }
+ 
++bool BeaconDataHashMatches(const std::vector<u8>& buffer, std::size_t max_nodes) {
++    // Same range as GeneratedEncryptedData hashes: the header after the hash field and the
++    // host's node_info, which has max_nodes entries. Anything after that is tag padding.
++    const std::size_t len = sizeof(BeaconData) + max_nodes * sizeof(BeaconNodeInfo);
++    if (max_nodes == 0 || buffer.size() < len) {
++        return false;
++    }
++    std::array<u8, CryptoPP::Weak::MD5::DIGESTSIZE> hash;
++    CryptoPP::Weak::MD5().CalculateDigest(hash.data(),
++                                          buffer.data() + offsetof(BeaconData, bitmask),
++                                          len - sizeof(BeaconData::md5_hash));
++    return std::memcmp(hash.data(), buffer.data(), hash.size()) == 0;
++}
++
+ /**
+  * Generates a buffer with the Network Info Nintendo tag.
+  * This tag contains the first portion of the encrypted payload in the 802.11 beacon frame.
+diff --git a/src/core/hle/service/nwm/uds_beacon.h b/src/core/hle/service/nwm/uds_beacon.h
+--- a/src/core/hle/service/nwm/uds_beacon.h
++++ b/src/core/hle/service/nwm/uds_beacon.h
+@@ -128,6 +128,14 @@ static_assert(sizeof(BeaconData) == 0x12, "BeaconData has incorrect size.");
+  */
+ void DecryptBeacon(const NetworkInfo& network_info, std::vector<u8>& buffer);
+ 
++/**
++ * Peel diagnostics: whether decrypted beacon data carries the MD5 hash of its header and first
++ * `max_nodes` node entries (the range the host hashed), that is whether it was decrypted with the
++ * key (host MAC, wlan_comm_id, id, network_id) it was encrypted with and the node count matches.
++ * False when max_nodes is 0 or the buffer is shorter. Only computes; nothing acts on the result.
++ */
++bool BeaconDataHashMatches(const std::vector<u8>& buffer, std::size_t max_nodes);
++
+ /**
+  * Generates an 802.11 beacon frame starting at the management frame header.
+  * This frame contains information about the network and its connected clients.
+diff --git a/src/network/packet.cpp b/src/network/packet.cpp
+--- a/src/network/packet.cpp
++++ b/src/network/packet.cpp
+@@ -255,7 +255,9 @@ Packet& Packet::operator<<(const std::string& in_data) {
+ }
+ 
+ bool Packet::CheckSize(std::size_t size) {
+-    is_valid = is_valid && (read_pos + size <= data.size());
++    // Peel: written so that neither a read position past the end (IgnoreBytes does not check)
++    // nor a huge size can wrap around
++    is_valid = is_valid && read_pos <= data.size() && size <= data.size() - read_pos;
+ 
+     return is_valid;
+ }
+diff --git a/src/network/packet.h b/src/network/packet.h
+--- a/src/network/packet.h
++++ b/src/network/packet.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include <array>
++#include <type_traits>
+ #include <vector>
+ #include "common/common_types.h"
+ 
+@@ -122,6 +123,15 @@ Packet& Packet::operator>>(std::vector<T>& out_data) {
+     // First extract the size
+     u32 size = 0;
+     *this >> size;
++    // Peel: every element takes at least its own size (a number) or a 4-byte length (a
++    // string), so a count beyond what is left in the packet is a lie. Checked before any
++    // memory is taken for it.
++    const std::size_t least = std::is_arithmetic_v<T> ? sizeof(T) : 4;
++    if (!is_valid || read_pos > data.size() || size > (data.size() - read_pos) / least) {
++        is_valid = false;
++        out_data.clear();
++        return *this;
++    }
+     out_data.resize(size);
+ 
+     // Then extract the data
+diff --git a/src/network/peel_net_diag.h b/src/network/peel_net_diag.h
+new file mode 100644
+--- /dev/null
++++ b/src/network/peel_net_diag.h
+@@ -0,0 +1,199 @@
++// Peel: local wireless diagnostics (GitHub #53). Off unless PEEL_NET_DIAG=1.
++// Licensed under GPLv2 or any later version.
++//
++// Counters of local wireless (UDS) frames sent, received and dropped, shared by the room
++// (network/room.cpp), the room member (network/room_member.cpp) and the nwm::UDS service
++// (core/hle/service/nwm/nwm_uds.cpp). The room member's network thread writes one summary every
++// 5 s while it is in a room, through the normal log (class Network / Service_NWM, warning level,
++// every line starts with "netdiag").
++//
++// Cost when off: every counting site is `if (On())` on one relaxed atomic load of a value that
++// never changes after the first call. Nothing is allocated, locked or formatted.
++// Privacy: the log never holds a full console ID, friend code seed or anyone's IP address;
++// other members' MAC addresses appear as their last two bytes only.
++
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
++#include <mutex>
++#include <string>
++#include "common/common_types.h"
++#include "network/room.h"
++
++namespace Network::PeelDiag {
++
++// clang-format off
++#define PEEL_NET_DIAG_COUNTERS(X)                                                                 \
++    /* nwm::UDS frames handed to the room, by kind (same order as the rx_ block) */               \
++    X(tx_beacon) X(tx_auth) X(tx_assoc) X(tx_deauth) X(tx_nodemap)                               \
++    X(tx_eap_start) X(tx_eap_logoff) X(tx_data) X(tx_data_bc) X(tx_other)                        \
++    /* frames the room delivered to nwm::UDS, by kind, before any check */                        \
++    X(rx_beacon) X(rx_auth) X(rx_assoc) X(rx_deauth) X(rx_nodemap)                               \
++    X(rx_eap_start) X(rx_eap_logoff) X(rx_data) X(rx_data_bc) X(rx_other)                        \
++    /* nwm::UDS, not drops */                                                                    \
++    X(tx_not_in_room) X(host_route) X(scan_calls) X(scan_entries) X(md5_ok) X(md5_bad)           \
++    X(md5_short) X(pulled) X(connect_timeout)                                                    \
++    X(sendto_not_conn) X(sendto_bad_node) X(sendto_no_mac) X(sendto_too_big)                     \
++    /* nwm::UDS drops, one per return path */                                                    \
++    X(d_not_init) X(d_bad_len) X(d_beacon_big) X(d_beacon_evict)                                 \
++    X(d_nodemap_host) X(d_nodemap_count) X(d_assoc_state) X(d_assoc_refused)                     \
++    X(d_eap_short) X(d_start_state) X(d_start_no_auth) X(d_start_dup) X(d_start_full)            \
++    X(d_logoff_state) X(d_logoff_counts) X(d_logoff_not_host)                                    \
++    X(d_sdata_size) X(d_sdata_state) X(d_sdata_own) X(d_sdata_not_mine) X(d_sdata_other)         \
++    X(d_sdata_mgmt) X(d_sdata_no_bind) X(d_sdata_src) X(d_sdata_q_full)                          \
++    X(d_auth_state) X(d_auth_dup_mac) X(d_auth_table) X(d_auth_full) X(d_assoc_send_state)       \
++    X(d_deauth_state) X(d_deauth_unknown) X(d_pull_bad) X(d_decrypt_bad)                         \
++    /* room member (network thread) */                                                           \
++    X(m_rx_wifi) X(d_m_empty) X(d_m_wifi_bad) X(d_m_join_bad) X(d_m_connect)                     \
++    /* room server (only on the device that hosts the room) */                                   \
++    X(r_bc) X(r_uc) X(d_r_size) X(d_r_sender) X(d_r_len) X(d_r_unknown_dst) X(d_r_send_fail)
++// clang-format on
++
++enum Counter : int {
++#define PEEL_NET_DIAG_ENUM(name) name,
++    PEEL_NET_DIAG_COUNTERS(PEEL_NET_DIAG_ENUM)
++#undef PEEL_NET_DIAG_ENUM
++        Count
++};
++
++inline constexpr const char* kNames[Count] = {
++#define PEEL_NET_DIAG_NAME(name) #name,
++    PEEL_NET_DIAG_COUNTERS(PEEL_NET_DIAG_NAME)
++#undef PEEL_NET_DIAG_NAME
++};
++
++static_assert(rx_beacon - tx_beacon == rx_other - tx_other, "tx_ and rx_ blocks must match");
++
++/// -1 not read yet, 0 off, 1 on.
++inline std::atomic<int> g_switch{-1};
++
++/// Reads PEEL_NET_DIAG once ("1" switches the diagnostics on).
++inline bool ReadSwitch() {
++    const char* v = std::getenv("PEEL_NET_DIAG");
++    const int on = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
++    g_switch.store(on, std::memory_order_relaxed);
++    return on != 0;
++}
++
++/// Whether PEEL_NET_DIAG=1. One relaxed load and one branch after the first call.
++inline bool On() {
++    const int s = g_switch.load(std::memory_order_relaxed);
++    if (s >= 0) [[likely]] {
++        return s != 0;
++    }
++    return ReadSwitch();
++}
++
++inline std::array<std::atomic<u32>, Count> g_count{};
++
++/// Adds n to a counter; returns the value before. Callers check On() first.
++inline u32 Add(Counter c, u32 n = 1) {
++    return g_count[c].fetch_add(n, std::memory_order_relaxed);
++}
++
++/// Sets every counter back to 0 (at each room join).
++inline void ResetCounters() {
++    for (auto& c : g_count) {
++        c.store(0, std::memory_order_relaxed);
++    }
++}
++
++/// The console MAC from cfg (sysdata/mac.txt) as nwm::UDS saw it at game start; 0 = unknown.
++inline std::atomic<u64> g_cfg_mac{0};
++
++/// This device's room MAC while the member is in a room: MacToU64(mac) | kRoomMacSet; 0 = not in
++/// a room. Written by the member's network thread (join / loop end), read by nwm::UDS on the
++/// emulation thread, so it never calls RoomMember::GetMacAddress (which asserts when not connected).
++inline constexpr u64 kRoomMacSet = u64{1} << 48;
++inline std::atomic<u64> g_room_mac{0};
++
++inline u64 MacToU64(const MacAddress& m) {
++    u64 v = 0;
++    for (u8 b : m) {
++        v = (v << 8) | b;
++    }
++    return v;
++}
++
++/// Full MAC, for this device's own addresses only.
++inline std::string MacStr(const MacAddress& m) {
++    char b[24];
++    std::snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4],
++                  m[5]);
++    return b;
++}
++
++inline std::string MacStr(u64 v) {
++    MacAddress m;
++    for (int i = 5; i >= 0; --i, v >>= 8) {
++        m[i] = static_cast<u8>(v & 0xFF);
++    }
++    return MacStr(m);
++}
++
++/// Last two bytes of a MAC ("ff:ff" is the broadcast address), for other devices' addresses.
++inline std::string Tail(const MacAddress& m) {
++    char b[8];
++    std::snprintf(b, sizeof(b), "%02x:%02x", m[4], m[5]);
++    return b;
++}
++
++/// Text from the room (nicknames) made safe for a log line.
++inline std::string Printable(const std::string& s, std::size_t limit = 24) {
++    std::string out;
++    for (char ch : s) {
++        if (out.size() >= limit) {
++            break;
++        }
++        const unsigned char c = static_cast<unsigned char>(ch);
++        out.push_back(c < 0x20 || c == 0x7f ? '?' : ch);
++    }
++    return out;
++}
++
++// The nwm::UDS service describes its state for the 5 s summary. It runs on the room member's
++// network thread; the service registers it at construction and removes it in its destructor.
++using Provider = std::function<std::string(const MacAddress& own_room_mac)>;
++
++inline std::mutex g_provider_mutex;
++inline Provider g_provider;
++inline const void* g_provider_owner = nullptr;
++
++inline void SetProvider(const void* owner, Provider p) {
++    std::lock_guard lock(g_provider_mutex);
++    g_provider = std::move(p);
++    g_provider_owner = owner;
++}
++
++/// Removes the provider, but only if `owner` registered the current one.
++inline void ClearProvider(const void* owner) {
++    std::lock_guard lock(g_provider_mutex);
++    if (g_provider_owner == owner) {
++        g_provider = nullptr;
++        g_provider_owner = nullptr;
++    }
++}
++
++inline std::string DescribeUds(const MacAddress& own_room_mac) {
++    std::lock_guard lock(g_provider_mutex);
++    return g_provider ? g_provider(own_room_mac) : std::string("no nwm service");
++}
++
++} // namespace Network::PeelDiag
++
++/// Writes a diagnostics line. Warning level: the Peel app writes only warnings and errors to its
++/// log file unless PEEL_LOGLEVEL is lowered (which also lets in every other info line of the
++/// core). Callers check On() first.
++#define PEEL_NET_DIAG_LOG(log_class, ...) LOG_WARNING(log_class, __VA_ARGS__)
++
++/// Counts one event when PEEL_NET_DIAG=1. `name` is a counter from PEEL_NET_DIAG_COUNTERS.
++#define PEEL_NET_DIAG_INC(name)                                                                    \
++    do {                                                                                           \
++        if (::Network::PeelDiag::On()) {                                                           \
++            ::Network::PeelDiag::Add(::Network::PeelDiag::name);                                   \
++        }                                                                                          \
++    } while (0)
+diff --git a/src/network/room.cpp b/src/network/room.cpp
+--- a/src/network/room.cpp
++++ b/src/network/room.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdint>
++#include <cstring>
+ #include <mutex>
+ #include <random>
+ #include <regex>
+@@ -12,9 +14,17 @@
+ #include "common/logging/log.h"
+ #include "enet/enet.h"
+ #include "network/packet.h"
++#include "network/peel_net_diag.h"
+ #include "network/room.h"
+ #include "network/verify_user.h"
+ 
++namespace {
++// Peel: limits for what a room accepts from the network
++constexpr std::size_t PeelMaxGameName = 256;     ///< bytes of a member's game name that are kept
++constexpr std::size_t PeelMaxWifiPacket = 0x4000; ///< a relayed Wi-Fi frame with its 19-byte head
++constexpr enet_uint32 PeelJoinTimeoutMs = 10000; ///< connected but not a member for this long
++} // namespace
++
+ namespace Network {
+ 
+ class Room::RoomImpl {
+@@ -117,6 +127,12 @@ public:
+      */
+     bool HasModPermission(const ENetPeer* client) const;
+ 
++    /// Peel: whether the peer has joined the room
++    bool IsMember(const ENetPeer* client) const;
++
++    /// Peel: disconnects peers that connected a while ago and never joined
++    void DropIdlePeers();
++
+     /**
+      * Sends a ID_ROOM_IS_FULL message telling the client that the room is full.
+      */
+@@ -253,6 +269,11 @@ void Room::RoomImpl::ServerLoop() {
+         if (enet_host_service(server, &event, 16) > 0) {
+             switch (event.type) {
+             case ENET_EVENT_TYPE_RECEIVE:
++                // Peel: ENet hands over an empty packet with data == NULL
++                if (event.packet->dataLength == 0) {
++                    enet_packet_destroy(event.packet);
++                    break;
++                }
+                 switch (event.packet->data[0]) {
+                 case IdJoinRequest:
+                     HandleJoinRequest(&event);
+@@ -285,21 +306,58 @@ void Room::RoomImpl::ServerLoop() {
+             case ENET_EVENT_TYPE_DISCONNECT:
+                 HandleClientDisconnection(event.peer);
+                 break;
+-            case ENET_EVENT_TYPE_NONE:
+             case ENET_EVENT_TYPE_CONNECT:
++                // Peel: when it connected (never 0), until it is a member
++                event.peer->data = reinterpret_cast<void*>(
++                    static_cast<std::uintptr_t>(std::max<enet_uint32>(enet_time_get(), 1)));
++                break;
++            case ENET_EVENT_TYPE_NONE:
+                 break;
+             }
+         }
++        DropIdlePeers();
+     }
+     // Close the connection to all members:
+     SendCloseMessage();
+ }
+ 
++// Peel: a peer that connects and never joins would hold one of the few slots for good.
++void Room::RoomImpl::DropIdlePeers() {
++    const enet_uint32 now = enet_time_get();
++    for (std::size_t i = 0; i < server->peerCount; ++i) {
++        ENetPeer* peer = &server->peers[i];
++        if (peer->state != ENET_PEER_STATE_CONNECTED || peer->data == nullptr) {
++            continue;
++        }
++        const auto since =
++            static_cast<enet_uint32>(reinterpret_cast<std::uintptr_t>(peer->data));
++        const enet_uint32 waited = now - since; // wraps like the clock
++        if (waited < PeelJoinTimeoutMs || waited >= 0x80000000u) { // or the stamp is ahead
++            continue;
++        }
++        peer->data = nullptr;
++        if (!IsMember(peer)) {
++            enet_peer_disconnect(peer, 0);
++        }
++    }
++}
++
++bool Room::RoomImpl::IsMember(const ENetPeer* client) const {
++    std::lock_guard lock(member_mutex);
++    return std::any_of(members.begin(), members.end(),
++                       [client](const Member& member) { return member.peer == client; });
++}
++
+ void Room::RoomImpl::StartLoop() {
+     room_thread = std::make_unique<std::thread>(&Room::RoomImpl::ServerLoop, this);
+ }
+ 
+ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
++    // Peel: one connection is one member. A second request would leave an entry behind that
++    // nothing removes when the connection ends.
++    if (IsMember(event->peer)) {
++        return;
++    }
+     {
+         std::lock_guard lock(member_mutex);
+         if (members.size() >= room_information.member_slots) {
+@@ -373,7 +431,10 @@ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
+     }
+     member.user_data = verify_backend->LoadUserData(uid, token);
+ 
+-    if (nickname == room_information.host_username) {
++    // Peel: the host's name makes a moderator only for the host itself, which joins its own
++    // room over the loopback address; anyone else may pick the same name.
++    if (nickname == room_information.host_username &&
++        (ENET_NET_TO_HOST_32(event->peer->address.host) >> 24) == 127) {
+         member.user_data.moderator = true;
+         LOG_INFO(Network, "User {} is a moderator", std::string(room_information.host_username));
+     }
+@@ -409,6 +470,7 @@ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
+         std::lock_guard lock(member_mutex);
+         members.push_back(std::move(member));
+     }
++    event->peer->data = nullptr; // Peel: a member now, no join deadline
+ 
+     // Notify everyone that the room information has changed.
+     BroadcastRoomInformation();
+@@ -850,6 +912,34 @@ MacAddress Room::RoomImpl::GenerateMacAddress() {
+ }
+ 
+ void Room::RoomImpl::HandleWifiPacket(const ENetEvent* event) {
++    // Peel: only members send frames, and only whole ones of a size a console could send
++    // (id, type, channel, two addresses, length = 19 bytes, then at most one 802.11 frame)
++    if (event->packet->dataLength < 19 || event->packet->dataLength > PeelMaxWifiPacket) {
++        PEEL_NET_DIAG_INC(d_r_size);
++        return;
++    }
++    {
++        // A member sends frames under the address the room gave it, not under someone else's.
++        std::lock_guard lock(member_mutex);
++        const auto sender =
++            std::find_if(members.begin(), members.end(),
++                         [event](const Member& member) { return member.peer == event->peer; });
++        if (sender == members.end() ||
++            std::memcmp(sender->mac_address.data(), event->packet->data + 3,
++                        sender->mac_address.size()) != 0) {
++            PEEL_NET_DIAG_INC(d_r_sender);
++            return;
++        }
++    }
++    {
++        // The length the frame states has to be the length it has.
++        u32 stated;
++        std::memcpy(&stated, event->packet->data + 15, sizeof(stated));
++        if (ENET_NET_TO_HOST_32(stated) != event->packet->dataLength - 19) {
++            PEEL_NET_DIAG_INC(d_r_len);
++            return;
++        }
++    }
+     Packet in_packet;
+     in_packet.Append(event->packet->data, event->packet->dataLength);
+     in_packet.IgnoreBytes(sizeof(u8));         // Message type
+@@ -874,7 +964,12 @@ void Room::RoomImpl::HandleWifiPacket(const ENetEvent* event) {
+             }
+         }
+ 
+-        if (!sent_packet) {
++        PEEL_NET_DIAG_INC(r_bc);
++        // Peel: also when every send failed (the packet is still ours then)
++        if (!sent_packet || enet_packet->referenceCount == 0) {
++            if (sent_packet) {
++                PEEL_NET_DIAG_INC(d_r_send_fail);
++            }
+             enet_packet_destroy(enet_packet);
+         }
+     } else { // Send the data only to the destination client
+@@ -884,8 +979,13 @@ void Room::RoomImpl::HandleWifiPacket(const ENetEvent* event) {
+                                        return member.mac_address == destination_address;
+                                    });
+         if (member != members.end()) {
+-            enet_peer_send(member->peer, 0, enet_packet);
++            PEEL_NET_DIAG_INC(r_uc);
++            if (enet_peer_send(member->peer, 0, enet_packet) < 0) {
++                PEEL_NET_DIAG_INC(d_r_send_fail);
++                enet_packet_destroy(enet_packet); // Peel: not sent, still ours
++            }
+         } else {
++            PEEL_NET_DIAG_INC(d_r_unknown_dst);
+             LOG_ERROR(Network,
+                       "Attempting to send to unknown MAC address: "
+                       "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+@@ -955,6 +1055,18 @@ void Room::RoomImpl::HandleGameNamePacket(const ENetEvent* event) {
+     GameInfo game_info;
+     in_packet >> game_info.name;
+     in_packet >> game_info.id;
++    // Peel: the name goes out again to everyone with every change of the room, so keep it short
++    // (cut on a UTF-8 character boundary), and say nothing to anyone for a peer that is no member
++    if (game_info.name.size() > PeelMaxGameName) {
++        std::size_t cut = PeelMaxGameName;
++        while (cut > 0 && (static_cast<unsigned char>(game_info.name[cut]) & 0xC0) == 0x80) {
++            --cut;
++        }
++        game_info.name.resize(cut);
++    }
++    if (!IsMember(event->peer)) {
++        return;
++    }
+ 
+     {
+         std::lock_guard lock(member_mutex);
+@@ -1031,6 +1143,8 @@ bool Room::Create(const std::string& name, const std::string& description,
+     if (!room_impl->server) {
+         return false;
+     }
++    // Peel: nothing a room receives comes near this (ENet's own limit is 32 MiB)
++    room_impl->server->maximumPacketSize = 256 * 1024;
+     room_impl->state = State::Open;
+ 
+     room_impl->room_information.name = name;
+diff --git a/src/network/room_member.cpp b/src/network/room_member.cpp
+--- a/src/network/room_member.cpp
++++ b/src/network/room_member.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <list>
+ #include <mutex>
+ #include <set>
+@@ -11,6 +12,7 @@
+ #include "common/assert.h"
+ #include "enet/enet.h"
+ #include "network/packet.h"
++#include "network/peel_net_diag.h"
+ #include "network/room_member.h"
+ 
+ namespace Network {
+@@ -29,6 +31,7 @@ public:
+ 
+     /// The current game name, id and version
+     GameInfo current_game_info;
++    std::mutex game_info_mutex; ///< Peel: guards current_game_info
+ 
+     std::atomic<State> state{State::Idle}; ///< Current state of the RoomMember.
+     void SetState(const State new_state);
+@@ -43,6 +46,16 @@ public:
+     MacAddress mac_address; ///< The mac_address of this member.
+ 
+     std::mutex network_mutex; ///< Mutex that controls access to the `client` variable.
++
++    // Peel diagnostics (PEEL_NET_DIAG=1). Set in Join before the network thread starts, then
++    // used on that thread only.
++    std::string diag_console;  ///< first 4 hex digits of the console ID hash sent to the room
++    std::string diag_members;  ///< last member list logged
++    std::chrono::steady_clock::time_point diag_joined{};
++    std::chrono::steady_clock::time_point diag_next{};
++    std::array<u32, PeelDiag::Count> diag_last{};
++    /// Writes the 5 s summary when it is due (or now, with `why`).
++    void DiagReport(const char* why);
+     /// Thread that receives and dispatches network packets
+     std::unique_ptr<std::thread> loop_thread;
+     std::mutex send_list_mutex;  ///< Mutex that controls access to the `send_list` variable.
+@@ -163,6 +176,12 @@ void RoomMember::RoomMemberImpl::MemberLoop() {
+         if (enet_host_service(client, &event, 16) > 0) {
+             switch (event.type) {
+             case ENET_EVENT_TYPE_RECEIVE:
++                // Peel: ENet hands over an empty packet with data == NULL
++                if (event.packet->dataLength == 0) {
++                    PEEL_NET_DIAG_INC(d_m_empty);
++                    enet_packet_destroy(event.packet);
++                    break;
++                }
+                 switch (event.packet->data[0]) {
+                 case IdWifiPacket:
+                     HandleWifiPackets(&event);
+@@ -180,13 +199,45 @@ void RoomMember::RoomMemberImpl::MemberLoop() {
+                 case IdJoinSuccessAsMod:
+                     // The join request was successful, we are now in the room.
+                     // If we joined successfully, there must be at least one client in the room: us.
+-                    ASSERT_MSG(member_information.size() > 0,
+-                               "We have not yet received member information.");
++                    // Peel: a room that says otherwise is refused, the game goes on
++                    if (member_information.empty()) {
++                        PEEL_NET_DIAG_INC(d_m_join_bad);
++                        LOG_ERROR(Network, "Join answered before the member list; leaving");
++                        SetState(State::Idle);
++                        SetError(Error::UnknownError);
++                        break;
++                    }
+                     HandleJoinPacket(&event); // Get the MAC Address for the client
+-                    if (event.packet->data[0] == IdJoinSuccessAsMod) {
+-                        SetState(State::Moderator);
+-                    } else {
+-                        SetState(State::Joined);
++                    {
++                        // Peel: only from Joining, so a Leave() that already stored Idle
++                        // is not undone and the loop can end.
++                        State expected = State::Joining;
++                        const State joined = event.packet->data[0] == IdJoinSuccessAsMod
++                                                 ? State::Moderator
++                                                 : State::Joined;
++                        if (state.compare_exchange_strong(expected, joined)) {
++                            if (PeelDiag::On()) {
++                                const u64 cfg = PeelDiag::g_cfg_mac.load(std::memory_order_relaxed);
++                                const char* same = cfg == 0 ? ""
++                                                   : cfg == PeelDiag::MacToU64(mac_address)
++                                                       ? " (same)"
++                                                       : " (differs)";
++                                PEEL_NET_DIAG_LOG(Network,
++                                         "netdiag joined: nick={} room_mac={} cfg_mac={}{} "
++                                         "console=#{} members={} mod={}",
++                                         PeelDiag::Printable(nickname),
++                                         PeelDiag::MacStr(mac_address),
++                                         cfg ? PeelDiag::MacStr(cfg) : std::string("unknown"), same,
++                                         diag_console, member_information.size(),
++                                         joined == State::Moderator ? 1 : 0);
++                                diag_joined = std::chrono::steady_clock::now();
++                                diag_next = diag_joined + std::chrono::seconds(5);
++                                PeelDiag::g_room_mac.store(PeelDiag::MacToU64(mac_address) |
++                                                               PeelDiag::kRoomMacSet,
++                                                           std::memory_order_relaxed);
++                            }
++                            Invoke<State>(joined);
++                        }
+                     }
+                     break;
+                 case IdModBanListResponse:
+@@ -238,7 +289,9 @@ void RoomMember::RoomMemberImpl::MemberLoop() {
+                 enet_packet_destroy(event.packet);
+                 break;
+             case ENET_EVENT_TYPE_DISCONNECT:
+-                if (state == State::Joined || state == State::Moderator) {
++                // Peel: also while still joining, so the loop ends and nothing else can take
++                // the freed connection slot
++                if (state != State::Idle) {
+                     SetState(State::Idle);
+                     SetError(Error::LostConnection);
+                 }
+@@ -248,7 +301,10 @@ void RoomMember::RoomMemberImpl::MemberLoop() {
+             case ENET_EVENT_TYPE_CONNECT:
+                 // The ENET_EVENT_TYPE_CONNECT event can not possibly happen here because we're
+                 // already connected
+-                ASSERT_MSG(false, "Received unexpected connect event while already connected");
++                // Peel: someone else connecting to our port is turned away
++                PEEL_NET_DIAG_INC(d_m_connect);
++                LOG_ERROR(Network, "Unexpected connection to the room member; dropped");
++                enet_peer_reset(event.peer);
+                 break;
+             }
+         }
+@@ -264,10 +320,47 @@ void RoomMember::RoomMemberImpl::MemberLoop() {
+             enet_peer_send(server, 0, enetPacket);
+         }
+         enet_host_flush(client);
++
++        if (PeelDiag::On() && (state == State::Joined || state == State::Moderator)) {
++            DiagReport(nullptr);
++        }
++    }
++    if (PeelDiag::On()) {
++        PeelDiag::g_room_mac.store(0, std::memory_order_relaxed);
++        if (diag_joined != std::chrono::steady_clock::time_point{}) {
++            DiagReport("left");
++        }
+     }
+     Disconnect();
+ };
+ 
++void RoomMember::RoomMemberImpl::DiagReport(const char* why) {
++    const auto now = std::chrono::steady_clock::now();
++    if (!why && now < diag_next) {
++        return;
++    }
++    diag_next = now + std::chrono::seconds(5);
++    // Counters that ever moved, as name=+change in the last report period/total since the join.
++    std::string line;
++    for (int i = 0; i < PeelDiag::Count; ++i) {
++        const u32 total = PeelDiag::g_count[i].load(std::memory_order_relaxed);
++        const u32 delta = total - diag_last[i];
++        diag_last[i] = total;
++        if (total == 0) {
++            continue;
++        }
++        line += ' ';
++        line += PeelDiag::kNames[i];
++        line += "=+" + std::to_string(delta) + "/" + std::to_string(total);
++    }
++    const auto secs =
++        std::chrono::duration_cast<std::chrono::seconds>(now - diag_joined).count();
++    PEEL_NET_DIAG_LOG(Network, "netdiag {}s{}{} me={} members={}:{}", secs, why ? " " : "",
++                      why ? why : "", PeelDiag::Tail(mac_address), member_information.size(),
++                      line.empty() ? std::string(" (no frames)") : line);
++    PEEL_NET_DIAG_LOG(Service_NWM, "netdiag uds {}", PeelDiag::DescribeUds(mac_address));
++}
++
+ void RoomMember::RoomMemberImpl::StartLoop() {
+     loop_thread = std::make_unique<std::thread>(&RoomMember::RoomMemberImpl::MemberLoop, this);
+ }
+@@ -307,6 +400,13 @@ void RoomMember::RoomMemberImpl::HandleRoomInformationPacket(const ENetEvent* ev
+     packet >> info.port;
+     packet >> info.preferred_game;
+     packet >> info.host_username;
++    u32 num_members = 0;
++    packet >> num_members;
++    // Peel: a cut-off packet or a member count no room has changes nothing
++    if (!packet || num_members > 254) {
++        LOG_ERROR(Network, "Unusable room information ignored");
++        return;
++    }
+     room_information.name = info.name;
+     room_information.description = info.description;
+     room_information.member_slots = info.member_slots;
+@@ -314,8 +414,6 @@ void RoomMember::RoomMemberImpl::HandleRoomInformationPacket(const ENetEvent* ev
+     room_information.preferred_game = info.preferred_game;
+     room_information.host_username = info.host_username;
+ 
+-    u32 num_members;
+-    packet >> num_members;
+     member_information.resize(num_members);
+ 
+     for (auto& member : member_information) {
+@@ -334,6 +432,17 @@ void RoomMember::RoomMemberImpl::HandleRoomInformationPacket(const ENetEvent* ev
+             }
+         }
+     }
++    if (PeelDiag::On()) {
++        std::string list;
++        for (const auto& member : member_information) {
++            list += ' ' + PeelDiag::Printable(member.nickname) + '@' +
++                    PeelDiag::Tail(member.mac_address);
++        }
++        if (list != diag_members) {
++            diag_members = list;
++            PEEL_NET_DIAG_LOG(Network, "netdiag members n={}:{}", member_information.size(), list);
++        }
++    }
+     Invoke(room_information);
+ }
+ 
+@@ -349,6 +458,7 @@ void RoomMember::RoomMemberImpl::HandleJoinPacket(const ENetEvent* event) {
+ }
+ 
+ void RoomMember::RoomMemberImpl::HandleWifiPackets(const ENetEvent* event) {
++    PEEL_NET_DIAG_INC(m_rx_wifi);
+     WifiPacket wifi_packet{};
+     Packet packet;
+     packet.Append(event->packet->data, event->packet->dataLength);
+@@ -366,6 +476,11 @@ void RoomMember::RoomMemberImpl::HandleWifiPackets(const ENetEvent* event) {
+     packet >> wifi_packet.transmitter_address;
+     packet >> wifi_packet.destination_address;
+     packet >> wifi_packet.data;
++    // Peel: a frame that was cut off, or is larger than any console sends, is dropped
++    if (!packet || wifi_packet.data.size() > 0x4000) {
++        PEEL_NET_DIAG_INC(d_m_wifi_bad);
++        return;
++    }
+ 
+     Invoke<WifiPacket>(wifi_packet);
+ }
+@@ -411,6 +526,9 @@ void RoomMember::RoomMemberImpl::HandleModBanListResponsePacket(const ENetEvent*
+     Room::BanList ban_list = {};
+     packet >> ban_list.first;
+     packet >> ban_list.second;
++    if (!packet) { // Peel: cut off
++        return;
++    }
+     Invoke<Room::BanList>(ban_list);
+ }
+ 
+@@ -551,7 +669,15 @@ void RoomMember::Join(const std::string& nick, const std::string& console_id_has
+ 
+     if (!room_member_impl->client) {
+         room_member_impl->client = enet_host_create(nullptr, 1, NumChannels, 0, 0);
+-        ASSERT_MSG(room_member_impl->client != nullptr, "Could not create client");
++        // Peel: no socket left is a failed join, not a reason to end the game
++        if (room_member_impl->client == nullptr) {
++            room_member_impl->SetState(State::Idle);
++            room_member_impl->SetError(Error::CouldNotConnect);
++            return;
++        }
++        // Room information for a full public room stays far below this (ENet's own limit is
++        // 32 MiB)
++        room_member_impl->client->maximumPacketSize = 256 * 1024;
+     }
+ 
+     room_member_impl->SetState(State::Joining);
+@@ -572,9 +698,22 @@ void RoomMember::Join(const std::string& nick, const std::string& console_id_has
+     int net = enet_host_service(room_member_impl->client, &event, ConnectionTimeoutMs);
+     if (net > 0 && event.type == ENET_EVENT_TYPE_CONNECT) {
+         room_member_impl->nickname = nick;
++        if (PeelDiag::On()) {
++            // Before the network thread starts, which then owns these.
++            PeelDiag::ResetCounters();
++            room_member_impl->diag_last.fill(0);
++            room_member_impl->diag_members.clear();
++            room_member_impl->diag_joined = {};
++            room_member_impl->diag_console = console_id_hash.substr(0, 4);
++        }
+         room_member_impl->StartLoop();
+         room_member_impl->SendJoinRequest(nick, console_id_hash, preferred_mac, password, token);
+-        SendGameInfo(room_member_impl->current_game_info);
++        GameInfo info;
++        {
++            std::lock_guard lock(room_member_impl->game_info_mutex);
++            info = room_member_impl->current_game_info;
++        }
++        SendGameInfo(info);
+     } else {
+         enet_peer_disconnect(room_member_impl->server, 0);
+         room_member_impl->SetState(State::Idle);
+@@ -605,7 +744,10 @@ void RoomMember::SendChatMessage(const std::string& message) {
+ }
+ 
+ void RoomMember::SendGameInfo(const GameInfo& game_info) {
+-    room_member_impl->current_game_info = game_info;
++    {
++        std::lock_guard lock(room_member_impl->game_info_mutex);
++        room_member_impl->current_game_info = game_info;
++    }
+     if (!IsConnected())
+         return;
+ 

@@ -1,0 +1,51 @@
+{
+    "actions_player1": [
+        {
+           "trigger": ["hotkey", "start"],
+            "type": "exec",
+            "target": "killall -9 azahar",
+            "description": "Exit emulator"
+        },
+        {
+           "trigger": ["hotkey", "y"],
+            "type": "key",
+            "target": ["KEY_LEFTCTRL", "KEY_1"],
+            "description": "Quicksave"
+        },
+        {
+           "trigger": ["hotkey", "x"],
+            "type": "key",
+            "target": ["KEY_LEFTCTRL", "KEY_2"],
+            "description": "Quickload"
+        },
+        {
+           "trigger": ["hotkey", "r2"],
+            "type": "key",
+            "target": ["KEY_F10"],
+            "description": "Swap layout"
+        },
+        {
+           "trigger": ["hotkey", "pagedown"],
+            "type": "key",
+            "target": ["KEY_F9"],
+            "description": "Swap screens"
+        },
+        {
+           "trigger": ["hotkey", "pageup"],
+            "type": "key",
+            "target": ["KEY_LEFTCTRL", "KEY_P"],
+            "description": "screenshot"
+        },
+        {
+            "trigger": "joystick2",
+            "type": "mouse",
+            "description": "Move Stylet Pointer"
+        },
+        {
+            "trigger": "r3",
+            "type": "key",
+            "target": "BTN_LEFT",
+            "description": "Mouse Click"
+        }
+    ]
+}
