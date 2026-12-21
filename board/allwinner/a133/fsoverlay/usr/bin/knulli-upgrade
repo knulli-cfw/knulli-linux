@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
 """
 Knulli Upgrade Script
-Handles OTA updates by communicating with the update server REST API
+
+Two modes:
+  OTA (default):      communicate with the update server REST API and apply
+                      the deltas/files it offers.
+  Local archive:      knulli-upgrade --file <boot.tar.gz> [--force] [--target=DEV]
+                      card-based update from a full FAT snapshot archive (the
+                      *_boot.tar.gz build artifact).  No network, no deltas:
+                      md5-gated raw-area writes + FAT content replacement.
+                      See apply_file_update() for the exact semantics.
+                      On success (and on the version-gate no-op) the archive
+                      itself is REMOVED from the card — an applied update file
+                      must not be offered again on every boot.
+  Remove archive:     knulli-upgrade --remove <boot.tar.gz>
+                      standalone archive removal (the UI's update-cancel path;
+                      remounts a read-only mount rw for the unlink if needed).
 """
 
 import os
+import re
 import sys
 import json
 import hashlib
+import posixpath
 import subprocess
 import requests
 import tarfile
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from datetime import datetime
@@ -21,6 +38,16 @@ BOOT0_OFFSET_KB = {"h700": 256, "a133": 128, "a527": 128}
 BOOT0_OFFSET_KB_BY_BOARD = {"orangepi-4a": 8}
 BOOT0_MAGIC = b"eGON.BT0"
 
+# Raw-area layout for --file updates, per genimage.cfg / create-boot-script:
+#   boot0 copies (KiB): the a133 vendor eMMCs carry boot0 at BOTH 8 and 128
+#   KiB (the internal installer writes both — the BROM may read either), so
+#   both are md5-compared and refreshed when they differ.  h700/a527 have a
+#   single copy each.
+#   boot_package: 16400 KiB (LBA 32800, genimage offset 16793600 bytes) on
+#   all three BSPs.
+BOOT0_COPIES_KB = {"a133": (8, 128), "h700": (256,), "a527": (128,)}
+BOOTPKG_OFFSET_KB = 16400
+
 sys.stdout = sys.__stdout__
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -28,18 +55,23 @@ class KnulliUpgrader:
     def __init__(self):
         self.board_name = self.get_board_name()
         self.arch_name = self.get_arch_name()
-        self.living_sig = Path("/boot/boot/firmware.sig")
+        # Path instance attributes (the --file code uses these; keeping them
+        # off globals also makes the local mode testable off-device).
+        self.boot = Path("/boot")
+        self.cores_mount = "/usr/lib/libretro"   # S07mount-cores mountpoint
+        self.mounts_file = "/proc/mounts"
+        self.living_sig = self.boot / "boot/firmware.sig"
         self.update_dir = Path("/userdata/system/upgrade")
         self.update_server = "https://updates.knulli.org"
         self.upgrade_channel = "stable"  # Default to stable
         self.access_key = None
-        
+
         # Create update directory if it doesn't exist
         self.update_dir.mkdir(parents=True, exist_ok=True)
-        
+
         # Load access key if available
         self.load_access_key()
-        
+
     def get_board_name(self):
         """Get board name from system"""
         try:
@@ -48,7 +80,7 @@ class KnulliUpgrader:
         except FileNotFoundError:
             print("ERROR: Cannot determine board name")
             sys.exit(1)
-    
+
     def get_arch_name(self):
         """Get architecture name from system"""
         try:
@@ -57,7 +89,7 @@ class KnulliUpgrader:
         except FileNotFoundError:
             print("ERROR: Cannot determine architecture")
             sys.exit(1)
-    
+
     def load_access_key(self):
         """Load access key for protected channels"""
         access_key_file = Path("/userdata/system/.access_key")
@@ -68,7 +100,7 @@ class KnulliUpgrader:
                     print(f"Loaded access key for protected channels")
             except Exception as e:
                 print(f"WARNING: Error loading access key: {e}")
-    
+
     def get_ini_value(self, file_path, section, key):
         """Extract value from INI-style file"""
         try:
@@ -78,12 +110,12 @@ class KnulliUpgrader:
                     line = line.strip()
                     if not line or line.startswith('#'):
                         continue
-                    
+
                     # Check for section headers
                     if line.startswith('[') and line.endswith(']'):
                         current_section = line[1:-1]
                         continue
-                    
+
                     # Look for key=value pairs in the correct section
                     if current_section == section and '=' in line:
                         k, v = line.split('=', 1)
@@ -92,7 +124,7 @@ class KnulliUpgrader:
         except FileNotFoundError:
             return None
         return None
-    
+
     def parse_partitions(self, sig_file):
         """Parse partition information from signature file"""
         partitions = {}
@@ -107,14 +139,14 @@ class KnulliUpgrader:
                     elif line.startswith('[') and line.endswith(']'):
                         in_partitions = False
                         continue
-                    
+
                     if in_partitions and '=' in line:
                         key, value = line.split('=', 1)
                         partitions[key.strip()] = value.strip()
         except FileNotFoundError:
             pass
         return partitions
-    
+
     def calculate_md5(self, file_path):
         """Calculate MD5 hash of a file"""
         hash_md5 = hashlib.md5()
@@ -122,38 +154,37 @@ class KnulliUpgrader:
             for chunk in iter(lambda: f.read(4096), b""):
                 hash_md5.update(chunk)
         return hash_md5.hexdigest()
-    
+
     def verify_checksum(self, file_path, expected_md5):
         """Verify file checksum"""
         actual_md5 = self.calculate_md5(file_path)
         return actual_md5 == expected_md5
-    
+
     def check_for_updates(self):
         """Check for updates using the REST API"""
         print("Checking for updates...")
-        
+
         # Determine current version and rootfs MD5
         current_version = "unknown"
         rootfs_md5 = None
-        
+
         if self.living_sig.exists():
             current_version = self.get_ini_value(self.living_sig, "metadata", "version") or "unknown"
             rootfs_md5 = self.get_ini_value(self.living_sig, "partitions", "rootfs.squashfs_md5")
-        
+
         if not rootfs_md5:
             # Calculate MD5 of existing rootfs for older installations
             print("Calculating MD5 of existing rootfs...")
             rootfs_md5 = self.calculate_md5("/boot/boot/knulli")
-        
+
         # Get partition information
         partitions = {}
         if self.living_sig.exists():
             partitions_data = self.parse_partitions(self.living_sig)
             for key, value in partitions_data.items():
                 if key.endswith('_md5'):
-                    partition_name = key[:-4]  # Remove '_md5' suffix
                     partitions[key] = value
-        
+
         # Prepare API request
         payload = {
             "board": self.board_name,
@@ -162,12 +193,12 @@ class KnulliUpgrader:
             "partitions": partitions,
             "rootfs_md5": rootfs_md5
         }
-        
+
         # Add access key for protected channels
         if self.upgrade_channel in ["dev", "alpha"] and self.access_key:
             payload["access_key"] = self.access_key
             print(f"Using access key for {self.upgrade_channel} channel")
-        
+
         try:
             response = requests.post(
                 f"{self.update_server}/ota/check",
@@ -175,29 +206,29 @@ class KnulliUpgrader:
                 headers={"Content-Type": "application/json"},
                 timeout=30
             )
-            
+
             if response.status_code == 403:
                 print("ERROR: Access denied. Valid access key required for this channel.")
                 return None
             elif response.status_code != 200:
                 print(f"ERROR: Server returned status {response.status_code}")
                 return None
-            
+
             return response.json()
-            
+
         except requests.exceptions.RequestException as e:
             print(f"ERROR: Failed to check for updates: {e}")
             return None
-    
+
     def download_file(self, url, output_path):
         """Download file with progress"""
         try:
             response = requests.get(url, stream=True, timeout=300)
             response.raise_for_status()
-            
+
             total_size = int(response.headers.get('content-length', 0))
             downloaded = 0
-            
+
             with open(output_path, 'wb') as f:
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
@@ -205,44 +236,41 @@ class KnulliUpgrader:
                         downloaded += len(chunk)
                         if total_size > 0:
                             percent = (downloaded / total_size) * 100
-                            print(f"\rDownloading: {percent:.1f}%")#, end='', flush=True)
-            
-            #print()  # New line after progress
+                            print(f"\rDownloading: {percent:.1f}%")
+
             return True
-            
+
         except requests.exceptions.RequestException as e:
             print(f"ERROR: Failed to download {url}: {e}")
             return False
-    
+
     def apply_rootfs_update(self, rootfs_update):
         """Apply rootfs update (full or patch)"""
         print("Applying rootfs update...")
-        
+
         # Mount /boot as read-write
         subprocess.run(["mount", "-o", "rw,remount", "/boot"], check=True)
-        
+
         try:
             if rootfs_update.get("patch_available"):
                 # Apply patch
                 patch_url = rootfs_update["patch_url"]
                 patch_file = self.update_dir / "rootfs.patch"
-                
+
                 print(f"Downloading patch from {patch_url}")
                 if not self.download_file(patch_url, patch_file):
                     return False
-                
-                #print("Applying patch to rootfs...")
-                
+
                 # Get expected output size from rootfs_update info
                 expected_size = rootfs_update.get("size", 0)
                 output_file = "/boot/boot/knulli.update"
-                
+
                 # Start xdelta3 process without capturing output so GUI can see progress
                 process = subprocess.Popen([
-                    "xdelta3", "-d", "-s", "/boot/boot/knulli", 
+                    "xdelta3", "-d", "-s", "/boot/boot/knulli",
                     str(patch_file), output_file
                 ])
-                
+
                 # Monitor progress by checking output file size
                 last_percent = -1
                 while process.poll() is None:
@@ -251,80 +279,122 @@ class KnulliUpgrader:
                             current_size = os.path.getsize(output_file)
                             if expected_size > 0:
                                 percent = min((current_size / expected_size) * 100, 100)
-                                # Only print when percentage changes to avoid spam
                                 if int(percent) != last_percent:
-                                    print(f"\rPatching: {percent:.1f}%")#, end='', flush=True)
+                                    print(f"\rPatching: {percent:.1f}%")
                                     last_percent = int(percent)
                             else:
-                                # If no expected size, just show file size in MB
                                 mb_written = current_size // (1024*1024)
-                                print(f"\rPatching: {mb_written}MB written")#, end='', flush=True)
+                                print(f"\rPatching: {mb_written}MB written")
                         time.sleep(0.5)
                     except (OSError, ZeroDivisionError):
                         pass
-                
-                # Wait for process to complete and get return code
+
                 process.wait()
                 print()  # New line after progress
-                
+
                 if process.returncode != 0:
                     print(f"ERROR: Failed to apply patch (exit code: {process.returncode})")
                     return False
-                
+
                 # Clean up patch file
                 patch_file.unlink()
-                
+
             else:
                 # Full download
                 full_url = rootfs_update["full_url"]
                 rootfs_file = self.update_dir / "rootfs.squashfs"
-                
+
                 print(f"Downloading full rootfs from {full_url}")
                 if not self.download_file(full_url, rootfs_file):
                     return False
-                
+
                 # Verify checksum
                 if not self.verify_checksum(rootfs_file, rootfs_update["target_md5"]):
                     print("ERROR: Rootfs checksum verification failed")
                     return False
-                
+
                 # Copy to final location
                 shutil.copy2(rootfs_file, "/boot/boot/knulli.update")
                 rootfs_file.unlink()
-            
+
             print("Rootfs update applied successfully")
             return True
-            
+
         finally:
             # Always remount /boot as read-only
             subprocess.run(["mount", "-o", "ro,remount", "/boot"], check=False)
-    
+
+    def apply_boot_file_updates(self, boot_file_updates):
+        """Apply file updates that live inside the boot FAT partition.
+
+        These are files like the kernel (boot/linux or boot/Image), DTBs, and
+        boot configuration (extlinux/extlinux.conf, EFI/BOOT/grub.cfg, boot.ini).
+        They are updated by a simple file copy after remounting /boot read-write —
+        no dd or raw block writes required.
+
+        The server provides each update as:
+          { "path": "boot/linux", "url": "...", "target_md5": "...", "size": 0 }
+        where "path" is relative to the boot FAT mount point (/boot).
+        """
+        # Mount /boot as read-write for the whole batch
+        subprocess.run(["mount", "-o", "rw,remount", "/boot"], check=True)
+
+        try:
+            for update in boot_file_updates:
+                rel_path = update["path"]         # e.g. "boot/linux"
+                download_url = update["url"]
+                expected_md5 = update["target_md5"]
+                dest = Path("/boot") / rel_path
+
+                print(f"Updating boot file: {rel_path}")
+
+                # Download to a temp file in the update dir
+                tmp_file = self.update_dir / dest.name
+                if not self.download_file(download_url, tmp_file):
+                    return False
+
+                # Verify checksum before touching the live file
+                if not self.verify_checksum(tmp_file, expected_md5):
+                    print(f"ERROR: Checksum verification failed for {rel_path}")
+                    tmp_file.unlink(missing_ok=True)
+                    return False
+
+                # Ensure the destination directory exists (e.g. EFI/BOOT/)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(tmp_file), str(dest))
+                print(f"  {rel_path} updated successfully")
+
+        finally:
+            subprocess.run(["mount", "-o", "ro,remount", "/boot"], check=False)
+
+        return True
+
     def apply_partition_updates(self, partition_updates):
-        """Apply partition updates"""
+        """Apply raw partition updates via dd (Allwinner BSP platforms only)."""
         for partition_update in partition_updates:
             partition_name = partition_update["partition"]
             download_url = partition_update["url"]
-            expected_md5 = partition_update["target_md5"]  
-            
+            expected_md5 = partition_update["target_md5"]
+
             print(f"Updating partition: {partition_name}")
-            
+
             # Download partition file
             partition_file = self.update_dir / partition_name
             if not self.download_file(download_url, partition_file):
                 return False
-            
+
             # Verify checksum
             if not self.verify_checksum(partition_file, expected_md5):
                 print(f"ERROR: Checksum verification failed for {partition_name}")
                 return False
-            
+
             # Apply partition update based on type
             if not self.update_partition(partition_name, partition_file):
                 return False
-            
+
             # Clean up downloaded file
             partition_file.unlink()
-        
+
         return True
 
     def boot0_offset_kb(self):
@@ -351,75 +421,558 @@ class KnulliUpgrader:
         return None
 
     def update_partition(self, partition_name, partition_file):
-        """Update specific partition"""
+        """Update specific partition — dispatch based on architecture"""
         print(f"Writing {partition_name}...")
-        
+
         try:
-            if partition_name == "boot0.img":
-                seek_kb = self.boot0_offset_kb()
-                if seek_kb is None:
-                    return False
-                subprocess.run([
-                    "dd", f"if={partition_file}", "of=/dev/mmcblk0",
-                    f"seek={seek_kb}", "bs=1024", "conv=fsync"
-                ], check=True)
-            elif partition_name == "boot_package.fex":
-                subprocess.run([
-                    "dd", f"if={partition_file}", "of=/dev/mmcblk0",
-                    "seek=16400", "bs=1024", "conv=fsync"
-                ], check=True)
-            elif partition_name in ("boot.img", "env.img"):
-                # extlinux layout: the kernel is a file on /boot, U-Boot's
-                # environment is compiled in
-                print(f"  {partition_name} is not used by this layout, skipped")
-                return True
+            if self.arch_name in ("h700", "a133", "a527"):
+                return self._update_partition_allwinner_bsp(partition_name, partition_file)
             else:
-                print(f"ERROR: Unknown partition type: {partition_name}")
+                print(f"ERROR: Partition updates via dd are not supported on arch '{self.arch_name}'")
                 return False
-            
-            print(f"  {partition_name} updated successfully")
-            return True
-            
         except subprocess.CalledProcessError as e:
             print(f"ERROR: Failed to update {partition_name}: {e}")
             return False
-    
-    def update_signature_file(self, new_version=None, rootfs_target_md5=None, partition_updates=None):
+
+    def _update_partition_allwinner_bsp(self, partition_name, partition_file):
+        """Update Allwinner BSP partitions (h700 / a133 / a527) via dd"""
+        if partition_name == "boot0.img":
+            seek_kb = self.boot0_offset_kb()
+            if seek_kb is None:
+                return False
+            subprocess.run([
+                "dd", f"if={partition_file}", "of=/dev/mmcblk0",
+                f"seek={seek_kb}", "bs=1024", "conv=fsync"
+            ], check=True)
+        elif partition_name == "boot_package.fex":
+            subprocess.run([
+                "dd", f"if={partition_file}", "of=/dev/mmcblk0",
+                "seek=16400", "bs=1024", "conv=fsync"
+            ], check=True)
+        elif partition_name == "boot.img":
+            subprocess.run([
+                "dd", f"if={partition_file}", "of=/dev/mmcblk0p1", "conv=fsync"
+            ], check=True)
+        elif partition_name == "env.img":
+            subprocess.run([
+                "dd", f"if={partition_file}", "of=/dev/mmcblk0p2", "conv=fsync"
+            ], check=True)
+        else:
+            print(f"ERROR: Unknown partition type for Allwinner BSP: {partition_name}")
+            return False
+
+        print(f"  {partition_name} updated successfully")
+        return True
+
+    # ------------------------------------------------------------------
+    # Local archive updates (--file): the card-based counterpart of the
+    # OTA flow.  The archive is a *_boot.tar.gz FAT snapshot (top-level FAT
+    # paths + install/ raw sources + boot/knulli.update, the staged full
+    # rootfs).  Applying it = md5-gated raw writes + FAT content
+    # replacement; the initramfs swaps boot/knulli.update -> boot/knulli at
+    # the next boot, so the running rootfs is never touched.
+    #
+    # Output protocol (knulli-installui parses the same lines it reads from
+    # the installer):
+    #   "== <phase>"          phase header
+    #   "@ <0-100> <detail>"  fine-grained overall progress
+    #   "[PASS] ..." / "[FAIL] ..."  check results
+    # Exit codes: 0 = updated, 1 = error, 3 = nothing to do (not newer).
+    # Never reboots by itself: the caller (S09 / install UI) owns power.
+    # ------------------------------------------------------------------
+
+    UPDATE_MEMBER = "boot/knulli.update"             # initramfs swaps at reboot
+    SIG_MEMBER = "boot/firmware.sig"                 # version record — LAST
+    SKIP_MEMBERS = ("knulli-boot.conf", "config.txt")  # user settings
+
+    def up_phase(self, name):
+        print(f"== {name}", flush=True)
+
+    def up_progress(self, pct, detail):
+        print(f"@ {pct} {detail}", flush=True)
+
+    def up_pass(self, msg):
+        print(f"[PASS] {msg}", flush=True)
+
+    def up_fail(self, msg):
+        print(f"[FAIL] {msg}", flush=True)
+
+    def _mounts(self):
+        """Parse the mounts file as (device, mountpoint) pairs."""
+        out = []
+        try:
+            with open(self.mounts_file) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        out.append((parts[0], parts[1]))
+        except OSError:
+            pass
+        return out
+
+    def boot_disk(self):
+        """The disk /boot lives on — what a --file update rewrites.
+
+        On an eMMC-booted system that is the eMMC (even with a card
+        inserted: the card is a separate disk and stays untouched); on a
+        card-booted system it is the card itself (self-update)."""
+        for dev, mnt in self._mounts():
+            if mnt == str(self.boot):
+                return re.sub(r"p?[0-9]+$", "", dev)
+        return None
+
+    def _region_md5(self, dev, lba, sectors):
+        """md5 of `sectors` 512-byte sectors at LBA `lba` (None on error)."""
+        try:
+            with open(dev, "rb") as f:
+                f.seek(lba * 512)
+                data = f.read(sectors * 512)
+        except OSError:
+            return None
+        if len(data) != sectors * 512:
+            return None
+        return hashlib.md5(data).hexdigest()
+
+    def _write_region(self, dev, src, lba, sectors, label):
+        """md5-compare a raw area against `src`; write + readback-verify
+        ONLY when it differs (identical counts as success — re-applying the
+        same build is a no-op on the raw areas)."""
+        with open(src, "rb") as f:
+            data = f.read()
+        src_md5 = hashlib.md5(data).hexdigest()
+        cur_md5 = self._region_md5(dev, lba, sectors)
+        if cur_md5 is None:
+            self.up_fail(f"{label}: cannot read current content at LBA {lba}")
+            return False
+        if cur_md5 == src_md5:
+            self.up_pass(f"{label}: identical — not written")
+            return True
+        try:
+            with open(dev, "r+b") as f:
+                f.seek(lba * 512)
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError as e:
+            self.up_fail(f"{label}: write failed: {e}")
+            return False
+        if self._region_md5(dev, lba, sectors) == src_md5:
+            self.up_pass(f"{label}: updated + verified")
+            return True
+        self.up_fail(f"{label}: readback verification failed")
+        return False
+
+    def consume_archive(self, archive):
+        """Remove an applied (or obsolete) update archive from its partition.
+
+        The update file is a transfer artifact: once applied (rc 0) or found
+        obsolete by the version gate (rc 3) it must not be offered again on
+        every boot.  Best effort by design — the update itself already
+        succeeded, so a failure here only means the file is offered again
+        next time.  A read-only mount (e.g. the S09 boot-scan mount) is
+        remounted rw for the unlink and restored to ro afterwards — but only
+        if it was ro to begin with."""
+        try:
+            return self._consume_archive(Path(archive))
+        except Exception as e:  # never fail an update over cleanup
+            print(f"WARNING: archive cleanup failed: {e}")
+            return False
+
+    def _consume_archive(self, archive):
+        try:
+            archive.unlink()
+            print(f"Update file removed: {archive.name}")
+            self.up_pass("update file removed")
+            return True
+        except OSError:
+            pass
+        # not directly removable: find the mountpoint that contains the file
+        # (longest prefix match) and retry through a rw remount
+        ap = os.path.abspath(str(archive))
+        best = None
+        for _, mnt in self._mounts():
+            m = os.path.abspath(mnt)
+            if m != "/" and (ap == m or ap.startswith(m + os.sep)) and \
+               (best is None or len(m) > len(best)):
+                best = m
+        if best is None:
+            print(f"WARNING: {archive.name} is not on a mounted filesystem "
+                  "-- not removed")
+            return False
+        # only restore ro if the mount was ro to begin with
+        opts = ""
+        try:
+            with open(self.mounts_file) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 4 and os.path.abspath(parts[1]) == best:
+                        opts = parts[3]
+                        break
+        except OSError:
+            pass
+        was_ro = "rw" not in opts.split(",")
+        if was_ro:
+            rc = subprocess.run(["mount", "-o", "rw,remount", best],
+                                capture_output=True, text=True)
+            if rc.returncode != 0:
+                print(f"WARNING: cannot remount {best} read-write "
+                      f"({rc.stderr.strip()}) -- update file not removed")
+                return False
+        try:
+            archive.unlink()
+            print(f"Update file removed: {archive.name}")
+            self.up_pass("update file removed")
+            return True
+        except OSError as e:
+            print(f"WARNING: cannot remove {archive.name}: {e}")
+            return False
+        finally:
+            if was_ro:
+                subprocess.run(["mount", "-o", "ro,remount", best],
+                               capture_output=True, text=True, check=False)
+
+    def apply_file_update(self, archive_path, force=False, target=None):
+        """Update from a local boot.tar.gz archive.  See the block comment
+        above for semantics; returns 0 (updated), 1 (error) or 3 (no-op).
+        On 0 and 3 the archive itself is removed (consume_archive)."""
+        archive = Path(archive_path)
+        # what happens in this phase: the archive file is checked to exist
+        # and to open, its member INDEX is read (a full gzip decompression
+        # pass — the slow part), and it is confirmed to be a KNULLI archive
+        # (carries boot/firmware.sig).  Nothing is extracted or written yet.
+        self.up_phase("Checking update archive")
+        if not archive.is_file():
+            self.up_fail(f"archive not found: {archive}")
+            return 1
+        try:
+            tf = tarfile.open(archive, "r:gz")
+        except (tarfile.TarError, OSError) as e:
+            self.up_fail(f"cannot open archive: {e}")
+            return 1
+
+        tmpdir = Path(tempfile.mkdtemp(prefix="knulli-upgrade-"))
+        upd_part = self.boot / "boot" / "knulli.update.part"
+        try:
+            with tf:
+                # getmembers() decompresses the whole archive to enumerate
+                # it — on a multi-GB archive that takes a while: say so, the
+                # status would otherwise sit motionless for up to a minute
+                self.up_progress(1, "reading archive index (can take a minute)...")
+                members = [m for m in tf.getmembers() if m.isfile()]
+                by_name = {posixpath.normpath(m.name): m for m in members}
+
+                sig_m = by_name.get(self.SIG_MEMBER)
+                if sig_m is None:
+                    self.up_fail("archive has no boot/firmware.sig — "
+                                 "not a KNULLI boot archive?")
+                    return 1
+                self.up_progress(3, f"archive readable: {archive.name}")
+
+                # ---- version gate ------------------------------------
+                self.up_phase("Comparing versions")
+                asig_path = tmpdir / "archive-firmware.sig"
+                with tf.extractfile(sig_m) as sf, open(asig_path, "wb") as out:
+                    shutil.copyfileobj(sf, out)
+                arc_ts_s = self.get_ini_value(asig_path, "metadata", "timestamp")
+                arc_ver = self.get_ini_value(asig_path, "metadata", "version") or "unknown"
+                ins_ts_s, ins_ver = None, "unknown"
+                if self.living_sig.exists():
+                    ins_ts_s = self.get_ini_value(self.living_sig, "metadata", "timestamp")
+                    ins_ver = self.get_ini_value(self.living_sig, "metadata", "version") or "unknown"
+                try:
+                    arc_ts = int(arc_ts_s) if arc_ts_s else None
+                except ValueError:
+                    arc_ts = None
+                try:
+                    ins_ts = int(ins_ts_s) if ins_ts_s else 0
+                except ValueError:
+                    ins_ts = 0
+                print(f"Installed version: {ins_ver} (timestamp {ins_ts or 'none'})")
+                print(f"Archive version:   {arc_ver} (timestamp {arc_ts or 'none'})")
+                if arc_ts is None and not force:
+                    self.up_fail("archive carries no version timestamp — "
+                                 "refusing (use --force to apply anyway)")
+                    return 1
+                if arc_ts is not None and arc_ts <= ins_ts and not force:
+                    self.up_pass("installed version is up to date — nothing to do")
+                    print("Already up to date.")
+                    # consume: an obsolete archive must not re-prompt forever
+                    self.consume_archive(archive)
+                    return 3
+                if force:
+                    print("NOTE: --force given — applying regardless of the "
+                          "version comparison")
+                self.up_progress(8, "version check done")
+
+                # ---- raw areas (md5-gated) ----------------------------
+                self.up_phase("Updating boot areas")
+                raw_ok = True
+                boot0_m = by_name.get("install/boot0.img")
+                pkg_m, pkg_name = None, None
+                for name, m in by_name.items():
+                    if name.startswith("install/") and \
+                       name.endswith("_boot_package.fex"):
+                        pkg_m, pkg_name = m, name
+                        break
+                copies = BOOT0_COPIES_KB.get(self.arch_name)
+                if boot0_m is None and pkg_m is None:
+                    self.up_pass("archive carries no raw areas (install/) — "
+                                 "skipped")
+                elif copies is None:
+                    self.up_fail(f"unknown architecture '{self.arch_name}' — "
+                                 "cannot lay out the raw areas")
+                    raw_ok = False
+                else:
+                    dev = target or self.boot_disk()
+                    if not dev or not os.path.exists(dev):
+                        self.up_fail(f"no raw-write target "
+                                     f"(boot disk not found: {dev})")
+                        raw_ok = False
+                    else:
+                        # raw sources are small (64 KiB + ~16 MiB): stage in
+                        # the temp dir, never on the target itself
+                        b0_path = tmpdir / "boot0.img"
+                        if boot0_m is not None:
+                            with tf.extractfile(boot0_m) as sf, \
+                                    open(b0_path, "wb") as out:
+                                shutil.copyfileobj(sf, out)
+                            with open(b0_path, "rb") as f:
+                                if f.read(16)[4:12] != BOOT0_MAGIC:
+                                    self.up_fail("install/boot0.img has no "
+                                                 "eGON.BT0 magic — archive "
+                                                 "corrupt?")
+                                    raw_ok = False
+                        pkg_path = None
+                        if pkg_m is not None and raw_ok:
+                            pkg_path = tmpdir / Path(pkg_name).name
+                            with tf.extractfile(pkg_m) as sf, \
+                                    open(pkg_path, "wb") as out:
+                                shutil.copyfileobj(sf, out)
+                        if raw_ok and boot0_m is not None:
+                            b0_sectors = (boot0_m.size + 511) // 512
+                            for i, kb in enumerate(copies):
+                                self.up_progress(10 + i * 5,
+                                                 f"boot0 copy @ {kb} KiB")
+                                if not self._write_region(
+                                        dev, b0_path, kb * 2, b0_sectors,
+                                        f"boot0 copy @ {kb} KiB"):
+                                    raw_ok = False
+                                    break
+                        if raw_ok and pkg_m is not None:
+                            self.up_progress(25, "boot package")
+                            pkg_sectors = (pkg_m.size + 511) // 512
+                            if not self._write_region(
+                                    dev, pkg_path, BOOTPKG_OFFSET_KB * 2,
+                                    pkg_sectors, "boot_package.fex"):
+                                raw_ok = False
+                if not raw_ok:
+                    self.up_fail("raw area update failed — aborting before "
+                                 "touching the FAT")
+                    return 1
+                self.up_progress(30, "boot areas done")
+
+                # ---- FAT content --------------------------------------
+                self.up_phase("Extracting update archive")
+                rc = subprocess.run(
+                    ["mount", "-o", "rw,remount", str(self.boot)],
+                    capture_output=True, text=True)
+                if rc.returncode != 0:
+                    self.up_fail(f"cannot remount {self.boot} read-write: "
+                                 f"{rc.stderr.strip()}")
+                    return 1
+
+                # The cores image is loop-mounted by S07 over
+                # self.cores_mount: unmount it around the replacement.  At
+                # S09 time nothing else uses it (ES not started yet); a
+                # manual run with ES up hits EBUSY here and aborts cleanly
+                # instead of corrupting the live mount.
+                cores_was_mounted = any(
+                    mnt == self.cores_mount
+                    for _, mnt in self._mounts())
+                if cores_was_mounted:
+                    rc = subprocess.run(["umount", self.cores_mount],
+                                        capture_output=True, text=True)
+                    if rc.returncode != 0:
+                        self.up_fail(f"cores image in use ({self.cores_mount}): "
+                                     f"{rc.stderr.strip()} — stop "
+                                     "EmulationStation and retry")
+                        subprocess.run(["mount", "-o", "ro,remount",
+                                        str(self.boot)], check=False)
+                        return 1
+
+                # immediate feedback: the per-member "extracting <name>"
+                # lines only start after the first 8 MiB chunk — name the
+                # phase's operation right away (extraction is the long
+                # part of the update)
+                self.up_progress(30, "extracting update archive...")
+
+                try:
+                    extract_members = []
+                    total = 0
+                    sig_content = None
+                    for m in members:
+                        name = posixpath.normpath(m.name)
+                        if name in self.SKIP_MEMBERS:
+                            continue
+                        if name.startswith("install/"):
+                            # the installer's own staging (boot0, boot package,
+                            # auto/declined markers) is consumed from the tar
+                            # for the raw writes above — it must NOT land on
+                            # the target FAT: an `auto` marker there would make
+                            # a later eMMC-booted session offer an install
+                            # (against the boot media) on any boot where
+                            # install-done is missing.
+                            continue
+                        if name == self.SIG_MEMBER:
+                            with tf.extractfile(m) as sf:
+                                sig_content = sf.read()
+                            continue
+                        extract_members.append((m, name))
+                        total += m.size
+                    if total <= 0:
+                        self.up_fail("archive carries no files to extract")
+                        return 1
+
+                    done, last_pct = 0, -1
+                    for m, name in extract_members:
+                        is_update = name == self.UPDATE_MEMBER
+                        # knulli.update goes to a staging name first and is
+                        # renamed into place only after the full write —
+                        # initramfs swaps ANY knulli.update it finds, so a
+                        # torn write here could brick the next boot.
+                        dest = upd_part if is_update else self.boot / name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with tf.extractfile(m) as sf, open(dest, "wb") as out:
+                            while True:
+                                buf = sf.read(8 * 1024 * 1024)
+                                if not buf:
+                                    break
+                                out.write(buf)
+                                done += len(buf)
+                                pct = 30 + min(55, int(done * 55 / total))
+                                if pct != last_pct:
+                                    last_pct = pct
+                                    self.up_progress(pct, f"extracting {name}")
+                        if is_update:
+                            if dest.stat().st_size != m.size:
+                                raise IOError(
+                                    f"{name} staged size "
+                                    f"{dest.stat().st_size} != {m.size}")
+                            os.replace(dest, self.boot / "boot" / "knulli.update")
+                            self.up_pass("rootfs staged (knulli.update) — "
+                                         "swapped at next boot")
+
+                    # Commit the version record LAST: a run that failed
+                    # above leaves the old sig in place, so re-running the
+                    # update works without --force.
+                    with open(self.living_sig, "wb") as f:
+                        f.write(sig_content)
+                    self.up_pass(f"version record updated: {arc_ver}")
+
+                    # Internal installs boot via label=KNULLIINT: re-apply
+                    # the installer's extlinux rewrite (the archive carries
+                    # the card's label=KNULLI).  On failure the staged
+                    # knulli.update is removed so the next boot keeps the
+                    # old, working rootfs.
+                    elf = self.boot / "extlinux/extlinux.conf"
+                    if (self.boot / "install-done").exists() and elf.exists():
+                        text = elf.read_text()
+                        new = text.replace("label=KNULLI ", "label=KNULLIINT ")
+                        if new != text:
+                            elf.write_text(new)
+                        if "label=KNULLIINT" in new and "label=KNULLI " not in new:
+                            self.up_pass("extlinux root label rewritten "
+                                         "to KNULLIINT")
+                        else:
+                            (self.boot / "boot" / "knulli.update").unlink(
+                                missing_ok=True)
+                            self.up_fail("extlinux label rewrite failed — "
+                                         "staging reverted")
+                            return 1
+
+                    self.up_progress(90, "finalize")
+                    os.sync()
+                    if cores_was_mounted:
+                        rc = subprocess.run(
+                            ["mount", "-o", "ro",
+                             str(self.boot / "boot" / "cores"),
+                             self.cores_mount],
+                            capture_output=True, text=True)
+                        if rc.returncode != 0:
+                            print(f"WARNING: cores remount failed "
+                                  f"({rc.stderr.strip()}) — cores will be "
+                                  "back after reboot")
+                    self.up_progress(97, "synced")
+                finally:
+                    subprocess.run(["mount", "-o", "ro,remount",
+                                    str(self.boot)], check=False)
+                    try:
+                        if upd_part.exists():
+                            upd_part.unlink()
+                    except OSError:
+                        pass
+        except Exception as e:
+            self.up_fail(f"update failed: {e}")
+            return 1
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+        # Consume the archive BEFORE returning (the UI's completion screen —
+        # and the reboot prompt on it — comes after this): an applied update
+        # file must not be offered again on every boot.
+        self.consume_archive(archive)
+
+        print()
+        print("Update applied — reboot to run the new version.")
+        self.up_progress(100, "done")
+        return 0
+
+    def update_signature_file(self, new_version=None, rootfs_target_md5=None,
+                              partition_updates=None, boot_file_updates=None):
         """Update firmware signature file"""
         print("Updating firmware signature file...")
-        
+
         # Mount /boot as read-write
         subprocess.run(["mount", "-o", "rw,remount", "/boot"], check=True)
-        
+
         # Create backup
         backup_file = self.living_sig.with_suffix('.sig.backup')
         if self.living_sig.exists():
             shutil.copy2(self.living_sig, backup_file)
-        
+
         try:
             # Create new signature file content
             current_partitions = self.parse_partitions(self.living_sig) if self.living_sig.exists() else {}
-            
+
             # Update rootfs MD5 if provided
             if rootfs_target_md5:
                 current_partitions["rootfs.squashfs_md5"] = rootfs_target_md5
-            
-            # Update partition MD5s if provided
+
+            # Update partition MD5s (Allwinner BSP)
             if partition_updates:
                 for partition_update in partition_updates:
                     partition_name = partition_update["partition"]
                     target_md5 = partition_update["target_md5"]
-                    # Update the MD5 for this partition in the signature file
                     current_partitions[f"{partition_name}_md5"] = target_md5
                     print(f"  Updated {partition_name}_md5 to {target_md5}")
-            
+
+            # Update boot file MD5s and sizes (boot-FAT platforms)
+            if boot_file_updates:
+                for file_update in boot_file_updates:
+                    file_key = file_update["file_key"]
+                    target_md5 = file_update["target_md5"]
+                    current_partitions[f"{file_key}_md5"] = target_md5
+                    if file_update.get("size"):
+                        current_partitions[f"{file_key}_size"] = str(file_update["size"])
+                    print(f"  Updated {file_key}_md5 to {target_md5}")
+
             # Determine version to use
             version_to_use = new_version
             if not version_to_use and self.living_sig.exists():
                 version_to_use = self.get_ini_value(self.living_sig, "metadata", "version") or "unknown"
             if not version_to_use:
                 version_to_use = "unknown"
-            
+
             # Write new signature file
             with open(self.living_sig, 'w') as f:
                 f.write("[metadata]\n")
@@ -427,23 +980,23 @@ class KnulliUpgrader:
                 f.write(f"board={self.board_name}\n")
                 f.write(f"build_date={datetime.now().isoformat()}\n")
                 f.write("\n[partitions]\n")
-                
+
                 for key, value in current_partitions.items():
                     f.write(f"{key}={value}\n")
-            
+
             print("Signature file updated successfully")
             return True
-            
+
         except Exception as e:
             print(f"ERROR: Failed to update signature file: {e}")
             # Restore backup
             if backup_file.exists():
                 shutil.copy2(backup_file, self.living_sig)
             return False
-            
+
         finally:
             subprocess.run(["mount", "-o", "ro,remount", "/boot"], check=False)
-    
+
     def run_update(self):
         """Main update process"""
         print("Knulli Upgrade Tool")
@@ -452,19 +1005,19 @@ class KnulliUpgrader:
         print(f"Architecture: {self.arch_name}")
         print(f"Channel: {self.upgrade_channel}")
         print()
-        
+
         # Check for updates
         update_response = self.check_for_updates()
         if not update_response:
             print("Failed to check for updates")
             return 1
-        
+
         if not update_response.get("updates_available"):
             print("No updates available")
             return 0
-        
+
         print("Updates available:")
-        
+
         # Handle rootfs update
         rootfs_update = update_response.get("rootfs_update")
         if rootfs_update:
@@ -472,63 +1025,151 @@ class KnulliUpgrader:
             print(f"  Size: {rootfs_update['size']} bytes")
             if rootfs_update.get("patch_available"):
                 print(f"  Patch available: Yes")
-            
+
             if not self.apply_rootfs_update(rootfs_update):
                 print("ERROR: Failed to apply rootfs update")
                 return 1
-        
-        # Handle partition updates
+
+        # Handle boot FAT file updates (kernel, DTBs, boot config — all platforms)
+        boot_file_updates = update_response.get("boot_file_updates", [])
+        if boot_file_updates:
+            print(f"  Boot files: {len(boot_file_updates)} updates")
+
+            if not self.apply_boot_file_updates(boot_file_updates):
+                print("ERROR: Failed to apply boot file updates")
+                return 1
+
+        # Handle raw partition updates via dd (Allwinner BSP platforms only)
         partition_updates = update_response.get("partition_updates", [])
         if partition_updates:
             print(f"  Partitions: {len(partition_updates)} updates")
-            
+
             if not self.apply_partition_updates(partition_updates):
                 print("ERROR: Failed to apply partition updates")
                 return 1
-        
-        # Update signature file with both rootfs and partition updates
-        signature_updated = False
-        if rootfs_update and partition_updates:
-            # Both rootfs and partition updates
+
+        # Update signature file to reflect all applied changes
+        if rootfs_update or partition_updates or boot_file_updates:
             if not self.update_signature_file(
-                new_version=rootfs_update["version"],
-                rootfs_target_md5=rootfs_update["target_md5"],
-                partition_updates=partition_updates
+                new_version=rootfs_update["version"] if rootfs_update else None,
+                rootfs_target_md5=rootfs_update["target_md5"] if rootfs_update else None,
+                partition_updates=partition_updates or None,
+                boot_file_updates=boot_file_updates or None,
             ):
                 print("ERROR: Failed to update signature file")
                 return 1
-            signature_updated = True
-        elif rootfs_update:
-            # Only rootfs update
-            if not self.update_signature_file(
-                new_version=rootfs_update["version"], 
-                rootfs_target_md5=rootfs_update["target_md5"]
-            ):
-                print("ERROR: Failed to update signature file")
-                return 1
-            signature_updated = True
-        elif partition_updates:
-            # Only partition updates
-            if not self.update_signature_file(partition_updates=partition_updates):
-                print("ERROR: Failed to update signature file")
-                return 1
-            signature_updated = True
-        
+
         print()
         print("Update completed successfully!")
         print("Rebooting system...")
-        
+
         # Sync and reboot
         subprocess.run(["sync"])
         subprocess.run(["sleep", "2"])
         subprocess.run(["reboot"])
-        
+
         return 0
+
+USAGE = """usage: knulli-upgrade [stable|dev|alpha]          # OTA update from the server
+       knulli-upgrade --file ARCHIVE [--force] [--target=DEV]
+                                                  # update from a local
+                                                  # *_boot.tar.gz archive
+       knulli-upgrade --remove ARCHIVE            # remove an update archive
+       knulli-upgrade --help
+
+--file ARCHIVE   apply a local boot.tar.gz FAT snapshot (no network, no
+                 deltas: md5-gated raw writes + FAT replacement).  The
+                 initramfs swaps the staged rootfs at the next reboot —
+                 this mode never reboots by itself.  On success (and on
+                 the version-gate no-op) the archive is removed from the
+                 card: an applied update file is never offered again.
+--force          apply even when the archive is not newer than the
+                 installed version (corruption recovery / re-apply).
+--target=DEV     raw-write target for --file (default: the disk /boot
+                 lives on).  Escape hatch for unusual setups.
+--remove ARCHIVE delete an update archive (best effort: a read-only
+                 mount is remounted rw for the unlink, then restored).
+                 Used by the UI's update-cancel path — the user rejected
+                 the update, so the file goes away with it.
+
+Exit codes (--file): 0 = updated, 1 = error, 3 = nothing to do.
+Exit codes (--remove): 0 = removed, 1 = not removed."""
 
 def main():
     """Main entry point"""
-    if len(sys.argv) > 1:
-        channel = sys.argv[1]
+    file_mode = False
+    force = False
+    target = None
+    archive = None
+    remove_target = None
+    channel = None
+
+    i = 1
+    while i < len(sys.argv):
+        a = sys.argv[i]
+        if a == "--file":
+            if i + 1 >= len(sys.argv):
+                print("ERROR: --file needs an archive path")
+                print(USAGE)
+                return 1
+            archive = sys.argv[i + 1]
+            file_mode = True
+            i += 2
+        elif a.startswith("--file="):
+            archive = a[len("--file="):]
+            file_mode = True
+            i += 1
+        elif a == "--force":
+            force = True
+            i += 1
+        elif a == "--remove":
+            if i + 1 >= len(sys.argv):
+                print("ERROR: --remove needs an archive path")
+                print(USAGE)
+                return 1
+            remove_target = sys.argv[i + 1]
+            i += 2
+        elif a.startswith("--remove="):
+            remove_target = a[len("--remove="):]
+            i += 1
+        elif a == "--target":
+            if i + 1 >= len(sys.argv):
+                print("ERROR: --target needs a device path")
+                print(USAGE)
+                return 1
+            target = sys.argv[i + 1]
+            i += 2
+        elif a.startswith("--target="):
+            target = a[len("--target="):]
+            i += 1
+        elif a in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        elif a.startswith("--"):
+            print(f"ERROR: unknown option '{a}'")
+            print(USAGE)
+            return 1
+        else:
+            # legacy: bare positional argument = OTA channel
+            channel = a
+            i += 1
+
+    if remove_target:
+        # standalone removal (the UI's update-cancel path): consume_archive()
+        # needs neither board detection nor a booted system — skip __init__
+        u = KnulliUpgrader.__new__(KnulliUpgrader)
+        u.mounts_file = "/proc/mounts"
+        return 0 if u.consume_archive(remove_target) else 1
+
+    if file_mode:
+        if not archive:
+            print("ERROR: --file needs an archive path")
+            print(USAGE)
+            return 1
+        return KnulliUpgrader().apply_file_update(archive, force=force,
+                                                  target=target)
+
+    if channel is not None:
         if channel not in ["stable", "dev", "alpha"]:
             print("ERROR: Invalid channel. Use: stable, dev, or alpha")
             return 1
@@ -552,10 +1193,10 @@ def main():
         except (subprocess.TimeoutExpired, FileNotFoundError):
             print("WARNING: knulli-settings-get not available, using 'stable'")
             channel = "stable"
-    
+
     upgrader = KnulliUpgrader()
     upgrader.upgrade_channel = channel
-    
+
     return upgrader.run_update()
 
 if __name__ == "__main__":

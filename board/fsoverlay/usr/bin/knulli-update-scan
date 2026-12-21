@@ -1,0 +1,202 @@
+#!/bin/sh
+#
+# knulli-update-scan — find a KNULLI update archive on removable media.
+#
+# Usage:
+#   knulli-update-scan                  boot scan: every partition of every
+#                                       non-boot disk.  Mounts partitions
+#                                       itself under the scan mountpoint
+#                                       (read-write when possible — the
+#                                       normalisation move and the post-update
+#                                       archive removal need write access;
+#                                       read-only fallback for write-protected
+#                                       media) and KEEPS the matching one
+#                                       mounted (the caller reads the archive
+#                                       from it and unmounts afterwards).
+#                                       Partitions that are already mounted are
+#                                       scanned in place.  Used by S09 at boot,
+#                                       before usbmount/S11share run.
+#   knulli-update-scan MOUNTPOINT ...   scan already-mounted filesystem roots
+#                                       (e.g. /media/usb0, /userdata).  Used
+#                                       by the ES-side update checker — by
+#                                       the time ES runs, the card is mounted.
+#
+# Detection order per filesystem:
+#   1. updates/*_boot.tar.gz            (the canonical location)
+#   2. knulli-*_boot.tar.gz at the root: create updates/ and MOVE the file
+#      there first, then return the moved path.  If the move is impossible
+#      (read-only media), the root file is used in place — nothing is moved.
+#      A mounted-media scan whose root file cannot be moved tries
+#      `mount -o remount,rw` once before falling back.
+# First match wins; within one location the name-sorted last archive wins
+# (the build date is in the name).  Whole-disk images (knulli-*.img.gz) are
+# NOT update archives and are never matched.
+#
+# Output: the absolute archive path on stdout, exit 0.
+#         Nothing found: exit 1 (diagnostics on stderr).
+#
+# Test hooks (environment overrides; defaults are the production values):
+#   KNULLI_SCAN_SYSBLOCK   sysfs block root       (default /sys/block)
+#   KNULLI_SCAN_MOUNTS     mounts file            (default /proc/mounts)
+#   KNULLI_SCAN_DEVPFX     block device prefix    (default /dev)
+#   KNULLI_SCAN_MNT        boot-scan mountpoint   (default /tmp/.knulli-update-scan)
+#   KNULLI_SCAN_INCLUDE_BOOT  1 = boot-scan mode also scans the BOOT disk
+#                           (card-run sessions: the running card is the
+#                           update target — self-update; default 0, the
+#                           boot disk is skipped)
+#   KNULLI_SCAN_QUIET_SECS    ignore archives whose mtime is within this
+#                           many seconds: a transfer still in progress
+#                           matches the name but is incomplete (default 30;
+#                           0 disables the check)
+
+SYSBLOCK=${KNULLI_SCAN_SYSBLOCK:-/sys/block}
+MOUNTS=${KNULLI_SCAN_MOUNTS:-/proc/mounts}
+DEVPFX=${KNULLI_SCAN_DEVPFX:-/dev}
+USCAN=${KNULLI_SCAN_MNT:-/tmp/.knulli-update-scan}
+INCLUDE_BOOT=${KNULLI_SCAN_INCLUDE_BOOT:-0}
+QUIET=${KNULLI_SCAN_QUIET_SECS:-30}
+
+# _fresh FILE — true when FILE was modified within QUIET seconds: a
+# transfer still in progress (the name already matches, the content is
+# not there yet).  QUIET=0 disables the check.  A FUTURE mtime (device
+# clock behind the writer's — e.g. 1980-default RTC vs files copied
+# with a correct host timestamp) is NOT fresh: the guard only works
+# when the clocks roughly agree, and must never hide a complete file.
+_fresh() {
+	[ "$QUIET" = "0" ] && return 1
+	now=$(date +%s)
+	mt=$(stat -c %Y "$1" 2>/dev/null) || return 1
+	age=$((now - mt))
+	[ "$age" -ge 0 ] && [ "$age" -lt "$QUIET" ]
+}
+
+# scan_mounted MOUNTPOINT — look for an update archive on one mounted (or
+# plain) filesystem root; print its path when found.  Does the root ->
+# updates/ move when needed.  Returns 0 on a found archive.
+scan_mounted() {
+	mp=$1
+	# 1. canonical updates/ location (name-sorted last wins; files still
+	#    being transferred are skipped — see _fresh)
+	last=""
+	for a in "$mp"/updates/*_boot.tar.gz; do
+		[ -f "$a" ] || continue
+		_fresh "$a" && continue
+		last="$a"
+	done
+	[ -n "$last" ] && {
+		echo "$last"
+		return 0
+	}
+	# 2. root-level knulli-*_boot.tar.gz -> normalise into updates/
+	root=""
+	for a in "$mp"/knulli-*_boot.tar.gz; do
+		[ -f "$a" ] || continue
+		_fresh "$a" && continue
+		root="$a"
+	done
+	[ -n "$root" ] || return 1
+	base=${root##*/}
+	mkdir -p "$mp/updates" 2>/dev/null
+	if mv "$root" "$mp/updates/$base" 2>/dev/null &&
+	   [ -f "$mp/updates/$base" ]; then
+		echo "knulli-update-scan: moved $base into updates/" >&2
+		echo "$mp/updates/$base"
+		return 0
+	fi
+	# move failed: on mounted media a remount rw may unlock it
+	if mount -o remount,rw "$mp" 2>/dev/null; then
+		mkdir -p "$mp/updates" 2>/dev/null
+		if mv "$root" "$mp/updates/$base" 2>/dev/null &&
+		   [ -f "$mp/updates/$base" ]; then
+			echo "knulli-update-scan: moved $base into updates/" >&2
+			echo "$mp/updates/$base"
+			return 0
+		fi
+	fi
+	# still stuck (read-only media?): use the root file in place
+	echo "$root"
+	return 0
+}
+
+# mounted_at PART — echo where PART is already mounted (first match in the
+# mounts file); empty when it is not mounted.
+mounted_at() {
+	awk -v d="$1" '$1 == d {print $2; exit}' "$MOUNTS"
+}
+
+# boot_scan — S09 mode: every partition of every non-boot disk.  With
+# KNULLI_SCAN_INCLUDE_BOOT=1 the boot disk is scanned too (card-run
+# sessions: the running card is the update target).  Partitions that are
+# ALREADY MOUNTED (card-booted sessions: the boot disk's partitions are
+# /boot and /userdata when S09 runs) are scanned in place at their existing
+# mountpoint — re-mounting the same device fails on FUSE filesystems
+# (exfat: "Device or resource busy"), verified on device 2026-12-16.
+boot_scan() {
+	boot_disk=$(awk '$2 == "/boot" {print $1; exit}' "$MOUNTS" | sed 's/p[0-9]*$//')
+	for d in "$SYSBLOCK"/mmcblk* "$SYSBLOCK"/sd*; do
+		[ -e "$d" ] || continue
+		name=${d##*/}
+		case "$name" in *boot*) continue ;; esac # eMMC boot LUNs
+		dev=$DEVPFX/$name
+		if [ "$dev" = "$boot_disk" ]; then
+			[ "$INCLUDE_BOOT" = "1" ] || continue
+		fi
+		for p in "$dev"p[0-9]* "$dev"[0-9]*; do
+			[ -e "$p" ] || continue
+			# already mounted (card-booted self-update: /boot and
+			# /userdata are the boot disk's partitions): scan the
+			# existing mountpoint in place — a second mount of the
+			# same device fails on FUSE filesystems (exfat: EBUSY)
+			mp=$(mounted_at "$p")
+			if [ -n "$mp" ]; then
+				[ -d "$mp" ] || continue
+				if arch=$(scan_mounted "$mp"); then
+					echo "$arch"
+					return 0
+				fi
+				continue
+			fi
+			mkdir -p "$USCAN"
+			# rw first: at S09 time this partition has no other
+			# writer (/userdata is only mounted later by S11share),
+			# and BOTH the root -> updates/ normalisation and
+			# knulli-upgrade's post-update archive removal must be
+			# able to write here — a ro mount makes them fail, and
+			# remount,rw does not work on FUSE exfat (verified on
+			# device 2026-12-16: archives survived two updates
+			# through exactly this path).  The ro fallback keeps
+			# write-protected media scannable (archive used in
+			# place, nothing removed).
+			mount -o rw "$p" "$USCAN" 2>/dev/null ||
+			  mount -o ro "$p" "$USCAN" 2>/dev/null || continue
+			if arch=$(scan_mounted "$USCAN"); then
+				echo "$arch"
+				return 0 # mount KEPT for the caller
+			fi
+			umount "$USCAN" 2>/dev/null
+		done
+	done
+	return 1
+}
+
+if [ $# -gt 0 ]; then
+	# mounted-media mode: scan the given roots
+	for mp in "$@"; do
+		[ -d "$mp" ] || {
+			echo "knulli-update-scan: $mp is not a directory" >&2
+			continue
+		}
+		if arch=$(scan_mounted "$mp"); then
+			echo "$arch"
+			exit 0
+		fi
+	done
+	exit 1
+fi
+
+# boot-scan mode
+if arch=$(boot_scan); then
+	echo "$arch"
+	exit 0
+fi
+exit 1
