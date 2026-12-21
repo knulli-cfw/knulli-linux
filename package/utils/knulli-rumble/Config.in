@@ -1,0 +1,7 @@
+config BR2_PACKAGE_KNULLI_RUMBLE
+	bool "knulli-rumble"
+	help
+	  Command-line rumble utility for handhelds.
+	  Automatically finds the internal controller from es_input.cfg
+	  Falls back to PWM vibrator detection through the device tree
+	  when force-feedback playback is unavailable.
