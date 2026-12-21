@@ -14,6 +14,24 @@ DIRECT_BUILD   ?=
 
 -include $(LOCAL_MK)
 
+# Boards built against the shared host store (docker only); see docs/host-share.md.
+SHARED_HOST_BOARDS ?=
+HOSTS_DIR          ?= $(OUTPUT_DIR)/hosts
+export HOSTS_DIR
+HOST_SHARE = python3 $(PROJECT_DIR)/scripts/knulli-host-share.py
+is_shared  = $(filter $1,$(SHARED_HOST_BOARDS))
+# shared trees use one in-container path, so baked paths match across boards
+br_o       = $(if $(call is_shared,$1),/board,/$1)
+host_lock  = $(if $(call is_shared,$1),mkdir -p $(HOSTS_DIR) && flock -o $(HOSTS_DIR)/.lock)
+host_mounts = $(shell $(HOST_SHARE) docker-args --tree $(OUTPUT_DIR)/$1)
+host_collect = $(if $(call is_shared,$1),flock -o $(HOSTS_DIR)/.lock $(HOST_SHARE) collect --tree $(OUTPUT_DIR)/$1,:)
+# shared boards also reuse target build dirs by fingerprint; TARGET_SHARE=0 builds without
+TARGET_SHARE ?= 1
+TARGET_SHARE_PY = python3 $(PROJECT_DIR)/scripts/knulli-target-share.py
+is_tshared = $(if $(filter 1,$(TARGET_SHARE)),$(call is_shared,$1))
+target_collect = $(if $(call is_tshared,$1),flock -o $(HOSTS_DIR)/.lock $(TARGET_SHARE_PY) collect --tree $(OUTPUT_DIR)/$1,:)
+target_unshare = $(if $(call is_shared,$1),$(TARGET_SHARE_PY) unshare --tree $(OUTPUT_DIR)/$1 --pkg $2,:)
+
 ifdef PARALLEL_BUILD
 	EXTRA_OPTS +=  BR2_PER_PACKAGE_DIRECTORIES=y
 	MAKE_OPTS  += -j$(MAKE_JLEVEL)
@@ -63,26 +81,29 @@ else # DIRECT_BUILD
 # docker run options shared by every build-env invocation ($* is the board).
 # Split out from RUN_DOCKER so targets that capture command output can run
 # without the -t TTY flag (docker refuses -t when stdout is not a terminal).
-define RUN_DOCKER_OPTS
+define RUN_DOCKER_BASE_OPTS
 --init --rm \
 	-e HOME \
 	-v $(PROJECT_DIR):/build \
 	-v $(DL_DIR):/build/buildroot/dl \
-	-v $(OUTPUT_DIR)/$*:/$* \
+	-v $(OUTPUT_DIR)/$*:$(call br_o,$*) \
 	-v $(CCACHE_DIR):$(HOME)/.buildroot-ccache \
-	-w /$* \
+	-w $(call br_o,$*) \
 	-v /etc/passwd:/etc/passwd:ro \
 	-v /etc/group:/etc/group:ro \
 	-u $(UID):$(GID) \
 	$(DOCKER_OPTS)
 endef
 
+# plus the shared host store and this tree's sysroot, when the tree uses them
+RUN_DOCKER_OPTS = $(RUN_DOCKER_BASE_OPTS) $(call host_mounts,$*)
+
 define RUN_DOCKER
 	$(DOCKER) run -t $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME)
 endef
 
 define MAKE_BUILDROOT
-	$(RUN_DOCKER) make $(MAKE_OPTS) O=/$* \
+	$(call host_lock,$*) $(RUN_DOCKER) make $(MAKE_OPTS) O=$(call br_o,$*) \
 			BR2_EXTERNAL=/build -C \
 			/build/buildroot
 endef
@@ -142,7 +163,8 @@ dl-dir:
 	$(if $(findstring $*, $(TARGETS)),,$(error "$* not supported!"))
 
 %-clean: knulli-docker-image output-dir-%
-	@$(MAKE_BUILDROOT) clean
+	@$(MAKE_BUILDROOT) clean $(if $(call is_shared,$*),HOST_DIR=$(call br_o,$*)/host)
+	@$(HOST_SHARE) clean --tree $(OUTPUT_DIR)/$*
 
 # DEFCONFIG_SED edits the generated defconfig before buildroot reads it.  Used by
 # %-emulators-drop to build with the emulators back in, from the same board
@@ -154,12 +176,26 @@ dl-dir:
 		echo $$opt >> $(PROJECT_DIR)/configs/knulli-$*_defconfig ; \
 	done
 	@$(MAKE_BUILDROOT) knulli-$*_defconfig
+ifdef DIRECT_BUILD
+	@$(if $(call is_shared,$*),$(error $* is in SHARED_HOST_BOARDS, which needs the docker build))
+	@$(HOST_SHARE) check --direct --tree $(OUTPUT_DIR)/$*
+else
+	@# shared: the store path comes from the variant key of the .config just made
+	@$(if $(call is_shared,$*),mkdir -p $(HOSTS_DIR) && \
+		flock -o $(HOSTS_DIR)/.lock $(HOST_SHARE) prepare --tree $(OUTPUT_DIR)/$* --hosts $(HOSTS_DIR) \
+			>> $(PROJECT_DIR)/configs/knulli-$*_defconfig && \
+		$(MAKE_BUILDROOT) knulli-$*_defconfig, \
+		$(HOST_SHARE) check --tree $(OUTPUT_DIR)/$*)
+endif
 
 %-build: knulli-docker-image %-config ccache-dir dl-dir
 ifeq ($(REBUILD),1)
 	@$(call auto_rebuild_plan,$*)
 endif
+	@$(call target_restore,$*)
 	@$(MAKE_BUILDROOT) $(CMD)
+	@$(call host_collect,$*)
+	@$(call target_collect,$*)
 	@# keep the staleness manifest in step with what was just built; never
 	@# fatal -- a refresh problem must not fail an otherwise good build
 	@-$(MAKE) $*-stale-refresh
@@ -177,7 +213,7 @@ define auto_rebuild_plan
 	@$(if $(DIRECT_BUILD), \
 		$(MAKE_BUILDROOT) show-info, \
 		$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
-			make O=/$1 BR2_EXTERNAL=/build -C /build/buildroot show-info) \
+			make O=$(call br_o,$1) BR2_EXTERNAL=/build -C /build/buildroot show-info) \
 		> $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
 		|| echo "warning: show-info capture failed; skipping auto-rebuild"
 	@plan=$$(python3 $(PROJECT_DIR)/scripts/knulli-stale.py \
@@ -192,6 +228,53 @@ define auto_rebuild_plan
 		$(MAKE_BUILDROOT) $$args; \
 	fi
 endef
+
+# shared target build dirs: fingerprint what buildroot would run, then link
+# matching store entries into the tree (scripts/knulli-target-share.py)
+define target_fingerprint
+	mkdir -p $(OUTPUT_DIR)/$1/.knulli-target && \
+	$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
+		make -s O=/board BR2_EXTERNAL=/build -C /build/buildroot printvars VARS=% QUOTED_VARS=YES \
+		> $(OUTPUT_DIR)/$1/.knulli-target/vars.txt 2> $(OUTPUT_DIR)/$1/.knulli-target/vars.err && \
+	$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
+		make -s O=/board BR2_EXTERNAL=/build -C /build/buildroot show-info \
+		> $(OUTPUT_DIR)/$1/.knulli-target/info.json 2> $(OUTPUT_DIR)/$1/.knulli-target/info.err && \
+	$(TARGET_SHARE_PY) fingerprint --tree $(OUTPUT_DIR)/$1 \
+		--vars $(OUTPUT_DIR)/$1/.knulli-target/vars.txt --info $(OUTPUT_DIR)/$1/.knulli-target/info.json
+endef
+define target_restore
+	$(if $(call is_tshared,$1),$(call target_fingerprint,$1) && \
+	$(if $(filter 1,$(HOST_MISSING_OK)),,$(HOST_SHARE) host-pkgs --check --tree $(OUTPUT_DIR)/$1 \
+		--info $(OUTPUT_DIR)/$1/.knulli-target/info.json &&) \
+	flock -o $(HOSTS_DIR)/.lock $(TARGET_SHARE_PY) restore --tree $(OUTPUT_DIR)/$1)
+endef
+
+# fill the host store of arch %: each shared board of that arch builds its missing
+# host packages with its emulators-drop config (a superset of the image's), in a
+# scratch tree under HOST_BUILD_DIR
+HOST_BUILD_DIR ?= $(OUTPUT_DIR)/.host-build
+board_arch = $(shell sed -n 's/^BR2_\(aarch64\|arm\|mipsel\)=y$$/\1/p' $(PROJECT_DIR)/configs/knulli-$1.board)
+host_boards = $(foreach b,$(SHARED_HOST_BOARDS),$(if $(shell grep -sqx 'BR2_$1=y' \
+	$(PROJECT_DIR)/configs/knulli-$b.board && echo y),$b))
+%-host-build:
+	$(if $(call host_boards,$*),,$(error no board of arch $* in SHARED_HOST_BOARDS))
+	@for b in $(call host_boards,$*); do \
+		$(MAKE) OUTPUT_DIR=$(HOST_BUILD_DIR) HOSTS_DIR=$(HOSTS_DIR) $(EMULATORS_DROP_GATE_OFF) $$b-host-pkgs || exit 1; \
+	done
+%-host-pkgs: knulli-docker-image %-config ccache-dir dl-dir
+	$(if $(call is_shared,$*),,$(error $* is not in SHARED_HOST_BOARDS))
+	@$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
+		make -s O=/board BR2_EXTERNAL=/build -C /build/buildroot show-info > $(OUTPUT_DIR)/$*/.knulli-host-info.json
+	@pk=$$($(HOST_SHARE) host-pkgs --tree $(OUTPUT_DIR)/$* --info $(OUTPUT_DIR)/$*/.knulli-host-info.json) && \
+	if [ -n "$$pk" ]; then echo "host-build: $*: $$pk"; $(MAKE_BUILDROOT) $$pk; \
+	else echo "host-build: $*: all host packages in the store"; fi
+	@$(call host_collect,$*)
+
+# add a built tree's target dirs to the store without building
+%-target-seed: knulli-docker-image %-config
+	$(if $(call is_tshared,$*),,$(error $* is not in SHARED_HOST_BOARDS or TARGET_SHARE=0))
+	@$(call target_fingerprint,$*)
+	@$(call target_collect,$*)
 
 %-source: knulli-docker-image %-config ccache-dir dl-dir
 	@$(MAKE_BUILDROOT) source
@@ -235,7 +318,7 @@ define stale_run
 	@$(if $(DIRECT_BUILD), \
 		$(MAKE_BUILDROOT) show-info, \
 		$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
-			make O=/$1 BR2_EXTERNAL=/build -C /build/buildroot show-info) \
+			make O=$(call br_o,$1) BR2_EXTERNAL=/build -C /build/buildroot show-info) \
 		> $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw
 	@python3 $(PROJECT_DIR)/scripts/knulli-stale.py \
 		--repo $(PROJECT_DIR) --board $1 \
@@ -273,7 +356,10 @@ SYSROOT_EXTRA_OPTS = \
 
 %-sysroot: %-supported knulli-docker-image ccache-dir dl-dir
 	@$(MAKE) $*-config EXTRA_OPTS="$(EXTRA_OPTS) $(SYSROOT_EXTRA_OPTS)"
+	@$(call target_restore,$*)
 	@$(MAKE_BUILDROOT) target-finalize staging-finalize
+	@$(call host_collect,$*)
+	@$(call target_collect,$*)
 
 # Which board's sysroot the cores link against.  From the profile, not $*.
 define cores_sysroot_board
@@ -288,6 +374,7 @@ endef
 # Everything a board needs, in order, from nothing.  For CI or a full build.
 # Every step is a no-op when already satisfied, so a rerun resumes.
 %-bootstrap: %-supported
+	@$(if $(call is_shared,$*),$(MAKE) $(call board_arch,$*)-host-build)
 	@$(cores_sysroot_board); \
 	echo "bootstrap: $* -> sysroot from $$sysroot_board"; \
 	$(MAKE) $$sysroot_board-sysroot
@@ -323,7 +410,10 @@ endef
 	rev=$$(sed -n 's/^LIBRETRO_SUPER_VERSION *= *//p' \
 		$(CORES_DROP_PKGDIR)/libretro-super.mk); \
 	echo "cores-drop: $* -> profile $$profile (sysroot from $$sysroot_board)"; \
-	$(RUN_IN_BUILD_ENV) env LIBRETRO_SUPER_FORCE=$(FORCE) \
+	hostargs=$$($(HOST_SHARE) docker-args --consumer $(if $(DIRECT_BUILD),--direct) \
+		--tree $(OUTPUT_DIR)/$$sysroot_board) || exit 1; \
+	$(if $(DIRECT_BUILD),,$(DOCKER) run -t $(call RUN_DOCKER_BASE_OPTS) $$hostargs \
+		$(DOCKER_REPO)/$(IMAGE_NAME)) env LIBRETRO_SUPER_FORCE=$(FORCE) \
 		LIBRETRO_SUPER_UPDATE=$(UPDATE) \
 		LIBRETRO_SUPER_REQUIRE_ALL=$(REQUIRE_ALL) \
 		$(BUILD_ENV_DIR)/package/cores/libretro-super/build-cores.sh \
@@ -424,13 +514,16 @@ ifeq ($(REBUILD),1)
 	@# install stamps (source tree kept) and recompiles -- picks up edits made
 	@# inside output/<board>/build/$(PKG)-*.  No staleness check, no manifest
 	@# refresh: recipe inputs are untouched, so the baseline stays valid.
+	@$(call target_unshare,$*,$(PKG))
 	@$(MAKE_BUILDROOT) $(PKG)-rebuild
+	@$(call host_collect,$*)
 else
 	@# change-driven: dirclean PKG's stale set (its own recipe changed, or a
 	@# dependency's did -- transitively) and rebuild; no-op when nothing in
 	@# PKG's dependency closure changed.
 	@$(call auto_rebuild_plan,$*,$(PKG))
 	@$(MAKE_BUILDROOT) $(PKG)
+	@$(call host_collect,$*)
 	@# the plan acted on recipe drift -- re-record the baseline so the next
 	@# check does not report the just-rebuilt packages as stale again
 	@-$(MAKE) $*-stale-refresh

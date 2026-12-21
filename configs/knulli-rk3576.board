@@ -11,9 +11,11 @@ BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
 BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_KNULLI_PATH)/board/patches $(BR2_EXTERNAL_KNULLI_PATH)/board/rockchip/patches $(BR2_EXTERNAL_KNULLI_PATH)/board/rockchip/rk3576/patches"
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_KNULLI_PATH)/board/fsoverlay $(BR2_EXTERNAL_KNULLI_PATH)/board/rockchip/fsoverlay $(BR2_EXTERNAL_KNULLI_PATH)/board/rockchip/rk3576/fsoverlay"
 
-# Linux headers same as kernel, a BSP 5.10series
-BR2_KERNEL_HEADERS_AS_KERNEL=y
-BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_1=y
+# Linux headers from the shared 5.15 tree (shared target store)
+BR2_KERNEL_HEADERS_CUSTOM_GIT=y
+BR2_KERNEL_HEADERS_CUSTOM_REPO_URL="https://github.com/orangepi-xunlong/linux-orangepi"
+BR2_KERNEL_HEADERS_CUSTOM_REPO_VERSION="orange-pi-5.15-sun55iw3"
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_5_15=y
 
 # Kernel
 BR2_LINUX_KERNEL=y

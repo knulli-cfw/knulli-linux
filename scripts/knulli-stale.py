@@ -575,6 +575,9 @@ def find_orphans(graph, built, outdir):
                 continue
             if os.path.join("build", d) in known_stamps:
                 continue
+            # links into the shared host store (docs/host-share.md), not ours to delete
+            if os.path.islink(os.path.join(build_root, d)):
+                continue
             if os.path.isdir(os.path.join(build_root, d)):
                 orphans.append(d)
     return orphans

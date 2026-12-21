@@ -34,7 +34,6 @@ BR2_PACKAGE_MPV=y
 
 ######
 # Kernel: orangepi 5.15 BSP (a133's tree) with AW_DRM on DE 3.3.
-# Toolchain headers stay 4.9.
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_GIT=y
 BR2_LINUX_KERNEL_CUSTOM_REPO_URL="https://github.com/orangepi-xunlong/linux-orangepi"
@@ -45,15 +44,13 @@ BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 # plain dtb: u-boot's boot package; -drm dtb: the kernel's
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="allwinner/sun50i-h700-anbernic-rg28xx allwinner/sun50i-h700-anbernic-rg28xx-drm allwinner/sun50i-h700-anbernic-rg34xx allwinner/sun50i-h700-anbernic-rg34xx-drm allwinner/sun50i-h700-anbernic-rg34xx-sp allwinner/sun50i-h700-anbernic-rg34xx-sp-drm allwinner/sun50i-h700-anbernic-rg35xx-h allwinner/sun50i-h700-anbernic-rg35xx-h-drm allwinner/sun50i-h700-anbernic-rg35xx-plus allwinner/sun50i-h700-anbernic-rg35xx-plus-drm allwinner/sun50i-h700-anbernic-rg35xx-pro allwinner/sun50i-h700-anbernic-rg35xx-pro-drm allwinner/sun50i-h700-anbernic-rg35xx-sp allwinner/sun50i-h700-anbernic-rg35xx-sp-drm allwinner/sun50i-h700-anbernic-rg40xx-h allwinner/sun50i-h700-anbernic-rg40xx-h-drm allwinner/sun50i-h700-anbernic-rg40xx-v allwinner/sun50i-h700-anbernic-rg40xx-v-drm allwinner/sun50i-h700-anbernic-rg-cubexx allwinner/sun50i-h700-anbernic-rg-cubexx-drm allwinner/sun50i-h700-anbernic-rg-sp allwinner/sun50i-h700-anbernic-rg-sp-drm allwinner/sun50i-h700-anbernic-select allwinner/sun50i-h700-anbernic-select-drm"
-BR2_KERNEL_HEADERS_VERSION=y
+# Linux headers same as kernel, a 5.15 series
+BR2_KERNEL_HEADERS_AS_KERNEL=y
 BR2_PACKAGE_MALI_KBASE_G25_SUNXI=y
 BR2_PACKAGE_RTL8821CS=y
 # buttons + sticks (analog mux on the gpadc) as one device
 BR2_PACKAGE_ROCKNIX_JOYPAD=y
-BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_4_9=y
-BR2_DEFAULT_KERNEL_VERSION="4.9.170"
-BR2_DEFAULT_KERNEL_HEADERS="4.9.170"
-BR2_TOOLCHAIN_HEADERS_AT_LEAST="4.9"
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_5_15=y
 
 # H700 uboot packages
 BR2_PACKAGE_UBOOT_H700=y

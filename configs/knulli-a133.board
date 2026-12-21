@@ -18,7 +18,6 @@ BR2_PACKAGE_MPV=y
 
 ######
 # Kernel: orangepi 5.15 BSP (as a527) + board/allwinner/a133/linux-5.15
-# Headers stay 4.9 (toolchain unchanged)
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_GIT=y
 BR2_LINUX_KERNEL_CUSTOM_REPO_URL="https://github.com/orangepi-xunlong/linux-orangepi"
@@ -29,11 +28,9 @@ BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_KNULLI_PATH)/board/allwinner
 BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="allwinner/sun50i-a133-trimui-brick allwinner/sun50i-a133-trimui-brick-pro allwinner/sun50i-a133-magicx-zero28 allwinner/sun50i-a133-magicx-zero40 allwinner/sun50i-a133-xu20 allwinner/sun50i-a133-powkiddy-v90s allwinner/sun50i-a133-powkiddy-v20 allwinner/sun50i-a133-trimui-smart-pro"
-BR2_KERNEL_HEADERS_VERSION=y
-BR2_DEFAULT_KERNEL_VERSION="4.9.191"
-BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_4_9=y
-BR2_DEFAULT_KERNEL_HEADERS="4.9.191"
-BR2_TOOLCHAIN_HEADERS_AT_LEAST="4.9"
+# Linux headers same as kernel, a 5.15 series
+BR2_KERNEL_HEADERS_AS_KERNEL=y
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_5_15=y
 
 
 # A133 uboot packages

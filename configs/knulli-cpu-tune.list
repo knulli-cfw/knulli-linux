@@ -1,0 +1,5 @@
+# shared-store boards build these with the board's own -mcpu/-mtune; all else at the baseline
+sdl2 sdl2_mixer sdl3 sdl3_mixer
+alsa-lib pulseaudio pipewire speexdsp libsamplerate
+ffmpeg ffmpeg4 flac libvorbis opus mpg123
+libzlib zstd lz4 xz

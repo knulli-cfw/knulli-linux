@@ -114,6 +114,9 @@ BR2_PACKAGE_BATOCERA_VIDEO_CODECS=y
 # Enables ccache
 BR2_CCACHE=y
 
+# shared host store holds one build of each host package
+BR2_PACKAGE_HOST_UBOOT_TOOLS_FIT_SUPPORT=y
+
 # Utils
 BR2_PACKAGE_VAIXTERM=y
 BR2_PACKAGE_SILKYRGB=y

@@ -1,0 +1,18 @@
+--- a/toolchain/toolchain-wrapper.c
++++ b/toolchain/toolchain-wrapper.c
+@@ -358,6 +358,15 @@
+ 			*cur++ = predef_args[i];
+ 	}
+ 
++#ifdef KNULLI_TUNE_CFLAGS
++	/* knulli: board cpu flags for packages built with KNULLI_TUNE set */
++	if (getenv("KNULLI_TUNE")) {
++		static char *tune_args[] = { KNULLI_TUNE_CFLAGS };
++		for (i = 0; i < sizeof(tune_args) / sizeof(tune_args[0]); i++)
++			*cur++ = tune_args[i];
++	}
++#endif
++
+ #ifdef BR_FLOAT_ABI
+ 	/* add float abi if not overridden in args */
+ 	for (i = 1; i < argc; i++) {
