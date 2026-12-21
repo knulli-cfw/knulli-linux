@@ -1626,7 +1626,7 @@ index 000000000..4bc5f1735
 +&sdio {
 +	cap-sd-highspeed;
 +	card-detect-delay = <800>;
-+	cd-gpios = <&gpio2 RK_PB6 GPIO_ACTIVE_LOW>;
++	cd-gpios = <&gpio3 RK_PB6 GPIO_ACTIVE_LOW>;
 +	sd-uhs-sdr12;
 +	sd-uhs-sdr25;
 +	sd-uhs-sdr50;
