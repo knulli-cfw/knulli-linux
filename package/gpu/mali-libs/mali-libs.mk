@@ -200,8 +200,9 @@ define MALI_LIBS_INSTALL_STAGING_CMDS
     $(call MALI_LIBS_INSTALL_LIBS,$(STAGING_DIR))
     $(MALI_LIBS_INSTALL_DEV)
 
-    # Install headers - copy all subdirectories from include/
-    cp -r $(@D)/include/* $(STAGING_DIR)/usr/include/
+    # Install headers; vulkan-headers owns the Vulkan ones
+    cp -r $(filter-out $(if $(BR2_PACKAGE_VULKAN_HEADERS),%/vulkan %/vk_video),$(wildcard $(@D)/include/*)) \
+        $(STAGING_DIR)/usr/include/
     $(INSTALL) -D -m 0644 $$(cat $(@D)/.gbm-dir)/gbm.h $(STAGING_DIR)/usr/include/gbm.h
     
     # Create pkg-config files

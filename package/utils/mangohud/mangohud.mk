@@ -44,20 +44,25 @@ else
     MANGOHUD_CONF_OPTS += -Dwith_wayland=disabled
 endif
 
+# wrap sources cached in the dl dir
 define MANGOHUD_DWD_DEPENDENCIES
-	mkdir -p $(@D)/subprojects/packagecache
+	mkdir -p $(@D)/subprojects/packagecache $(MANGOHUD_DL_DIR)
 	for wrap_file in $(@D)/subprojects/*.wrap; do \
 		[ -f "$$wrap_file" ] || continue; \
 		if grep -q '\[wrap-file\]' "$$wrap_file"; then \
 			SRC_URL=$$(sed -n 's/^source_url *= *//p' "$$wrap_file" | tr -d '\r'); \
 			SRC_FILE=$$(sed -n 's/^source_filename *= *//p' "$$wrap_file" | tr -d '\r'); \
 			if [ -n "$$SRC_URL" ] && [ -n "$$SRC_FILE" ]; then \
-				$(HOST_DIR)/bin/curl -L -o "$(@D)/subprojects/packagecache/$$SRC_FILE" "$$SRC_URL" || exit 1; \
+				[ -f "$(MANGOHUD_DL_DIR)/$$SRC_FILE" ] || { $(HOST_DIR)/bin/curl -fL -o "$(MANGOHUD_DL_DIR)/$$SRC_FILE.tmp" "$$SRC_URL" \
+					&& mv "$(MANGOHUD_DL_DIR)/$$SRC_FILE.tmp" "$(MANGOHUD_DL_DIR)/$$SRC_FILE"; } || exit 1; \
+				cp "$(MANGOHUD_DL_DIR)/$$SRC_FILE" $(@D)/subprojects/packagecache/; \
 			fi; \
 			PATCH_URL=$$(sed -n 's/^patch_url *= *//p' "$$wrap_file" | tr -d '\r'); \
 			PATCH_FILE=$$(sed -n 's/^patch_filename *= *//p' "$$wrap_file" | tr -d '\r'); \
 			if [ -n "$$PATCH_URL" ] && [ -n "$$PATCH_FILE" ]; then \
-				$(HOST_DIR)/bin/curl -L -o "$(@D)/subprojects/packagecache/$$PATCH_FILE" "$$PATCH_URL" || exit 1; \
+				[ -f "$(MANGOHUD_DL_DIR)/$$PATCH_FILE" ] || { $(HOST_DIR)/bin/curl -fL -o "$(MANGOHUD_DL_DIR)/$$PATCH_FILE.tmp" "$$PATCH_URL" \
+					&& mv "$(MANGOHUD_DL_DIR)/$$PATCH_FILE.tmp" "$(MANGOHUD_DL_DIR)/$$PATCH_FILE"; } || exit 1; \
+				cp "$(MANGOHUD_DL_DIR)/$$PATCH_FILE" $(@D)/subprojects/packagecache/; \
 			fi; \
 		fi; \
 	done

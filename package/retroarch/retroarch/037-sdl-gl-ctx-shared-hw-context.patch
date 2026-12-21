@@ -1,0 +1,61 @@
+--- a/gfx/drivers_context/sdl_gl_ctx.c
++++ b/gfx/drivers_context/sdl_gl_ctx.c
+@@ -42,6 +42,7 @@
+ #ifdef HAVE_SDL2
+    SDL_Window    *win;
+    SDL_GLContext  ctx;
++   SDL_GLContext  hw_ctx;
+ #else
+    SDL_Surface *win;
+ #endif
+@@ -64,13 +65,16 @@
+       return;
+ 
+ #ifdef HAVE_SDL2
++   if (sdl->hw_ctx)
++      SDL_GL_DeleteContext(sdl->hw_ctx);
+    if (sdl->ctx)
+       SDL_GL_DeleteContext(sdl->ctx);
+ 
+    if (sdl->win)
+       SDL_DestroyWindow(sdl->win);
+ 
+-   sdl->ctx = NULL;
++   sdl->ctx    = NULL;
++   sdl->hw_ctx = NULL;
+ #else
+    if (sdl->win)
+       SDL_FreeSurface(sdl->win);
+@@ -256,6 +260,11 @@
+    {
+       if (!(sdl->ctx = SDL_GL_CreateContext(sdl->win)))
+          goto error;
++      /* The core's own context for RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT */
++      SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
++      sdl->hw_ctx = SDL_GL_CreateContext(sdl->win);
++      SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
++      SDL_GL_MakeCurrent(sdl->win, sdl->ctx);
+    }
+ #endif
+ 
+@@ -432,12 +441,14 @@
+ static bool sdl_ctx_suppress_screensaver(void *data, bool enable) { return false; }
+ static void sdl_ctx_set_flags(void *data, uint32_t flags) { }
+ 
+-/* SDL exposes a single GL context, so there is no separate core context to
+- * bind: a core that asked for a shared context is already running in this
+- * one.  gl2/gl3 call bind_hw_render unconditionally once a core sets
+- * RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT, so this stub keeps those calls
+- * from jumping through a NULL pointer. */
+-static void sdl_ctx_bind_hw_render(void *data, bool enable) { }
++static void sdl_ctx_bind_hw_render(void *data, bool enable)
++{
++   gfx_ctx_sdl_data_t *sdl = (gfx_ctx_sdl_data_t*)data;
++#ifdef HAVE_SDL2
++   if (sdl && sdl->win && sdl->hw_ctx)
++      SDL_GL_MakeCurrent(sdl->win, enable ? sdl->hw_ctx : sdl->ctx);
++#endif
++}
+ 
+ const gfx_ctx_driver_t gfx_ctx_sdl_gl =
+ {
