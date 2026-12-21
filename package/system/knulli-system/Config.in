@@ -443,8 +443,9 @@ config BR2_PACKAGE_KNULLI_SYSTEM
 	select BR2_PACKAGE_KNULLI_CAPTURE			if BR2_aarch64 # knulli-screenshot/knulli-record (DRM capture)
 	select BR2_PACKAGE_KNULLI_SETTINGS			# knulli-settings-get/set
 	select BR2_PACKAGE_KNULLI_OVERLAY			# status overlay (volume, brightness, battery, bezels)
-	select BR2_PACKAGE_BATTERYPLUS			# battery percentage daemon (S21batteryplus-daemon)
-	select BR2_PACKAGE_KNULLI_RUMBLE			# rumble notification utility (/usr/bin/ff-rumble)
+	select BR2_PACKAGE_BATTERYPLUS				# battery percentage daemon (S21batteryplus-daemon)
+	select BR2_PACKAGE_IDLEWATCHER				# input activity daemon (S96idlewatcher-daemon)
+	select BR2_PACKAGE_KNULLI_RUMBLE			# rumble notification utility (/usr/bin/knulli-rumble)
 	select BR2_PACKAGE_KNULLI_AUDIO			if !BR2_PACKAGE_KNULLI_AUDIO_ALSA # batocera audio-pipewire
 	select BR2_PACKAGE_KNULLI_AUDIO_ALSA			if BR2_PACKAGE_BATOCERA_TARGET_BCM2835 || BR2_PACKAGE_BATOCERA_TARGET_SUNXI_R16 || BR2_PACKAGE_BATOCERA_TARGET_ATM7039 || BR2_PACKAGE_BATOCERA_TARGET_SUNXI_R16# batocera audio-alsa
 	select BR2_PACKAGE_KNULLI_BLUETOOTH			if !BR2_PACKAGE_BATOCERA_TARGET_SUNXI_R16 && !BR2_PACKAGE_BATOCERA_TARGET_ATM7039 # batocera bluetooth

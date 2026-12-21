@@ -13,11 +13,16 @@ define BATTERYPLUS_BUILD_CMDS
 	$(TARGET_CXX) \
 		$(TARGET_CXXFLAGS) \
 		-std=gnu++20 \
+		-O3 \
+		-pipe \
+		-ffunction-sections \
+		-fdata-sections \
 		-Wall \
 		-Wextra \
 		-Wpedantic \
 		$(@D)/BatteryPlus/batteryplus.cpp \
 		$(TARGET_LDFLAGS) \
+		-Wl,--gc-sections \
 		-o $(@D)/batteryplus
 endef
 
