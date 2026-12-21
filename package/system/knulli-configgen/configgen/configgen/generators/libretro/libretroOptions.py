@@ -1227,6 +1227,12 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('mupen64plus-astick-sensitivity', '"100"')
 
+    if (system.config['core'] == 'arq_n64'):
+        # the gl/vulkan renderer follows the backend; cpu/gpu are left alone
+        if coreSettings.config.get('DEFAULT', 'arq_n64_renderer', fallback='"gl"') in ('"gl"', '"vulkan"'):
+            vulkan = system.isOptSet('gfxbackend') and system.config['gfxbackend'] == "vulkan"
+            coreSettings.save('arq_n64_renderer', '"vulkan"' if vulkan else '"gl"')
+
     if (system.config['core'] == 'parallel_n64'):
         coreSettings.save('parallel-n64-64dd-hardware', '"disabled"')
         coreSettings.save('parallel-n64-boot-device',   '"Default"')

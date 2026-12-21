@@ -1,0 +1,213 @@
+arq_n64: shaders without the constructs PowerVR's compiler crashes on
+
+PowerVR Rogue's compiler (libusc) segfaults on runtime-indexed const
+tables (draw.frag bayer/magic, zBase/zShift, rcpTable; rdp.comp
+ditherMatrix, perspectiveTable; vi.comp around) and, in Vulkan, on
+the blendAlphaIn and alphaIn select chains. Packed, computed or
+dot-product forms give the same results.
+
+--- a/src/shaders/draw.frag
++++ b/src/shaders/draw.frag
+@@ -148,18 +148,11 @@
+ 
+ // The RDP's divide (rdp.c texCoords). It normalizes w's top 15 bits, looks up the reciprocal in a
+ // table, and saturates products that fall outside 16 bits.
+-const ivec2 rcpTable[64] = ivec2[64](
+-	ivec2(0x4000, -1008), ivec2(0x3f04, -976), ivec2(0x3e10, -952), ivec2(0x3d22, -920), ivec2(0x3c3c, -892), ivec2(0x3b5d, -872),
+-	ivec2(0x3a83, -840), ivec2(0x39b1, -820), ivec2(0x38e4, -800), ivec2(0x381c, -776), ivec2(0x375a, -756), ivec2(0x369d, -736),
+-	ivec2(0x35e5, -716), ivec2(0x3532, -700), ivec2(0x3483, -680), ivec2(0x33d9, -664), ivec2(0x3333, -648), ivec2(0x3291, -628),
+-	ivec2(0x31f4, -620), ivec2(0x3159, -600), ivec2(0x30c3, -588), ivec2(0x3030, -572), ivec2(0x2fa1, -560), ivec2(0x2f15, -548),
+-	ivec2(0x2e8c, -536), ivec2(0x2e06, -524), ivec2(0x2d83, -512), ivec2(0x2d03, -500), ivec2(0x2c86, -492), ivec2(0x2c0b, -480),
+-	ivec2(0x2b93, -468), ivec2(0x2b1e, -460), ivec2(0x2aab, -452), ivec2(0x2a3a, -440), ivec2(0x29cc, -432), ivec2(0x2960, -424),
+-	ivec2(0x28f6, -416), ivec2(0x288e, -408), ivec2(0x2828, -400), ivec2(0x27c4, -392), ivec2(0x2762, -384), ivec2(0x2702, -376),
+-	ivec2(0x26a4, -368), ivec2(0x2648, -364), ivec2(0x25ed, -356), ivec2(0x2594, -348), ivec2(0x253d, -344), ivec2(0x24e7, -340),
+-	ivec2(0x2492, -332), ivec2(0x243f, -324), ivec2(0x23ee, -320), ivec2(0x239e, -316), ivec2(0x234f, -308), ivec2(0x2302, -304),
+-	ivec2(0x22b6, -296), ivec2(0x226c, -296), ivec2(0x2222, -288), ivec2(0x21da, -284), ivec2(0x2193, -280), ivec2(0x214d, -276),
+-	ivec2(0x2108, -268), ivec2(0x20c5, -268), ivec2(0x2082, -260), ivec2(0x2041, -260));
++// The divide's reciprocal table (rcp, -slope << 16), picked without indexing (see bayer)
++ivec2 rcpTable(int i) {
++	uint e = (i < 32 ? (i < 16 ? (i < 8 ? (i < 4 ? (i < 2 ? (i < 1 ? 0x3f04000u : 0x3d03f04u) : (i < 3 ? 0x3b83e10u : 0x3983d22u)) : (i < 6 ? (i < 5 ? 0x37c3c3cu : 0x3683b5du) : (i < 7 ? 0x3483a83u : 0x33439b1u))) : (i < 12 ? (i < 10 ? (i < 9 ? 0x32038e4u : 0x308381cu) : (i < 11 ? 0x2f4375au : 0x2e0369du)) : (i < 14 ? (i < 13 ? 0x2cc35e5u : 0x2bc3532u) : (i < 15 ? 0x2a83483u : 0x29833d9u)))) : (i < 24 ? (i < 20 ? (i < 18 ? (i < 17 ? 0x2883333u : 0x2743291u) : (i < 19 ? 0x26c31f4u : 0x2583159u)) : (i < 22 ? (i < 21 ? 0x24c30c3u : 0x23c3030u) : (i < 23 ? 0x2302fa1u : 0x2242f15u))) : (i < 28 ? (i < 26 ? (i < 25 ? 0x2182e8cu : 0x20c2e06u) : (i < 27 ? 0x2002d83u : 0x1f42d03u)) : (i < 30 ? (i < 29 ? 0x1ec2c86u : 0x1e02c0bu) : (i < 31 ? 0x1d42b93u : 0x1cc2b1eu))))) : (i < 48 ? (i < 40 ? (i < 36 ? (i < 34 ? (i < 33 ? 0x1c42aabu : 0x1b82a3au) : (i < 35 ? 0x1b029ccu : 0x1a82960u)) : (i < 38 ? (i < 37 ? 0x1a028f6u : 0x198288eu) : (i < 39 ? 0x1902828u : 0x18827c4u))) : (i < 44 ? (i < 42 ? (i < 41 ? 0x1802762u : 0x1782702u) : (i < 43 ? 0x17026a4u : 0x16c2648u)) : (i < 46 ? (i < 45 ? 0x16425edu : 0x15c2594u) : (i < 47 ? 0x158253du : 0x15424e7u)))) : (i < 56 ? (i < 52 ? (i < 50 ? (i < 49 ? 0x14c2492u : 0x144243fu) : (i < 51 ? 0x14023eeu : 0x13c239eu)) : (i < 54 ? (i < 53 ? 0x134234fu : 0x1302302u) : (i < 55 ? 0x12822b6u : 0x128226cu))) : (i < 60 ? (i < 58 ? (i < 57 ? 0x1202222u : 0x11c21dau) : (i < 59 ? 0x1182193u : 0x114214du)) : (i < 62 ? (i < 61 ? 0x10c2108u : 0x10c20c5u) : (i < 63 ? 0x1042082u : 0x1042041u))))));
++	return ivec2(int(e & 0xFFFFu), -int(e >> 16));
++}
+ int rdpDivide(int st, int w, bool carry, int shift, int rcp) {
+ 	if (carry) return 0x7FFF;
+ 	int prod = int(uint(st) * uint(rcp));
+@@ -182,7 +175,7 @@
+ 		// findMSB would do, but GLSL ES 3.00 and GL 3.30, which gfx's GL backend targets, don't have it.
+ 		int shift = min(14 - ((floatBitsToInt(float(w)) >> 23) - 127), 14);
+ 		int norm = (w << shift) & 0x3FFF;
+-		ivec2 e = rcpTable[norm >> 8];
++		ivec2 e = rcpTable(norm >> 8);
+ 		int rcp = ((e.y * (norm & 0xFF)) >> 10) + e.x;
+ 		s = rdpDivide(int(floor(top.x * 32.0 + 0.01)), w, carry, shift, rcp);
+ 		tt = rdpDivide(int(floor(top.y * 32.0 + 0.01)), w, carry, shift, rcp);
+@@ -272,8 +265,10 @@
+ vec4 combined, tex0, tex1, shade;
+ vec3 mem;
+ float lodFrac;
+-const int bayer[16] = int[16](0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2);
+-const int magic[16] = int[16](0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0);
++// PowerVR Rogue's compiler crashes on runtime-indexed int tables: the matrices as packed 3-bit entries
++// bayer: 0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2; magic: 0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0
++int bayer(int i) { return int(((i < 8 ? 3426912u : 5897403u) >> uint(3 * (i & 7))) & 7u); }
++int magic(int i) { return int(((i < 8 ? 7687792u : 1636523u) >> uint(3 * (i & 7))) & 7u); }
+ 
+ // Fetches a level's texel. It branches because the GPU can't pick a sampler by a number worked out per
+ // pixel.
+@@ -322,14 +317,10 @@
+ 	if (which == 1 && sel == 7) return vec3(u.k.x);
+ 	return (which == 0 || which == 3) && sel == 6 ? vec3(1.0) : vec3(0.0);
+ }
++// A dot product, not a select chain, for PowerVR Rogue's compiler (Shader Accuracy Fast)
+ float alphaIn(int sel, bool multiplier) {
+-	if (sel == 0) return multiplier ? lodFrac : combined.a;
+-	if (sel == 1) return tex0.a;
+-	if (sel == 2) return tex1.a;
+-	if (sel == 3) return u.prim.a;
+-	if (sel == 4) return shade.a;
+-	if (sel == 5) return u.env.a;
+-	return sel == 6 ? (multiplier ? u.primLod : 1.0) : 0.0;
++	vec4 lo = vec4(multiplier ? lodFrac : combined.a, tex0.a, tex1.a, u.prim.a), hi = vec4(shade.a, u.env.a, multiplier ? u.primLod : 1.0, 0.0);
++	return dot(lo, vec4(equal(ivec4(sel), ivec4(0, 1, 2, 3)))) + dot(hi, vec4(equal(ivec4(sel), ivec4(4, 5, 6, 7))));
+ }
+ // An input as the combiner's integer: 0-255, with 256 for one. After the first of two cycles, COMBINED
+ // is read as its 9 bits.
+@@ -369,7 +360,8 @@
+ // memory, the blend color or fog, and without FETCH the pixel stands in for memory. A picks the pixel
+ // alpha, fog alpha, shade alpha or 0.
+ vec3 blendColorIn(int sel) { sel &= 3; return sel < 2 ? combined.rgb : sel == 2 ? u.blend.rgb : u.fog.rgb; }
+-float blendAlphaIn(int sel) { sel &= 3; return sel == 0 ? combined.a : sel == 1 ? u.fog.a : sel == 2 ? shade.a : 0.0; }
++// A dot product, not a select: PowerVR Rogue's compiler crashes on the select chain
++float blendAlphaIn(int sel) { return dot(vec4(combined.a, u.fog.a, shade.a, 0.0), vec4(equal(ivec4(sel & 3), ivec4(0, 1, 2, 3)))); }
+ vec3 fetchColorIn(int sel) { sel &= 3; return sel == 0 ? combined.rgb : sel == 1 ? mem : sel == 2 ? u.blend.rgb : u.fog.rgb; }
+ // Works out the blender's factors the way the RDP does, from alpha a scaled by keep. P gets a's top 5
+ // bits (fa) and M gets B's top 5 bits plus one (fb1), both over 32, with memory alpha taken as 1. If A
+@@ -407,7 +399,7 @@
+ 	}
+ 	ivec2 px = rdpPixel();
+ 	int i = (px.y & 3) * 4 + (px.x & 3);
+-	return ivec3((modes & 64u) != 0u ? bayer[i] : magic[i]);
++	return ivec3((modes & 64u) != 0u ? bayer(i) : magic(i));
+ }
+ // rdp.c's dither. A channel whose low 3 bits are above the matrix value rounds up. A 16-bit image only
+ // keeps 5 bits, as the RDP's image would read back.
+@@ -458,11 +450,12 @@
+ // The depth image's words (rdp.c zCompress and zDecompress): 18 bits of depth kept as a 3-bit exponent and
+ // an 11-bit mantissa from bit 2. The low 2 bits and the 2 hidden bits (here bits 16-17) hold the depth
+ // slope's code.
+-const int zShift[8] = int[8](6, 5, 4, 3, 2, 1, 0, 0);
+-const int zBase[8] = int[8](0, 0x20000, 0x30000, 0x38000, 0x3C000, 0x3E000, 0x3F000, 0x3F800);
++// zShift 6, 5, 4, 3, 2, 1, 0, 0 and zBase 0, 0x20000, 0x30000, ... 0x3F800, computed (see bayer)
++int zShift(int e) { return max(6 - e, 0); }
++int zBase(int e) { return 0x40000 - (0x40000 >> e); }
+ int zDecompress(int v) {
+ 	int e = (v >> 13) & 7;
+-	return zBase[e] + (((v >> 2) & 0x7FF) << zShift[e]);
++	return zBase(e) + (((v >> 2) & 0x7FF) << zShift(e));
+ }
+ // The highest set bit of v, from 1 up to 2^24, where a float holds it exactly (GLSL ES 3.00 has no findMSB).
+ int topBit(int v) { return (floatBitsToInt(float(v)) >> 23) - 127; }
+@@ -470,7 +463,7 @@
+ 	// The exponent counts the depth's top bits that are set, up to 7.
+ 	int clear = (~z >> 11) & 0x7F;
+ 	int e = clear == 0 ? 7 : 6 - topBit(clear);
+-	return ((e << 11) | (((z - zBase[e]) >> zShift[e]) & 0x7FF)) << 2;
++	return ((e << 11) | (((z - zBase(e)) >> zShift(e)) & 0x7FF)) << 2;
+ }
+ int dzEncode(int v) {
+ 	return ((v & 0xFF00) != 0 ? 8 : 0) | ((v & 0xF0F0) != 0 ? 4 : 0) | ((v & 0xCCCC) != 0 ? 2 : 0) | ((v & 0xAAAA) != 0 ? 1 : 0);
+@@ -662,7 +655,7 @@
+ 		if (alphaDither() != 3u && !SIMPLE) {
+ 			ivec2 ap = rdpPixel();
+ 			int rgbMode = (modes & 0x80000000u) != 0u ? 2 : (modes & 32u) != 0u ? ((modes & 64u) != 0u ? 1 : 0) : 3;
+-			int i = (ap.y & 3) * 4 + (ap.x & 3), mv = rgbMode == 1 || rgbMode == 3 ? bayer[i] : magic[i];
++			int i = (ap.y & 3) * 4 + (ap.x & 3), mv = rgbMode == 1 || rgbMode == 3 ? bayer(i) : magic(i);
+ 			ad = alphaDither() == 2u ? int(pixelNoise(5u) & 7u) : alphaDither() == 1u ? ~mv & 7 : mv;
+ 		}
+ 		// Alpha with 255 counted as 256. Coverage times alpha scales the coverage, and alpha as coverage
+@@ -784,7 +777,7 @@
+ 			// pixel's alpha and the shade's alpha.
+ 			ivec2 ap = rdpPixel();
+ 			int rgbMode = (modes & 0x80000000u) != 0u ? 2 : (modes & 32u) != 0u ? ((modes & 64u) != 0u ? 1 : 0) : 3;
+-			int i = (ap.y & 3) * 4 + (ap.x & 3), mv = rgbMode == 1 || rgbMode == 3 ? bayer[i] : magic[i];
++			int i = (ap.y & 3) * 4 + (ap.x & 3), mv = rgbMode == 1 || rgbMode == 3 ? bayer(i) : magic(i);
+ 			int ad = alphaDither() == 2u ? int(pixelNoise(5u) & 7u) : alphaDither() == 1u ? ~mv & 7 : mv;
+ 			combined.a = min(floor(combined.a * 255.0 + 0.5) + float(ad), 255.0) / 255.0;
+ 			shade.a = min(floor(shade.a * 255.0 + 0.5) + float(ad), 255.0) / 255.0;
+--- a/src/shaders/rdp.comp
++++ b/src/shaders/rdp.comp
+@@ -747,18 +747,23 @@
+ }
+ 
+ // The magic square and Bayer dither matrices (paraLLEl-RDP's dither.h, MIT).
+-const int ditherMatrix[32] = int[32](0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0, 0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2);
++// PowerVR Rogue's compiler crashes on runtime-indexed int tables: the matrices as packed 3-bit entries
++// 0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0, 0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2
++int ditherMatrix(int i) {
++	uint w = i < 16 ? (i < 8 ? 7687792u : 1636523u) : (i < 24 ? 3426912u : 5897403u);
++	return int((w >> uint(3 * (i & 7))) & 7u);
++}
+ 
+ void ditherAt(int x, int y, out int rgb, out int alpha) {
+ 	int modeRgb = int(omHi >> 6) & 3, modeAlpha = int(omHi >> 4) & 3;
+ 	int i = (y & 3) * 4 + (x & 3);
+-	rgb = modeRgb < 2 ? ditherMatrix[modeRgb * 16 + i] * 0x49 : modeRgb == 2 ? pixelNoise(x, y, 4u) & 0x1FF : 0;
++	rgb = modeRgb < 2 ? ditherMatrix(modeRgb * 16 + i) * 0x49 : modeRgb == 2 ? pixelNoise(x, y, 4u) & 0x1FF : 0;
+ 	if (modeAlpha == 3) {
+ 		alpha = 0;
+ 	} else if (modeAlpha == 2) {
+ 		alpha = pixelNoise(x, y, 5u) & 7;
+ 	} else {
+-		alpha = modeRgb >= 2 ? ditherMatrix[(modeRgb & 1) * 16 + i] : rgb & 7;
++		alpha = modeRgb >= 2 ? ditherMatrix((modeRgb & 1) * 16 + i) : rgb & 7;
+ 		alpha = modeAlpha == 1 ? ~alpha & 7 : alpha;
+ 	}
+ }
+@@ -913,18 +918,11 @@
+ 	return add64(uvec2(~v.x, ~v.y), uvec2(1u, 0u));
+ }
+ 
+-const ivec2 perspectiveTable[64] = ivec2[64](
+-	ivec2(0x4000, -252 * 4), ivec2(0x3f04, -244 * 4), ivec2(0x3e10, -238 * 4), ivec2(0x3d22, -230 * 4), ivec2(0x3c3c, -223 * 4), ivec2(0x3b5d, -218 * 4),
+-	ivec2(0x3a83, -210 * 4), ivec2(0x39b1, -205 * 4), ivec2(0x38e4, -200 * 4), ivec2(0x381c, -194 * 4), ivec2(0x375a, -189 * 4), ivec2(0x369d, -184 * 4),
+-	ivec2(0x35e5, -179 * 4), ivec2(0x3532, -175 * 4), ivec2(0x3483, -170 * 4), ivec2(0x33d9, -166 * 4), ivec2(0x3333, -162 * 4), ivec2(0x3291, -157 * 4),
+-	ivec2(0x31f4, -155 * 4), ivec2(0x3159, -150 * 4), ivec2(0x30c3, -147 * 4), ivec2(0x3030, -143 * 4), ivec2(0x2fa1, -140 * 4), ivec2(0x2f15, -137 * 4),
+-	ivec2(0x2e8c, -134 * 4), ivec2(0x2e06, -131 * 4), ivec2(0x2d83, -128 * 4), ivec2(0x2d03, -125 * 4), ivec2(0x2c86, -123 * 4), ivec2(0x2c0b, -120 * 4),
+-	ivec2(0x2b93, -117 * 4), ivec2(0x2b1e, -115 * 4), ivec2(0x2aab, -113 * 4), ivec2(0x2a3a, -110 * 4), ivec2(0x29cc, -108 * 4), ivec2(0x2960, -106 * 4),
+-	ivec2(0x28f6, -104 * 4), ivec2(0x288e, -102 * 4), ivec2(0x2828, -100 * 4), ivec2(0x27c4, -98 * 4),  ivec2(0x2762, -96 * 4),  ivec2(0x2702, -94 * 4),
+-	ivec2(0x26a4, -92 * 4),  ivec2(0x2648, -91 * 4),  ivec2(0x25ed, -89 * 4),  ivec2(0x2594, -87 * 4),  ivec2(0x253d, -86 * 4),  ivec2(0x24e7, -85 * 4),
+-	ivec2(0x2492, -83 * 4),  ivec2(0x243f, -81 * 4),  ivec2(0x23ee, -80 * 4),  ivec2(0x239e, -79 * 4),  ivec2(0x234f, -77 * 4),  ivec2(0x2302, -76 * 4),
+-	ivec2(0x22b6, -74 * 4),  ivec2(0x226c, -74 * 4),  ivec2(0x2222, -72 * 4),  ivec2(0x21da, -71 * 4),  ivec2(0x2193, -70 * 4),  ivec2(0x214d, -69 * 4),
+-	ivec2(0x2108, -67 * 4),  ivec2(0x20c5, -67 * 4),  ivec2(0x2082, -65 * 4),  ivec2(0x2041, -65 * 4));
++// The divide's reciprocal table (rcp, -slope << 16), picked without indexing (see ditherMatrix)
++ivec2 perspectiveTable(int i) {
++	uint e = (i < 32 ? (i < 16 ? (i < 8 ? (i < 4 ? (i < 2 ? (i < 1 ? 0x3f04000u : 0x3d03f04u) : (i < 3 ? 0x3b83e10u : 0x3983d22u)) : (i < 6 ? (i < 5 ? 0x37c3c3cu : 0x3683b5du) : (i < 7 ? 0x3483a83u : 0x33439b1u))) : (i < 12 ? (i < 10 ? (i < 9 ? 0x32038e4u : 0x308381cu) : (i < 11 ? 0x2f4375au : 0x2e0369du)) : (i < 14 ? (i < 13 ? 0x2cc35e5u : 0x2bc3532u) : (i < 15 ? 0x2a83483u : 0x29833d9u)))) : (i < 24 ? (i < 20 ? (i < 18 ? (i < 17 ? 0x2883333u : 0x2743291u) : (i < 19 ? 0x26c31f4u : 0x2583159u)) : (i < 22 ? (i < 21 ? 0x24c30c3u : 0x23c3030u) : (i < 23 ? 0x2302fa1u : 0x2242f15u))) : (i < 28 ? (i < 26 ? (i < 25 ? 0x2182e8cu : 0x20c2e06u) : (i < 27 ? 0x2002d83u : 0x1f42d03u)) : (i < 30 ? (i < 29 ? 0x1ec2c86u : 0x1e02c0bu) : (i < 31 ? 0x1d42b93u : 0x1cc2b1eu))))) : (i < 48 ? (i < 40 ? (i < 36 ? (i < 34 ? (i < 33 ? 0x1c42aabu : 0x1b82a3au) : (i < 35 ? 0x1b029ccu : 0x1a82960u)) : (i < 38 ? (i < 37 ? 0x1a028f6u : 0x198288eu) : (i < 39 ? 0x1902828u : 0x18827c4u))) : (i < 44 ? (i < 42 ? (i < 41 ? 0x1802762u : 0x1782702u) : (i < 43 ? 0x17026a4u : 0x16c2648u)) : (i < 46 ? (i < 45 ? 0x16425edu : 0x15c2594u) : (i < 47 ? 0x158253du : 0x15424e7u)))) : (i < 56 ? (i < 52 ? (i < 50 ? (i < 49 ? 0x14c2492u : 0x144243fu) : (i < 51 ? 0x14023eeu : 0x13c239eu)) : (i < 54 ? (i < 53 ? 0x134234fu : 0x1302302u) : (i < 55 ? 0x12822b6u : 0x128226cu))) : (i < 60 ? (i < 58 ? (i < 57 ? 0x1202222u : 0x11c21dau) : (i < 59 ? 0x1182193u : 0x114214du)) : (i < 62 ? (i < 61 ? 0x10c2108u : 0x10c20c5u) : (i < 63 ? 0x1042082u : 0x1042041u))))));
++	return ivec2(int(e & 0xFFFFu), -int(e >> 16));
++}
+ 
+ // rdp.c texCoords. Takes the top 16 bits of s and t and, with perspective, multiplies them by w's
+ // reciprocal from a table.
+@@ -936,7 +934,7 @@
+ 		w &= 0x7FFF;
+ 		int shift = min(14 - findMSB(w), 14);
+ 		int norm = (w << shift) & 0x3FFF;
+-		ivec2 e = perspectiveTable[norm >> 8];
++		ivec2 e = perspectiveTable(norm >> 8);
+ 		int rcp = ((e.y * (norm & 0xFF)) >> 10) + e.x;
+ 		int mask = ((1 << 30) - 1) & -((1 << 29) >> shift);
+ 		for (int i = 0; i < 2; ++i) {
+--- a/src/shaders/vi.comp
++++ b/src/shaders/vi.comp
+@@ -93,9 +93,10 @@
+ 	// largest value if the pixel has it, else the second largest (repeats count). The low end works the
+ 	// same way with the smallest.
+ 	ivec3 hi1 = c.rgb, hi2 = ivec3(-1), lo1 = c.rgb, lo2 = ivec3(256);
+-	const ivec2 around[6] = ivec2[6](ivec2(-1, -1), ivec2(1, -1), ivec2(-2, 0), ivec2(2, 0), ivec2(-1, 1), ivec2(1, 1));
++	// (-1, -1), (1, -1), (-2, 0), (2, 0), (-1, 1), (1, 1), computed: PowerVR crashes on indexed tables
+ 	for (int k = 0; k < 6; ++k) {
+-		ivec4 o = nearPixel(x + around[k].x, y + around[k].y);
++		ivec2 a = ivec2(((k & 1) * 2 - 1) * (k == 2 || k == 3 ? 2 : 1), k / 2 - 1);
++		ivec4 o = nearPixel(x + a.x, y + a.y);
+ 		if (o.w == 7) {
+ 			hi2 = max(hi2, min(hi1, o.rgb));
+ 			hi1 = max(hi1, o.rgb);
