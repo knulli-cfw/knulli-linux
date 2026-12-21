@@ -88,6 +88,19 @@ cp "${BINARIES_DIR}"/sun50i-a133-*.dtb "${BOOT}/dtb/"					|| exit 1
 	done
 } > "${BOOT}/extlinux/extlinux.conf"							|| exit 1
 
+# installer artifacts on the FAT: knulli-install-internal (S09 rcS trigger)
+# reads boot0.img + the boot package from /boot/install/, and the `auto`
+# marker enables the first-boot internal install.  Same artifacts genimage
+# writes to the raw areas above.  Board gate + recovery rule: see the script's
+# header (TrimUI Brick family only; auto-install requires a verified vendor
+# rescue card per device).  Delete /boot/install/auto from an image to keep
+# it install-free (dev/test images).
+INST="${BATOCERA_BINARIES_DIR}/boot/install"
+mkdir -p "${INST}"								|| exit 1
+cp "${BINARIES_DIR}/a133-boot-packages/boot0.img" "${INST}/boot0.img"		|| exit 1
+cp "${BINARIES_DIR}/a133-boot-packages/a133_boot_package.fex" "${INST}/a133_boot_package.fex" || exit 1
+touch "${INST}/auto"								|| exit 1
+
 touch "${BATOCERA_BINARIES_DIR}/boot/boot/autoresize"
 
 exit 0

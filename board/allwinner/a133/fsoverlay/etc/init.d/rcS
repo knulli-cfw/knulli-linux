@@ -55,7 +55,7 @@ for i in /etc/init.d/S??* ; do
             ;;
         *)
             case "$i" in
-                *S00bootcustom | *S01dbus | *S02resize | *S03modules | *S04populate | *S05udev | *S06modprobe | *S11share | *S12populateshare) # Don't run these in background
+                *S00bootcustom | *S01dbus | *S02resize | *S03modules | *S04populate | *S05udev | *S06modprobe | *S09install-internal | *S11share | *S12populateshare) # Don't run these in background
                     $i start
                     ;;
                 *)

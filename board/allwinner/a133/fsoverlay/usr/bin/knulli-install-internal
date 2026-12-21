@@ -1,0 +1,675 @@
+#!/bin/bash
+#
+# install-internal.sh — install KNULLI onto the internal eMMC of an Allwinner
+# a133 handheld (TrimUI Brick family), running from a KNULLI SD card.
+#
+# File-copy architecture (no full-image dd): the running card's /boot FAT
+# contents ARE the system, so the installer creates the eMMC layout, formats
+# it, and copies /boot over.  SHARE is pre-formatted (ext4, label SHARE) and
+# pre-expanded to the disk end, so S02resize is a permanent no-op afterwards.
+#
+# Layout (mirrors the SD-card image and the vendor eMMC boot chain):
+#
+#   LBA 0             protective MBR
+#   LBA 1             GPT header (entry array pinned at LBA 160)
+#   LBA 16..143       boot0.img copy A   (BROM may read either copy)
+#   LBA 160..191      GPT entry array    (pinned; S02resize re-pins each boot)
+#   LBA 256..383      boot0.img copy B   (vendor eMMCs carry boot0 at both)
+#   LBA 32800..       a133_boot_package.fex (U-Boot + monitor + scp + dtb)
+#   LBA 73728..       FAT32 "KNULLIINT" 3 GiB (name boot-resource, attr 0x4)
+#   ..last usable     ext4 "SHARE"          (name userdata, to disk end)
+#   last LBAs         backup GPT
+#
+# Boot chain (verified against the U-Boot source tree and the vendor eMMC):
+#   BROM -> boot0 (user area) -> U-Boot @LBA32800 -> legacy sunxi_mmc_init(2)
+#   (DT status of sdc2 is irrelevant to U-Boot's mmc stack) -> compiled-in
+#   bootcmd scans "mmc dev 0" then "mmc dev 2" -> part list -bootable needs
+#   GPT attribute 0x4 (legacy_bios_bootable) on p1 -> sysboot mmc 2:1 ->
+#   /extlinux/extlinux.conf -> kernel "label=KNULLIINT" -> sdc2-enabled DTB ->
+#   Linux sees the eMMC as a block device.
+#
+# Sources (from /boot/install/): boot0.img, a133_boot_package.fex — the same
+# artifacts the card image was built from (a133-boot-packages/).
+#
+# The eMMC FAT carries label KNULLIINT (not KNULLI like the card's FAT): the
+# copied extlinux.conf gets its root= rewritten to label=KNULLIINT, so a data
+# card that happens to carry label KNULLI can never shadow the internal boot
+# volume.  A static /install-done marker on the eMMC FAT records a completed
+# install; the S09 rcS trigger and the hide-internal logic key off it.
+# Conversely, /boot/install/declined on the CARD's FAT — written by
+# knulli-installui when the user cancels the confirm screen — makes S09 skip
+# the install on all later boots (a cancel is never overridden); delete it to
+# reset.
+#
+# Recovery rule: a device is only eligible for --auto internal install once a
+# verified vendor rescue-card path exists for it.  TrimUI Brick / Brick Pro:
+# recovery proven 2026-12-16 (stock card fully reflashes the eMMC and powers
+# off; no UART needed).  TrimUI Smart Pro: deferred until its recovery image
+# is confirmed.
+#
+# Power gate: pre-flight refuses to start unless the battery is >= 50% or
+# external power is connected (a charging/full battery counts as powered);
+# a power loss mid-repartition can leave the eMMC unusable.  Applies to
+# every mode including --dry-run; no override by design.
+#
+# Usage:
+#   install-internal.sh [--yes] [--auto] [--dry-run] [--target=DEV] [--keep-running]
+#
+#   --yes          do not prompt (for knulli-installui)
+#   --auto         unattended rcS mode: no power-off at the end (the caller
+#                  owns power management) and a different final message
+#   --dry-run      detect + plan only, write nothing
+#   --target=DEV   skip auto-detection, use this disk (size checks still apply)
+#   --keep-running do not power off at the end (the UI reboots/powers off itself)
+#
+# Output protocol (parsed by knulli-installui):
+#   == <phase>      phase header
+#   @ <pct> <desc>  fine-grained progress: pct = overall 0-100, desc = status
+#   [PASS] <desc>   check passed          [FAIL] <desc>  check failed
+#   FATAL <msg>     unrecoverable error
+# Exit: 0 = installed and verified, 1 = failed (disk may be in a mixed state;
+# re-running the installer, or booting from a rescue card, recovers).
+
+set -u
+
+# ------------------------------------------------------------------ layout --
+LBA_BOOT0_A=16          # boot0 copy A: 16..143   (64 KiB)
+LBA_BOOT0_B=256         # boot0 copy B: 256..383  (vendor parity)
+LBA_GPTENT=160          # GPT entry array (pinned, like the card image)
+LBA_BOOTPKG=32800       # boot_package.fex (genimage: 16793600 bytes)
+LBA_FAT=73728           # boot-resource (genimage: 37748736 bytes)
+FAT_SECTORS=6291456     # 3 GiB of FAT (user decision 2026-12-15)
+LBA_SHARE=$((LBA_FAT + FAT_SECTORS))   # 6365184; p2 runs to last usable
+BOOT0_BYTES=65536                       # 128 sectors
+PKG_MAX_BYTES=20971520                  # zone 32800..73727 = 40928 sectors
+MIN_TARGET_SECTORS=$((LBA_FAT + FAT_SECTORS + 2097152))  # + 1 GiB SHARE
+MAX_TARGET_SECTORS=33554432             # 16 GiB
+
+BOOT0_SRC=/boot/install/boot0.img
+PKG_SRC=/boot/install/a133_boot_package.fex
+SRC=/boot
+WORK=/tmp/knulli-internal-install
+MNT_FAT=$WORK/fat
+MNT_SHARE=$WORK/share
+
+# ------------------------------------------------------------------- state --
+YES=0 AUTO=0 DRYRUN=0 KEEP_RUNNING=0 TGT=""
+PASS=0 FAIL=0
+
+pass() { PASS=$((PASS + 1)); echo "[PASS] $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "[FAIL] $1"; }
+fatal() { echo "FATAL $1"; exit 1; }
+note() { echo "  $1"; }
+
+# ---- fine-grained progress ("@ <pct> <detail>" lines) ------------------
+# The UI bar is driven by these: pct is the OVERALL 0-100.  The phase table
+# mirrors knulli-installui's dry_phases (same 10 phases, same weights --
+# copying dominates, so that is where granularity matters).  phase() wraps
+# every "== " header (emits it + a phase-start @ marker); prog() reports a
+# 0-100 fraction within the current phase.  Old UIs ignore @ lines (plain
+# log lines); a new UI falls back to pass-count progress if none arrive.
+PH_BASE="0 4 9 13 18 21 72 84 88 97"
+PH_END="4 9 13 18 21 72 84 88 97 100"
+PH_I=0
+CUR_BASE=0
+CUR_END=100
+
+phase() {
+	t=$1
+	PH_I=$((PH_I + 1))
+	echo "== $t"
+	n=1
+	CUR_BASE=100
+	for b in $PH_BASE; do
+		[ "$n" -eq "$PH_I" ] && CUR_BASE=$b
+		n=$((n + 1))
+	done
+	n=1
+	CUR_END=100
+	for b in $PH_END; do
+		[ "$n" -eq "$PH_I" ] && CUR_END=$b
+		n=$((n + 1))
+	done
+	echo "@ $CUR_BASE $t"
+}
+
+prog() {
+	p=$((CUR_BASE + (CUR_END - CUR_BASE) * $1 / 100))
+	[ "$p" -gt 100 ] && p=100
+	echo "@ $p $2"
+}
+
+cleanup() {
+	umount "$MNT_FAT" 2>/dev/null
+	umount "$MNT_SHARE" 2>/dev/null
+	[ -d "$WORK" ] && rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# ------------------------------------------------------------ arg parsing --
+for a in "$@"; do
+	case "$a" in
+	--yes) YES=1 ;;
+	--auto) AUTO=1 ;;
+	--dry-run) DRYRUN=1 ;;
+	--keep-running) KEEP_RUNNING=1 ;;
+	--target=*) TGT="${a#--target=}" ;;
+	*.img.gz | *.img) note "note: ignoring legacy image argument '$a'" ;;
+	*) fatal "unknown argument: $a" ;;
+	esac
+done
+
+# ------------------------------------------------------------- pre-flight --
+phase "Pre-flight checks"
+
+[ "$(id -u)" = "0" ] && pass "running as root" || fatal "must run as root"
+
+# board + arch: the layout constants and the recovery rule are TrimUI Brick
+# family specific; knulli.arch must say a133 and knulli.board one of the two.
+# The S09 rcS trigger gates on the same board list.
+BOARD=$(cat /boot/boot/knulli.board 2>/dev/null)
+ARCH=$(cat /usr/share/knulli/knulli.arch 2>/dev/null)
+[ "$ARCH" = "a133" ] && pass "architecture is a133" \
+	|| fatal "unexpected architecture '$ARCH' (need a133)"
+case "$BOARD" in
+trimui-brick | trimui-brick-pro) pass "board is $BOARD" ;;
+*) fatal "board '$BOARD' is not trimui-brick/trimui-brick-pro — internal install not enabled for this device" ;;
+esac
+
+# power gate: proceed only with a healthy battery or external power.  A
+# power loss mid-repartition can leave the internal eMMC unusable (the
+# vendor card recovers it, but an avoidable risk is no risk).  Scanned by
+# supply TYPE, not by name: the Brick family's AXP2202 BSP driver
+# registers "axp2202-battery" (Battery: capacity + status) and
+# "axp2202-usb" (USB: online = charger/Vbus connected); the DT has no AC
+# supply.  A charging/full battery counts as powered.  If no battery
+# supply exists at all the gate cannot be enforced — warn and proceed
+# (a device that cannot read its battery must not be unable to install).
+MIN_BATT=50
+batt_cap="" batt_st="" powered=0
+for ps in /sys/class/power_supply/*/; do
+	[ -e "$ps" ] || continue
+	case "$(cat "$ps/type" 2>/dev/null)" in
+	Battery)
+		[ -n "$batt_cap" ] || batt_cap=$(cat "$ps/capacity" 2>/dev/null)
+		[ -n "$batt_st" ] || batt_st=$(cat "$ps/status" 2>/dev/null)
+		;;
+	AC | USB | Mains)
+		[ "$(cat "$ps/online" 2>/dev/null)" = "1" ] && powered=1
+		;;
+	esac
+done
+case "$batt_st" in
+Charging | Full | "Not charging") powered=1 ;;
+esac
+if [ -z "$batt_cap" ] || ! printf '%s' "$batt_cap" | grep -qE '^[0-9]+$'; then
+	note "WARNING: no readable battery capacity — cannot enforce the ${MIN_BATT}% power gate; proceeding"
+elif [ "$powered" = "1" ]; then
+	pass "external power connected (battery ${batt_cap}%)"
+elif [ "$batt_cap" -ge "$MIN_BATT" ]; then
+	pass "battery ${batt_cap}% >= ${MIN_BATT}%"
+else
+	fatal "battery ${batt_cap}% (< ${MIN_BATT}%) and no external power — connect the charger (or charge above ${MIN_BATT}%) and retry"
+fi
+
+[ -d "$SRC" ] && grep -q " $SRC " /proc/mounts && pass "/boot is mounted" \
+	|| fatal "/boot is not mounted"
+
+# payload artifacts
+[ -f "$BOOT0_SRC" ] || fatal "$BOOT0_SRC missing"
+sz=$(stat -c %s "$BOOT0_SRC")
+[ "$sz" = "$BOOT0_BYTES" ] && pass "boot0.img is $sz bytes" || fatal "boot0.img is $sz bytes (need $BOOT0_BYTES)"
+magic=$(dd if="$BOOT0_SRC" bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
+[ "$magic" = "be0200ea65474f4e" ] && pass "boot0.img has eGON.BT0 magic" || fatal "boot0.img magic is $magic"
+
+[ -f "$PKG_SRC" ] || fatal "$PKG_SRC missing"
+sz=$(stat -c %s "$PKG_SRC")
+[ "$sz" -le "$PKG_MAX_BYTES" ] && pass "boot_package.fex is $sz bytes (fits its zone)" \
+	|| fatal "boot_package.fex is $sz bytes (zone max $PKG_MAX_BYTES)"
+head -c 13 "$PKG_SRC" | grep -q 'sunxi-package' \
+	&& pass "boot_package.fex has sunxi-package magic" || fatal "boot_package.fex magic wrong"
+
+# payload must fit the 3 GiB FAT with headroom
+payload=$(du -sb "$SRC" 2>/dev/null | cut -f1)
+fat_bytes=$((FAT_SECTORS * 512))
+[ "$payload" -le $((fat_bytes - 67108864)) ] \
+	&& pass "payload $payload bytes fits FAT32 ($((fat_bytes / 1048576)) MiB, 64 MiB headroom)" \
+	|| fatal "payload $payload bytes does not fit the FAT partition"
+
+# tools
+missing=""
+for t in sgdisk mkfs.fat mkfs.ext4 partprobe sha256sum cmp dd mount umount; do
+	command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+done
+[ -z "$missing" ] && pass "all required tools present" || fatal "missing tools:$missing"
+
+# --------------------------------------------------------- target detect --
+# ---- internal eMMC visibility (hide-internal interplay) ------------------
+# The S09 rcS trigger can hide the eMMC on card-only sessions by unbinding
+# its controller (sunxi-mmc @ 4022000).  The installer must see the disk, so
+# rebind first (non-dry-run only; a dry run changes no state).  Identification
+# is by controller address, NOT the removable flag: the card slot also
+# reports removable=0 on this kernel.
+emmc_visible() {
+	local d name path
+	for d in /sys/block/mmcblk*; do
+		name=${d##*/}
+		case "$name" in *boot*) continue ;; esac
+		[ -e "$d" ] || continue
+		path=$(readlink -f "$d/device" 2>/dev/null) || continue
+		case "$path" in *4022000*) return 0 ;; esac
+	done
+	return 1
+}
+
+unhide_emmc() {
+	emmc_visible && return 0
+	local d i=0
+	for d in /sys/bus/platform/devices/*4022000*; do
+		[ -e "$d" ] || continue
+		echo "${d##*/}" >/sys/bus/platform/drivers/sunxi-mmc/bind 2>/dev/null
+	done
+	# the mmc host probe is asynchronous: wait up to ~5 s for the disk
+	while [ $i -lt 10 ]; do
+		emmc_visible && return 0
+		sleep 0.5
+		i=$((i + 1))
+	done
+	return 1
+}
+
+if [ "$DRYRUN" != "1" ]; then
+	unhide_emmc || note "internal eMMC not visible and could not be rebound (detection will report)"
+fi
+
+boot_disk=$(awk '$2 == "/boot" {print $1; exit}' /proc/mounts | sed 's/p[0-9]*$//')
+ud_disk=$(awk '$2 == "/userdata" {print $1; exit}' /proc/mounts | sed 's/p[0-9]*$//')
+
+if [ -z "$TGT" ]; then
+	cands=""
+	nctl=0
+	ctl_list=""
+	for d in /sys/block/mmcblk*; do
+		name=${d##*/}
+		case "$name" in *boot*) continue ;; esac # eMMC boot LUNs are not disks
+		[ -e "$d" ] || continue
+		path=$(readlink -f "$d/device" 2>/dev/null) || continue
+		case "$path" in *4022000*) ;; *) continue ;; esac # sdc2 controller only
+		dev=/dev/$name
+		nctl=$((nctl + 1))
+		ctl_list="$ctl_list $dev"
+		[ "$dev" = "$boot_disk" ] && continue # hosts /boot
+		[ "$dev" = "$ud_disk" ] && continue   # hosts /userdata
+		cands="$cands $dev"
+	done
+	cands=${cands# }
+	ctl_list=${ctl_list# }
+	n=$(echo $cands | wc -w)
+	if [ "$n" = "1" ]; then
+		TGT=$cands
+	elif [ "$nctl" = "0" ]; then
+		fatal "no disk on the internal eMMC controller (sdc2 @4022000) found — not an eMMC-equipped device? (boot media: $boot_disk $ud_disk)"
+	elif [ "$n" = "0" ]; then
+		fatal "the internal eMMC ($ctl_list) is the boot media — refusing to install onto the running system (use --target= for another disk)"
+	else
+		fatal "expected exactly one internal eMMC, found:$cands (boot media: $boot_disk $ud_disk)"
+	fi
+else
+	# explicit target: still refuse boot media
+	base=${TGT#/dev/}
+	if [ "/dev/$base" = "$boot_disk" ] || [ "/dev/$base" = "$ud_disk" ]; then
+		fatal "refusing to install onto the boot media ($TGT)"
+	fi
+fi
+
+[ -b "$TGT" ] || fatal "$TGT is not a block device"
+name=${TGT#/dev/}
+sectors=$(cat "/sys/block/$name/size")
+[ "$sectors" -ge "$MIN_TARGET_SECTORS" ] && [ "$sectors" -le "$MAX_TARGET_SECTORS" ] \
+	&& pass "target $TGT: $sectors sectors ($((sectors / 2097152)) GiB), removable=$(cat /sys/block/$name/removable)" \
+	|| fatal "target $TGT size $sectors sectors outside sane a133 eMMC range"
+
+# nothing of ours may be mounted on the target
+mounted_on_tgt=""
+for p in "${TGT}"p*; do
+	[ -e "$p" ] || continue
+	grep -q "^$p " /proc/mounts && mounted_on_tgt="$mounted_on_tgt $p"
+done
+[ -z "$mounted_on_tgt" ] && pass "no partitions of $TGT are mounted" || note "will unmount:$mounted_on_tgt"
+
+if [ "$DRYRUN" = "1" ]; then
+	echo
+	echo "DRY RUN — nothing will be written. Plan:"
+	echo "  target:      $TGT ($sectors sectors)"
+	echo "  boot0:       $BOOT0_SRC -> LBA $LBA_BOOT0_A and LBA $LBA_BOOT0_B"
+	echo "  boot pkg:    $PKG_SRC -> LBA $LBA_BOOTPKG"
+	echo "  FAT32:       LBA $LBA_FAT..$((LBA_FAT + FAT_SECTORS - 1)) (3 GiB), label KNULLIINT"
+	echo "  ext4 SHARE:  LBA $LBA_SHARE..last usable ($((sectors - 34))), label SHARE"
+	echo "  copy:        $SRC ($payload bytes) -> FAT"
+	echo "  GPT:         entries pinned @LBA $LBA_GPTENT, backup @disk end"
+	echo "  finishing:   extlinux root-label rewrite to KNULLIINT + /install-done marker"
+	exit $([ "$FAIL" = 0 ] && echo 0 || echo 1)
+fi
+
+# ------------------------------------------------------------ 1. table ----
+phase "Preparing partition table"
+
+for p in "${TGT}"p*; do
+	umount "$p" 2>/dev/null
+done
+sync
+sleep 1
+
+sgdisk -Z "$TGT" >/dev/null 2>&1 || fatal "sgdisk -Z failed on $TGT"
+sgdisk -o -a 1 \
+	-n 1:$LBA_FAT:+$FAT_SECTORS -c 1:boot-resource \
+	-t 1:EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 -A 1:set:2 \
+	-n 2:$LBA_SHARE:0 -c 2:userdata \
+	-t 2:0FC63DAF-8483-4772-8E79-3D69D8477DE4 \
+	"$TGT" >/dev/null 2>&1 || fatal "sgdisk create failed"
+# p2 type 0FC63DAF = "Linux filesystem", the same GPT type S02resize's own
+# format-internal ext4 path sets (sfdisk --part-type ... 0FC63DAF-...).
+sgdisk -j $LBA_GPTENT "$TGT" >/dev/null 2>&1 || fatal "sgdisk -j (pin entry array) failed"
+# NOTE: no "sgdisk -e" here — sgdisk writes the backup table at the disk end
+# automatically with -o/-n, and -e after -j miscomputes the geometry (it
+# mirrors the shifted main-table offset and aborts with a bogus overlap).
+# The backup's correctness is verified below (sgdisk -v + header read-back).
+
+# scrub the reserved gaps (old entry-array remnants live at 2..33 until -j
+# moves them; everything between the landmarks must be zero)
+scrub() { # scrub <start_lba> <count>
+	dd if=/dev/zero of="$TGT" bs=512 seek="$1" count="$2" conv=notrunc 2>/dev/null \
+		|| fatal "scrub of LBA $1 failed"
+}
+scrub 2 $((LBA_BOOT0_A - 2))       # 2..15
+scrub $((LBA_BOOT0_A + 128)) 16    # 144..159
+scrub $((LBA_GPTENT + 32)) 64      # 192..255
+sync
+
+partprobe "$TGT" 2>/dev/null
+i=0
+while [ $i -lt 20 ]; do
+	[ -b "${TGT}p1" ] && [ -b "${TGT}p2" ] && break
+	partprobe "$TGT" 2>/dev/null
+	sleep 0.5
+	i=$((i + 1))
+done
+[ -b "${TGT}p1" ] && [ -b "${TGT}p2" ] || fatal "kernel did not pick up the new partition table"
+pass "partition table created, p1/p2 visible to the kernel"
+
+# ------------------------------------------------------------ 2. boot0 ----
+phase "Writing boot0"
+dd if="$BOOT0_SRC" of="$TGT" bs=512 seek=$LBA_BOOT0_A conv=notrunc 2>/dev/null \
+	|| fatal "boot0 write at LBA $LBA_BOOT0_A failed"
+dd if="$BOOT0_SRC" of="$TGT" bs=512 seek=$LBA_BOOT0_B conv=notrunc 2>/dev/null \
+	|| fatal "boot0 write at LBA $LBA_BOOT0_B failed"
+sync
+dd if="$TGT" bs=512 skip=$LBA_BOOT0_A count=128 2>/dev/null | cmp -s - "$BOOT0_SRC" \
+	&& pass "boot0 copy A @LBA $LBA_BOOT0_A verified" || fail "boot0 copy A mismatch"
+dd if="$TGT" bs=512 skip=$LBA_BOOT0_B count=128 2>/dev/null | cmp -s - "$BOOT0_SRC" \
+	&& pass "boot0 copy B @LBA $LBA_BOOT0_B verified" || fail "boot0 copy B mismatch"
+
+# ---------------------------------------------------- 3. boot package ----
+phase "Writing boot package"
+dd if="$PKG_SRC" of="$TGT" bs=512 seek=$LBA_BOOTPKG conv=notrunc 2>/dev/null \
+	|| fatal "boot_package write failed"
+sync
+pkg_sectors=$(( ( $(stat -c %s "$PKG_SRC") + 511 ) / 512 ))
+dd if="$TGT" bs=512 skip=$LBA_BOOTPKG count=$pkg_sectors 2>/dev/null | cmp -s - "$PKG_SRC" \
+	&& pass "boot_package.fex @LBA $LBA_BOOTPKG verified ($pkg_sectors sectors)" \
+	|| fail "boot_package mismatch"
+
+# --------------------------------------------------------- 4. FAT32 -------
+phase "Formatting KNULLI partition"
+mkfs.fat -F 32 -n KNULLIINT "${TGT}p1" >/dev/null 2>&1 || fatal "mkfs.fat failed"
+mkdir -p "$MNT_FAT" "$MNT_SHARE"
+mount "${TGT}p1" "$MNT_FAT" || fatal "mount ${TGT}p1 failed"
+pass "FAT32 formatted and mounted (label KNULLIINT)"
+
+# ------------------------------------------------------ 5. copy files ----
+phase "Copying system files"
+LIST=$WORK/filelist.txt
+# install/ is the installer's OWN staging (boot0, boot package, auto/declined
+# markers) — it must not travel to the eMMC: an `auto` marker on the eMMC FAT
+# would make a later eMMC-booted session offer an install on any boot where
+# install-done is missing (the installer would then refuse the boot media,
+# but the prompt itself is wrong).  Update archives carry their own install/
+# members for the raw writes; nothing on the eMMC reads its own install/.
+( cd "$SRC" && find . -path ./install -prune -o -type f -print | sort ) > "$LIST" || fatal "cannot list $SRC"
+nfiles=$(wc -l < "$LIST")
+# progress denominator: exact sum of the listed file bytes
+total_bytes=0
+while IFS= read -r f; do
+	total_bytes=$((total_bytes + $(stat -c %s "$SRC/$f" 2>/dev/null || echo 0)))
+done < "$LIST"
+[ "$total_bytes" -gt 0 ] || total_bytes=1
+note "copying $nfiles files ($total_bytes bytes) from $SRC"
+done_bytes=0
+while IFS= read -r f; do
+	d="$MNT_FAT/$(dirname "$f")"
+	mkdir -p "$d" || fatal "mkdir $d failed"
+	fsz=$(stat -c %s "$SRC/$f" 2>/dev/null || echo 0)
+	if [ "$fsz" -eq 0 ]; then
+		: > "$MNT_FAT/$f" || fatal "create of $f failed"
+		continue
+	fi
+	# Chunked copy so the bar moves during the big files: 128 MiB per dd.
+	# bs=1M => skip/seek are in MiB; conv=notrunc keeps earlier chunks
+	# (without it each dd would truncate the output).  No status=none --
+	# that is coreutils-only; 2>/dev/null silences busybox dd's stats too.
+	tot_mb=$(( (fsz + 1048575) / 1048576 ))
+	done_mb=0
+	while [ "$done_mb" -lt "$tot_mb" ]; do
+		rem=$(( tot_mb - done_mb ))
+		[ "$rem" -gt 128 ] && rem=128
+		dd if="$SRC/$f" of="$MNT_FAT/$f" bs=1M skip="$done_mb" \
+			count="$rem" seek="$done_mb" conv=notrunc 2>/dev/null \
+			|| fatal "copy of $f failed at MiB $done_mb"
+		cb=$(( rem * 1048576 ))
+		left=$(( fsz - done_mb * 1048576 ))
+		[ "$cb" -gt "$left" ] && cb=$left
+		done_mb=$(( done_mb + rem ))
+		done_bytes=$(( done_bytes + cb ))
+		frac=$(( done_bytes * 100 / total_bytes ))
+		[ "$frac" -gt 100 ] && frac=100
+		prog "$frac" "copying $f: $((done_bytes / 1048576))/$((total_bytes / 1048576)) MiB"
+	done
+done < "$LIST"
+sync
+pass "copied $nfiles files to the eMMC FAT partition"
+
+# ------------------------------------------------------- 6. verify copy --
+phase "Verifying system files"
+VF=$WORK/verify-failures.txt
+: > "$VF"
+n=0
+vbytes=0
+while IFS= read -r f; do
+	n=$((n + 1))
+	s=$(stat -c %s "$SRC/$f" 2>/dev/null || echo ERR)
+	d=$(stat -c %s "$MNT_FAT/$f" 2>/dev/null || echo ERR)
+	if [ "$s" != "$d" ]; then
+		echo "size $f (src=$s dst=$d)" >> "$VF"
+		continue
+	fi
+	case "$f" in
+	./boot/knulli | ./boot/cores)
+		# the two big files: sha256 both sides.  No sub-file progress is
+		# possible (sha256 is sequential, no progress hook), so the bar
+		# holds for the duration -- the status line says what it is doing.
+		echo "  hashing $f (sha256, both sides)..."
+		a=$(sha256sum "$SRC/$f" | cut -d' ' -f1)
+		b=$(sha256sum "$MNT_FAT/$f" | cut -d' ' -f1)
+		[ "$a" = "$b" ] || echo "sha256 $f" >> "$VF"
+		;;
+	*)
+		cmp -s "$SRC/$f" "$MNT_FAT/$f" || echo "content $f" >> "$VF"
+		;;
+	esac
+	vbytes=$((vbytes + $(stat -c %s "$SRC/$f" 2>/dev/null || echo 0)))
+	frac=$((vbytes * 100 / total_bytes))
+	[ "$frac" -gt 100 ] && frac=100
+	prog "$frac" "verified $f ($n/$nfiles)"
+done < "$LIST"
+sync
+if [ -s "$VF" ]; then
+	while IFS= read -r line; do fail "verify: $line"; done < "$VF"
+	fatal "copy verification failed — see [FAIL] lines above"
+else
+	pass "all $nfiles files verified (sizes; sha256 of knulli+cores; cmp of the rest)"
+fi
+
+# --------------------------------------------------------- 7. SHARE -------
+phase "Formatting SHARE partition"
+# ext4, label SHARE — the same invocation S02resize's own format-internal
+# ext4 path uses (mkfs.ext4 -E nodiscard -L SHARE -q -F -F).  The internal
+# eMMC is Linux-only, so ext4 wins over exFAT here: journaling (saves survive
+# power cuts), real unix permissions (exFAT mounts umask=000 = everything
+# 777), better throughput.  The system side is fs-type agnostic: knulli-part
+# finds the share as "boot partition + 1", and S11share mounts whatever
+# blkid reports via knulli-mount's generic path.  p2 spans to last usable
+# and the shipped knulli-boot.conf carries autoresize=true but NO format
+# trigger: S02resize's resize of an already-extended p2 is a no-op and it
+# never reformats (audited 2026-12-16, ext4 SHARE survived multiple boots);
+# its per-boot pin_gpt_entry_array is a no-op because the entry array is
+# already @LBA 160.
+mkfs.ext4 -E nodiscard -L SHARE -q -F -F "${TGT}p2" >/dev/null 2>&1 \
+	|| fatal "mkfs.ext4 failed"
+mount "${TGT}p2" "$MNT_SHARE" || fatal "mount ${TGT}p2 failed"
+[ "$(awk -v m="$MNT_SHARE" '$2 == m {print $3}' /proc/mounts)" = "ext4" ] \
+	&& pass "SHARE mounted as ext4" || fail "SHARE did not mount as ext4"
+if echo "knulli-install-test" > "$MNT_SHARE/.install-test" && \
+	[ "$(cat "$MNT_SHARE/.install-test")" = "knulli-install-test" ]; then
+	rm -f "$MNT_SHARE/.install-test"
+	pass "SHARE is writable"
+else
+	fail "SHARE write test failed"
+fi
+sync
+umount "$MNT_SHARE" || fatal "umount SHARE failed"
+
+# --------------------------------------------------- 8. final verify -------
+phase "Final verification"
+umount "$MNT_FAT" || fatal "umount FAT failed"
+
+# scrub the remaining gaps
+scrub $((LBA_BOOT0_B + 128)) $((LBA_BOOTPKG - LBA_BOOT0_B - 128)) # 384..32799
+scrub $((LBA_BOOTPKG + pkg_sectors)) $((LBA_FAT - LBA_BOOTPKG - pkg_sectors)) # ..73727
+sync
+
+last_lba=$((sectors - 1))
+
+# PMBR (type 0xEE at MBR entry offset 4 = byte 450, signature 0x55AA @510)
+b450=$(dd if="$TGT" bs=1 skip=450 count=1 2>/dev/null | od -An -t u1 | tr -d ' ')
+b510=$(dd if="$TGT" bs=1 skip=510 count=1 2>/dev/null | od -An -t u1 | tr -d ' ')
+b511=$(dd if="$TGT" bs=1 skip=511 count=1 2>/dev/null | od -An -t u1 | tr -d ' ')
+[ "$b450" = "238" ] && [ "$b510" = "85" ] && [ "$b511" = "170" ] \
+	&& pass "protective MBR (0xEE @450, 0x55AA @510)" || fail "protective MBR wrong ($b450/$b510/$b511)"
+
+# GPT header + backup header
+dd if="$TGT" bs=512 skip=1 count=1 2>/dev/null | head -c 8 | grep -q 'EFI PART' \
+	&& pass "GPT header @LBA 1" || fail "GPT header missing"
+dd if="$TGT" bs=512 skip=$last_lba count=1 2>/dev/null | head -c 8 | grep -q 'EFI PART' \
+	&& pass "backup GPT header @LBA $last_lba" || fail "backup GPT header missing"
+
+# entry array pinned at 160: first entry = partition 1, type EBD0A0A2 (LE bytes)
+e160=$(dd if="$TGT" bs=512 skip=$LBA_GPTENT count=1 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
+[ "$e160" = "a2a0d0eb" ] && pass "GPT entry array pinned @LBA $LBA_GPTENT" || fail "entry array @160 wrong ($e160)"
+
+# table consistency + partition geometry
+sgdisk -v "$TGT" >/dev/null 2>&1 && pass "sgdisk -v: table and backup consistent" || fail "sgdisk -v failed"
+
+p1line=$(sgdisk -i 1 "$TGT" 2>/dev/null)
+echo "$p1line" | grep -q "First sector: $LBA_FAT " && \
+echo "$p1line" | grep -q "Partition size: $FAT_SECTORS sectors" && \
+echo "$p1line" | grep -q "0000000000000004" && \
+echo "$p1line" | grep -q "boot-resource" \
+	&& pass "p1: boot-resource @ $LBA_FAT, $((FAT_SECTORS / 2097152)) GiB, attr 0x4" \
+	|| fail "p1 geometry/attribute wrong: $p1line"
+
+last_usable=$((sectors - 34))
+p2line=$(sgdisk -i 2 "$TGT" 2>/dev/null)
+echo "$p2line" | grep -q "First sector: $LBA_SHARE " && \
+echo "$p2line" | grep -q "Last sector: $last_usable " \
+	&& pass "p2: userdata @ $LBA_SHARE..$last_usable ($(( (last_usable - LBA_SHARE + 1) / 2097152 )) GiB SHARE)" \
+	|| fail "p2 geometry wrong: $p2line"
+
+# landmarks re-read after everything
+dd if="$TGT" bs=512 skip=$LBA_BOOT0_A count=128 2>/dev/null | cmp -s - "$BOOT0_SRC" \
+	&& pass "boot0 @LBA $LBA_BOOT0_A still intact" || fail "boot0 A corrupted"
+dd if="$TGT" bs=512 skip=$LBA_BOOT0_B count=128 2>/dev/null | cmp -s - "$BOOT0_SRC" \
+	&& pass "boot0 @LBA $LBA_BOOT0_B still intact" || fail "boot0 B corrupted"
+dd if="$TGT" bs=512 skip=$LBA_BOOTPKG count=$pkg_sectors 2>/dev/null | cmp -s - "$PKG_SRC" \
+	&& pass "boot_package still intact" || fail "boot_package corrupted"
+
+# gaps are zero — strip NULs and count what remains.  (Do NOT pipe a
+# fixed-size read into `cmp - /dev/zero`: cmp exits nonzero when stdin EOFs
+# before /dev/zero, so that check fails even on zeroed sectors — it made the
+# first real run 2026-12-16 report false gap failures.)
+gap_ok=1
+for g in 150 200 1000 40000 60000; do
+	[ "$(dd if="$TGT" bs=512 skip=$g count=1 2>/dev/null | tr -d '\000' | wc -c)" = "0" ] || gap_ok=0
+done
+[ "$gap_ok" = "1" ] && pass "reserved gaps are zero" || fail "a reserved gap is not zero"
+
+# FAT + SHARE labels (raw, post-umount)
+flabel=$(dd if="${TGT}p1" bs=1 skip=71 count=11 2>/dev/null | tr -d ' ')
+[ "$flabel" = "KNULLIINT" ] && pass "FAT volume label KNULLIINT" || fail "FAT label wrong ($flabel)"
+fsig=$(dd if="${TGT}p1" bs=1 skip=82 count=5 2>/dev/null)
+[ "$fsig" = "FAT32" ] && pass "FAT32 signature" || fail "not FAT32 ($fsig)"
+# ext4 SHARE: superblock type + label via blkid (the ext4 label lives in the
+# superblock, not the boot sector — the old exFAT-offset check was wrong).
+sblk=$(blkid "${TGT}p2" 2>/dev/null)
+echo "$sblk" | grep -q 'TYPE="ext4"' && echo "$sblk" | grep -q 'LABEL="SHARE"' \
+	&& pass "SHARE ext4 superblock (type + label SHARE)" || fail "SHARE ext4 check wrong: $sblk"
+
+# ------------------------------------------------------- 9. finishing -----
+phase "Finishing up"
+# extlinux root-label rewrite + install marker.  The copied extlinux.conf
+# says label=KNULLI (the card's FAT label); the eMMC FAT is KNULLIINT, so it
+# must be rewritten or an eMMC boot would mount the wrong (or no) root volume.
+mount "${TGT}p1" "$MNT_FAT" || fatal "remount FAT failed"
+ELF="$MNT_FAT/extlinux/extlinux.conf"
+if [ -f "$ELF" ]; then
+	sed -i 's/label=KNULLI /label=KNULLIINT /g' "$ELF" 2>/dev/null
+	if grep -q 'label=KNULLIINT' "$ELF" && ! grep -q 'label=KNULLI ' "$ELF"; then
+		pass "extlinux root label rewritten to KNULLIINT"
+	else
+		fail "extlinux root label rewrite failed"
+	fi
+else
+	fail "extlinux/extlinux.conf missing on the eMMC FAT (rewrite skipped)"
+fi
+# static completion marker: the S09 trigger's install/hide decisions key off it
+if echo "knulli-internal-install v1 board=$BOARD" > "$MNT_FAT/install-done" 2>/dev/null && \
+	[ -s "$MNT_FAT/install-done" ]; then
+	pass "install-done marker written"
+else
+	fail "install-done marker write failed"
+fi
+sync
+umount "$MNT_FAT" || fatal "umount FAT failed"
+pass "final sync complete"
+
+if [ "$FAIL" != 0 ]; then
+	echo
+	echo "INSTALL INCOMPLETE: $PASS passed, $FAIL FAILED."
+	echo "The internal disk is in a mixed state. Re-run the installer"
+	echo "(booting from this card), or reflash with the vendor rescue card"
+	echo "(stock card: full eMMC reflash, verified 2026-12-16)."
+	exit 1
+fi
+
+echo
+echo "INSTALL OK: $PASS checks passed, 0 failed."
+if [ "$AUTO" = "1" ]; then
+	echo "Internal install complete — the caller reboots into internal storage."
+else
+	echo "Remove the SD card and power on to boot from the internal eMMC."
+fi
+
+if [ "$KEEP_RUNNING" != "1" ] && [ "$AUTO" != "1" ]; then
+	sync
+	/sbin/poweroff
+fi
+exit 0

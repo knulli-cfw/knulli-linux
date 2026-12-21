@@ -3,7 +3,7 @@ Subject: [PATCH] arm64: dts: allwinner: add TrimUI Brick
 ---
 --- /dev/null
 +++ b/arch/arm64/boot/dts/allwinner/sun50i-a133-trimui-brick.dts
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,698 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * TrimUI Brick (A133P), translated from the vendor 4.9 boot_package DT.
@@ -481,6 +481,19 @@ Subject: [PATCH] arm64: dts: allwinner: add TrimUI Brick
 +	ignore-pm-notify;
 +	max-frequency = <150000000>;
 +	ctl-spec-caps = <0x8>;
++	status = "okay";
++};
++
++/* eMMC (sdc2): KNULLI can be installed to the internal eMMC (see
++ * install-internal.sh) and the running system needs it visible.  The base
++ * dtsi leaves sdc2 disabled with its supplies commented out; the vendor
++ * powers the eMMC from cldo3 -- the same rail sdc0 uses.  Field test
++ * 2026-12-15: with this block the 8 GiB eMMC enumerates as mmcblk0 at
++ * high speed on a card-booted Brick. */
++&sdc2 {
++	no-sd;
++	no-sdio;
++	vmmc-supply = <&reg_cldo3>;
 +	status = "okay";
 +};
 +

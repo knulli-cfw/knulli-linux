@@ -14,6 +14,10 @@ esac
 
 case "$1" in
     start)
+        # S09install-internal may have started this already (the install UI
+        # needs the pad before S12 runs); never double-start — two instances
+        # would duplicate every button event.
+        pidof trimui_inputd >/dev/null 2>&1 && exit 0
         "$BIN" &
         ;;
     stop)

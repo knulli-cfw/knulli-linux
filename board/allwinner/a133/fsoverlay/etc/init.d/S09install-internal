@@ -1,0 +1,247 @@
+#!/bin/sh
+#
+# S09install-internal — TrimUI Brick family: internal-eMMC first-boot install
+# and card-only "hide internal" mode.  Listed in rcS's foreground blocklist:
+# the install BLOCKS the boot sequence (progressbar status stays on this
+# script; full log on the console + /tmp/install-internal.log).
+#
+# Modes (in order):
+#   update: an inserted card carries an update archive: updates/*_boot.tar.gz
+#             (canonical) OR knulli-*_boot.tar.gz at a partition root (FAT or
+#             SHARE) — the root-level file is first moved into an updates/
+#             directory on that partition (read-only media: the file is used
+#             in place, nothing is moved); files still being transferred
+#             (mtime < 30 s) are skipped  ->  knulli-installui --update
+#             ARCHIVE: confirm screen, then knulli-upgrade --file
+#             (md5-gated raw areas + FAT replacement; the initramfs swaps
+#             the staged rootfs at reboot).  Same pad/progressbar handoff
+#             as install mode.  knulli-upgrade never reboots by itself:
+#             the UI completion screen owns power (rc=2 -> retry reboot).
+#             The update file is consumed either way: CANCEL deletes it
+#             from the card ( knulli-upgrade --remove; the confirm screen
+#             warns about this), a successful or no-op update deletes it
+#             too ( knulli-upgrade consumes it on rc 0/3) — no persistent
+#             flag, nothing to re-prompt.  Two contexts:
+#             (a) eMMC-booted session (install-done on the eMMC AND /boot on
+#                 the eMMC): the internal install is updated; only non-boot
+#                 disks are scanned.
+#             (b) card-booted session (the card IS the running system): the
+#                 card system is updated in place and the scan INCLUDES the
+#                 boot disk — unless the first-boot install prompt is
+#                 pending (auto marker, not declined, eMMC not installed),
+#                 which takes precedence.
+#   install:  /boot/install/auto marker present AND no /boot/install/declined
+#             AND no install-done marker on the internal eMMC  ->
+#             start trimui_inputd if needed (S12 would start it later; this
+#             script blocks rcS and the UI needs the pad NOW — S12 is
+#             idempotent and skips when it already runs), wait for the
+#             uinput device (knulli-installui --wait-pad), then launch
+#             knulli-installui --auto: confirm screen, A to continue, then
+#             the START double gate, then the install.
+#             Outcomes (UI exit code): 0 = user declined (the UI wrote
+#             /boot/install/declined — a persistent "do not install"
+#             decision this script must not override; reset = delete the
+#             file) -> continue card boot.  2 = install finished; the UI's
+#             completion screen owns power (A=reboot, B=poweroff); S09
+#             re-verifies the marker as a safety net and retries the reboot
+#             if the power command did not take.  Anything else = error
+#             (incl. UI-init failure and the installer's power gate:
+#             battery <50% with no external power) -> never install
+#             silently; continue card boot, retry next boot.
+#             /boot/install/declined is written by knulli-installui when the
+#             user cancels the confirm screen.
+#             Screen ownership: the boot progressbar (rcS starts it before
+#             the S-scripts; it self-exits at S31emulationstation) shares
+#             /dev/fb0 with the UI — install mode stops it for the UI's
+#             duration and restarts it when the UI exits without installing.
+#   hide:     card-booted AND (install complete OR knulli-boot.conf
+#             hide-internal=1) AND nothing of the eMMC mounted  ->  unbind the
+#             sdc2 controller so the internal disk is invisible this session.
+#             Runtime-only: every card boot re-evaluates.
+#
+# Gates: board must be trimui-brick / trimui-brick-pro.  The a133 target
+# covers more devices; auto-install requires a verified vendor rescue-card
+# path per device — Brick family proven 2026-12-16 (stock card fully reflashes
+# the eMMC, no UART needed), Smart Pro deferred until its recovery image is
+# confirmed.
+#
+# eMMC identification is by controller address (sdc2 @ 4022000), NOT the
+# removable flag: the card slot also reports removable=0 on this kernel, and
+# a loose scan once picked a data card as "internal".  knulli-install-internal
+# uses the same rule and rebinds sdc2 itself if a previous session hid it.
+
+[ "$1" = "stop" ] && exit 0 # nothing persistent to stop (hide is per-session)
+
+BOARD=$(cat /boot/boot/knulli.board 2>/dev/null)
+case "$BOARD" in
+trimui-brick | trimui-brick-pro) ;;
+*) exit 0 ;;
+esac
+
+LOG=/tmp/install-internal.log
+CHK=/tmp/.knulli-emmc-check
+
+# the internal eMMC: the mmc disk whose controller is sdc2 (4022000)
+emmc=""
+for d in /sys/block/mmcblk*; do
+	name=${d##*/}
+	case "$name" in *boot*) continue ;; esac
+	[ -e "$d" ] || continue
+	path=$(readlink -f "$d/device" 2>/dev/null) || continue
+	case "$path" in
+	*4022000*) emmc=/dev/$name; break ;;
+	esac
+done
+[ -n "$emmc" ] || exit 0 # no eMMC (or hidden by an earlier run): nothing to do
+
+# install-done marker on the eMMC FAT?
+installed=0
+check_marker() {
+	installed=0
+	mkdir -p "$CHK"
+	if mount -o ro "${emmc}p1" "$CHK" 2>/dev/null; then
+		[ -f "$CHK/install-done" ] && installed=1
+		umount "$CHK" 2>/dev/null
+	fi
+	rmdir "$CHK" 2>/dev/null
+}
+check_marker
+
+# --- update mode -------------------------------------------------------------
+# Two contexts, in which an inserted card carrying updates/*_boot.tar.gz (or
+# a root-level knulli-*_boot.tar.gz, which knulli-update-scan normalises into
+# updates/) is offered through knulli-installui --update:
+#   (a) eMMC-booted session (install-done present AND /boot on the eMMC):
+#       the internal install is updated; only non-boot disks are scanned.
+#   (b) card-booted session (the card IS the running system): the card system
+#       is updated in place ( knulli-upgrade's raw target and FAT are the boot
+#       disk), so the scan INCLUDES the boot disk.  The first-boot install
+#       prompt takes precedence: when install mode would fire (auto marker,
+#       not declined, eMMC not installed yet) this block stays out of the way
+#       — after the install and the reboot into the eMMC, context (a) applies
+#       the archive to the internal install.
+# knulli-update-scan mounts partitions itself under /tmp/.knulli-update-scan
+# and KEEPS the matching one mounted — knulli-upgrade reads the archive from
+# it; it is unmounted after the update.  Same pad/progressbar handoff as
+# install mode.
+boot_disk=$(awk '$2 == "/boot" {print $1; exit}' /proc/mounts | sed 's/p[0-9]*$//')
+emmc_session=0
+[ "$installed" = "1" ] && [ "$boot_disk" = "$emmc" ] && emmc_session=1
+install_pending=0
+if [ -f /boot/install/auto ] && [ ! -f /boot/install/declined ] &&
+   [ "$installed" = "0" ]; then
+	install_pending=1
+fi
+card_session=0
+[ "$boot_disk" != "$emmc" ] && [ "$install_pending" = "0" ] && card_session=1
+if [ "$emmc_session" = "1" ] || [ "$card_session" = "1" ]; then
+	USCAN=/tmp/.knulli-update-scan # knulli-update-scan's boot-scan mountpoint
+	if [ "$card_session" = "1" ]; then
+		# the running card is the update target: scan it too
+		arch=$(KNULLI_SCAN_INCLUDE_BOOT=1 /usr/bin/knulli-update-scan 2>>"$LOG")
+	else
+		arch=$(/usr/bin/knulli-update-scan 2>>"$LOG")
+	fi
+	if [ -n "$arch" ]; then
+		echo "S09: update archive found: $arch"
+		# pad + progressbar handoff: identical to install mode
+		if ! pidof trimui_inputd >/dev/null 2>&1; then
+			/usr/bin/trimui_inputd >>"$LOG" 2>&1 &
+		fi
+		/usr/bin/knulli-installui --wait-pad 15 >>"$LOG" 2>&1
+		killall progressbar_rk 2>/dev/null
+		/usr/bin/knulli-installui --update "$arch" >>"$LOG" 2>&1
+		rc=$?
+		echo "S09: update UI exited rc=$rc"
+		umount "$USCAN" 2>/dev/null || umount -l "$USCAN" 2>/dev/null
+		rmdir "$USCAN" 2>/dev/null
+		case "$rc" in
+		2) # update finished; the UI already issued reboot/poweroff -- if
+		   # we are still here it did not take: retry
+			sync
+			sleep 2
+			reboot
+			;;
+		*) # cancelled (0, incl. "already up to date") or error (1):
+		   # continue booting the current version
+			/usr/bin/progressbar_rk >/dev/null 2>&1 &
+			;;
+		esac
+		exit 0
+	fi
+	umount "$USCAN" 2>/dev/null
+	rmdir "$USCAN" 2>/dev/null
+fi
+
+# --- install mode ----------------------------------------------------------
+# declined = the user's persistent cancel (knulli-installui writes it at the
+# confirm screen; reset = delete the file).  Never install over a decline.
+if [ -f /boot/install/auto ] && [ ! -f /boot/install/declined ] && [ "$installed" = "0" ]; then
+	# the pad's uinput device comes from trimui_inputd (normally started by
+	# S12, later than this script): start it now if needed, wait for the
+	# device, then show the confirm UI.  The UI owns power management after
+	# a completed install (completion screen: A=reboot, B=poweroff).
+	if ! pidof trimui_inputd >/dev/null 2>&1; then
+		/usr/bin/trimui_inputd >>"$LOG" 2>&1 &
+	fi
+	/usr/bin/knulli-installui --wait-pad 15 >>"$LOG" 2>&1
+	# The boot progressbar (rcS starts it before the S-scripts; it exits by
+	# itself at S31emulationstation) shares /dev/fb0 with the install UI —
+	# stop it while the UI owns the screen.  Restarted if the UI exits
+	# without installing (decline/error) so the rest of the boot keeps its
+	# logo/progress display; on a completed install the device reboots and
+	# there is nothing to restore.
+	killall progressbar_rk 2>/dev/null
+	echo "S09: launching install UI (log: $LOG)"
+	/usr/bin/knulli-installui --auto >>"$LOG" 2>&1
+	rc=$?
+	echo "S09: install UI exited rc=$rc"
+	case "$rc" in
+	0) # declined/cancelled at the confirm screen (declined flag written)
+		echo "S09: user declined — continuing to boot from card"
+		/usr/bin/progressbar_rk >/dev/null 2>&1 &
+		;;
+	2) # install finished; the UI already issued reboot/poweroff — if we
+	   # are still here it did not take: verify and retry the reboot
+		check_marker
+		if [ "$installed" = "1" ]; then
+			echo "S09: install verified — rebooting into internal storage"
+			sync
+			sleep 2
+			reboot
+		fi
+		echo "S09: WARNING rc=2 but no install-done marker — continuing to boot from card"
+		/usr/bin/progressbar_rk >/dev/null 2>&1 &
+		;;
+	*) # error (incl. UI-init failure / power-gate refusal): do NOT install
+	   # silently — continue card boot, retry next boot
+		echo "S09: install did not complete (rc=$rc) — continuing to boot from card (will retry next boot)"
+		/usr/bin/progressbar_rk >/dev/null 2>&1 &
+		;;
+	esac
+	exit 0
+fi
+
+# --- hide mode --------------------------------------------------------------
+hv=$(grep -E '^[[:space:]]*hide-internal[[:space:]]*=' /boot/knulli-boot.conf 2>/dev/null |
+	tail -n1 | cut -d= -f2 | tr -d '[:space:]')
+[ -n "$hv" ] || hv=auto
+case "$hv" in
+1) want=1 ;;
+0) exit 0 ;;
+*) want=0; [ "$installed" = "1" ] && want=1 ;;
+esac
+[ "$want" = "1" ] || exit 0
+
+# never hide a disk with mounted partitions
+if grep -q "^${emmc}" /proc/mounts; then
+	echo "S09: internal eMMC is mounted — not hiding"
+	exit 0
+fi
+for d in /sys/bus/platform/devices/*4022000*; do
+	[ -e "$d" ] || continue
+	if echo "${d##*/}" >/sys/bus/platform/drivers/sunxi-mmc/unbind 2>/dev/null; then
+		echo "S09: internal eMMC hidden for this card-only session (${d##*/})"
+	fi
+done
+exit 0
