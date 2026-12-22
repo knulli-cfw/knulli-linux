@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-IDLEWATCHER_VERSION = main
+IDLEWATCHER_VERSION = 7ed8b53d5b7c304e4d76ce1018ad49dc063a87da
 IDLEWATCHER_SITE = https://github.com/Mikhailzrick/knubat.components.git
 IDLEWATCHER_SITE_METHOD = git
 IDLEWATCHER_LICENSE = GPL-2.0

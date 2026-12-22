@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-BATTERYPLUS_VERSION = main
+BATTERYPLUS_VERSION = 7ed8b53d5b7c304e4d76ce1018ad49dc063a87da
 BATTERYPLUS_SITE = https://github.com/Mikhailzrick/knubat.components.git
 BATTERYPLUS_SITE_METHOD = git
 BATTERYPLUS_LICENSE = GPL-2.0
