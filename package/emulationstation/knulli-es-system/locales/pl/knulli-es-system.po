@@ -107,7 +107,7 @@ msgstr "0.9x"
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "1 (Default)"
-msgstr ""
+msgstr "1 (domyślnie)"
 
 #. TRANSLATION: libretro/potator
 msgctxt "game_options"
@@ -1302,7 +1302,7 @@ msgstr "3x natywna (768 x 576)"
 #. TRANSLATION: azahar, lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "4 (Default)"
-msgstr ""
+msgstr "4 (domyślnie)"
 
 #. TRANSLATION: libretro/potator
 msgctxt "game_options"
@@ -1427,7 +1427,7 @@ msgstr "ROZDZIELCZOŚĆ RENDEROWANIA 4:3"
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "4:3(default)"
-msgstr ""
+msgstr "4:3 (domyślnie)"
 
 #. TRANSLATION: libretro/yabasanshiro
 msgctxt "game_options"
@@ -1512,7 +1512,7 @@ msgstr "4x3 (domyślnie)"
 #. TRANSLATION: pcsx2
 msgctxt "game_options"
 msgid "4xrgss"
-msgstr ""
+msgstr "4xrgss"
 
 #. TRANSLATION: libretro/mame, mame/aethersx2
 msgctxt "game_options"
@@ -2382,7 +2382,7 @@ msgstr "AUTO ZAPIS/ŁADOW. PRZY URUCHAMIANIU GRY"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "AUTO TRANSLATE"
-msgstr ""
+msgstr "TŁUMACZ AUTOMATYCZNIE"
 
 #. TRANSLATION: libretro/beetle-saturn, libretro/flycast, libretro/flycastvl, libretro/kronos, libretro/mupen64plus-next, ...
 msgctxt "game_options"
@@ -2595,7 +2595,7 @@ msgstr "Dostosowuje współczynnik proporcji filmów Full Motion Video."
 #. TRANSLATION: sh
 msgctxt "game_options"
 msgid "Adjusts face buttons to match Xbox controller button labels."
-msgstr ""
+msgstr "Dopasowuje przypisanie przycisków akcji do oznaczeń kontrolera Xbox."
 
 #. TRANSLATION: melonds
 msgctxt "game_options"
@@ -3388,7 +3388,7 @@ msgstr "Batocera ustawia pierwsze urządzenie audio (domyślnie)"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Battery"
-msgstr ""
+msgstr "Bateria"
 
 #. TRANSLATION: libretro/mesen, libretro/mesen-s
 msgctxt "game_options"
@@ -3565,12 +3565,12 @@ msgstr "Tylko dół"
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "Bottom-Left"
-msgstr ""
+msgstr "Lewy dolny róg"
 
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "Bottom-Right"
-msgstr ""
+msgstr "Prawy dolny róg"
 
 #. TRANSLATION: libretro/hatarib
 msgctxt "game_options"
@@ -3708,7 +3708,7 @@ msgstr "KABEL"
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "CART PREFETCH THREADS"
-msgstr ""
+msgstr "WĄTKI WCZYTYWANIA KARTRIDŻY Z WYPRZEDZENIEM"
 
 #. TRANSLATION: libretro/mame, mame/aethersx2
 msgctxt "game_options"
@@ -4801,7 +4801,7 @@ msgstr "Color Computer 3 (PAL)"
 #. TRANSLATION: libretro/mednafen_supergrafx, libretro/pce, libretro/pce_fast
 msgctxt "game_options"
 msgid "Color palette to apply."
-msgstr ""
+msgstr "Paleta kolorów do zastosowania."
 
 #. TRANSLATION: libretro/snes9x, libretro/snes9x_next
 msgctxt "game_options"
@@ -5047,7 +5047,7 @@ msgstr "DEKORACJE"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "DECREASE SAVE SLOT NUMBER"
-msgstr ""
+msgstr "ZMNIEJSZ NUMER SLOTU ZAPISU"
 
 #. TRANSLATION: libretro/mesen
 msgctxt "game_options"
@@ -5077,7 +5077,7 @@ msgstr "DŹWIĘK CYFROWY"
 #. TRANSLATION: libretro/flycast, libretro/flycastvl
 msgctxt "game_options"
 msgid "DIGITAL SIGNAL PROCESSOR"
-msgstr ""
+msgstr "CYFROWY PROCESOR SYGNAŁOWY"
 
 #. TRANSLATION: flycast/dolphin
 msgctxt "game_options"
@@ -5242,7 +5242,7 @@ msgstr "STEROWANIE RUCHEM DUALSHOCK"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "DUMP SRM SAVES WHILE IN GAME"
-msgstr ""
+msgstr "ZAPISUJ PLIKI SRM PODCZAS GRY"
 
 #. TRANSLATION: wine
 msgctxt "game_options"
@@ -5342,62 +5342,62 @@ msgstr "Domyślnie według modelu"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + A."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + A."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + B."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + B."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + DOWN."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + DÓŁ."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + L1."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + L1."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + L2."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + L2."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + LEFT."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + LEWO."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + R1."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + R1."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + R2."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + R2."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + RIGHT."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + PRAWO."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + UP."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + GÓRA."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + X."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + X."
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Default hotkey + Y."
-msgstr ""
+msgstr "Domyślnie przycisk funkcyjny + Y."
 
 #. TRANSLATION: rpcs3, rpcs3, rpcs3, rpcs3, rpcs3, ...
 msgctxt "game_options"
@@ -5466,7 +5466,7 @@ msgstr "Określa sposób wyświetlania kursora na dolnym ekranie."
 msgctxt "game_options"
 msgid ""
 "Determines the proportion of the larger screen relative to the smaller one."
-msgstr ""
+msgstr "Określa proporcję rozmiaru większego ekranu do mniejszego."
 
 #. TRANSLATION: duckstation
 msgctxt "game_options"
@@ -5694,6 +5694,8 @@ msgid ""
 "Dumps your ingame saves every 10 seconds while in game. Might wear out your "
 "SD card faster if enabled. Works only on libretro cores."
 msgstr ""
+"Zapisuje stan pamięci gry co 10 sekund. Może przyspieszyć zużycie karty SD. "
+"Działa tylko z rdzeniami libretro."
 
 #. TRANSLATION: rpcs3
 msgctxt "game_options"
@@ -5826,7 +5828,7 @@ msgstr "WŁĄCZ DEBUGOWANIE"
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "ENABLE FRAMESKIP"
-msgstr ""
+msgstr "WŁĄCZ POMIJANIE KLATEK"
 
 #. TRANSLATION: model2emu
 msgctxt "game_options"
@@ -6350,6 +6352,8 @@ msgid ""
 "Enable to toggle fast forward instead of holding it down. Only on libretro "
 "cores."
 msgstr ""
+"Pozwala włączać i wyłączać przyspieszenie jednym naciśnięciem zamiast "
+"przytrzymywania przycisku. Działa tylko z rdzeniami libretro."
 
 #. TRANSLATION: sonic-mania
 msgctxt "game_options"
@@ -6421,6 +6425,8 @@ msgstr ""
 msgctxt "game_options"
 msgid "Enables integer scaling for pixel-perfect image quality."
 msgstr ""
+"Włącza skalowanie obrazu przez całkowite wielokrotności, aby zachować "
+"kształt pikseli."
 
 #. TRANSLATION: model2emu
 msgctxt "game_options"
@@ -6769,7 +6775,7 @@ msgstr "SZYBKI TRANSFER DYSKU"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "FAST-FORWARD"
-msgstr ""
+msgstr "PRZYSPIESZENIE"
 
 #. TRANSLATION: libretro/melondsds
 msgctxt "game_options"
@@ -6909,7 +6915,7 @@ msgstr "LIMIT CZĘSTOTLIWOŚCI ODŚWIEŻANIA"
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "FRAME SLEEP DURATION"
-msgstr ""
+msgstr "CZAS OCZEKIWANIA NA KLATKĘ"
 
 #. TRANSLATION: libretro/openlara
 msgctxt "game_options"
@@ -7016,7 +7022,7 @@ msgstr ""
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "Filters out games tagged mature in splore."
-msgstr ""
+msgstr "Ukrywa gry oznaczone w Splore jako przeznaczone dla dorosłych."
 
 #. TRANSLATION: rpcs3
 msgctxt "game_options"
@@ -7046,7 +7052,7 @@ msgstr "Dopasuj do ekranu"
 #. TRANSLATION: scummvm
 msgctxt "game_options"
 msgid "Fit resolution scale (Default)"
-msgstr ""
+msgstr "Dopasuj skalę rozdzielczości (domyślnie)"
 
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
@@ -7205,7 +7211,7 @@ msgstr "Wymuś 32:9"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "Force 32bit"
-msgstr ""
+msgstr "Wymuś tryb 32-bitowy"
 
 #. TRANSLATION: drastic
 msgctxt "game_options"
@@ -7272,12 +7278,12 @@ msgstr ""
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Forces integer scaling to round up instead of down."
-msgstr ""
+msgstr "Zaokrągla współczynnik skalowania całkowitego w górę zamiast w dół."
 
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "Forces specific aspect ratio."
-msgstr ""
+msgstr "Wymusza określone proporcje obrazu."
 
 #. TRANSLATION: model2emu
 msgctxt "game_options"
@@ -7394,7 +7400,7 @@ msgstr "Pełna klatka"
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "Full Screen(Stretch)"
-msgstr ""
+msgstr "Pełny ekran (rozciągnij)"
 
 #. TRANSLATION: openmsx
 msgctxt "game_options"
@@ -7967,7 +7973,7 @@ msgstr "Szary - Microvision"
 #. TRANSLATION: libretro/fbneo, libretro/mame, libretro/mame078plus
 msgctxt "game_options"
 msgid "HANDHELD TATE MODE"
-msgstr ""
+msgstr "TRYB PIONOWY KONSOLI (TATE)"
 
 #. TRANSLATION: xenia, xenia-canary
 msgctxt "game_options"
@@ -7977,7 +7983,7 @@ msgstr "TWARDY LIMIT PAMIĘCI PODRĘCZNEJ TEKSTUR"
 #. TRANSLATION: azahar
 msgctxt "game_options"
 msgid "HARDWARE SHADER"
-msgstr ""
+msgstr "SHADER SPRZĘTOWY"
 
 #. TRANSLATION: theforceengine
 msgctxt "game_options"
@@ -8042,7 +8048,7 @@ msgstr "HLE (na-linię)"
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "HLE BIOS"
-msgstr ""
+msgstr "EMULACJA BIOS-U (HLE)"
 
 #. TRANSLATION: scummvm
 msgctxt "game_options"
@@ -8127,6 +8133,8 @@ msgstr ""
 msgctxt "game_options"
 msgid "Helps some games to launch when disabled. May affect performance."
 msgstr ""
+"Wyłączenie tej opcji pozwala uruchomić niektóre gry. Może wpłynąć na "
+"wydajność."
 
 #. TRANSLATION: libretro/dosbox_pure
 msgctxt "game_options"
@@ -8277,7 +8285,7 @@ msgstr "CZYTNIK OBRAZÓW"
 #. TRANSLATION: drastic
 msgctxt "game_options"
 msgid "IMAGE SCALING"
-msgstr ""
+msgstr "SKALOWANIE OBRAZU"
 
 #. TRANSLATION: libretro/kronos
 msgctxt "game_options"
@@ -8297,7 +8305,7 @@ msgstr "ULEPSZONY PODZIAŁ WIELOKĄTÓW"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "INCREASE SAVE SLOT NUMBER"
-msgstr ""
+msgstr "ZWIĘKSZ NUMER SLOTU ZAPISU"
 
 #. TRANSLATION: libretro/mame078plus
 msgctxt "game_options"
@@ -8307,7 +8315,7 @@ msgstr "INTERFEJS WEJŚĆ"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "INTEGER OVERSCALE"
-msgstr ""
+msgstr "ZAOKRĄGLAJ SKALOWANIE W GÓRĘ"
 
 #. TRANSLATION: aethersx2, melonds, pcsx2
 msgctxt "game_options"
@@ -8322,7 +8330,7 @@ msgstr "SKALOWANIE CAŁKOWITE (PIKSELOWE)"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "INTEGER SCALING AXIS"
-msgstr ""
+msgstr "OŚ SKALOWANIA CAŁKOWITEGO"
 
 #. TRANSLATION: duckstation
 msgctxt "game_options"
@@ -8332,7 +8340,7 @@ msgstr "PRZESKALOWANIE CAŁKOWITE"
 #. TRANSLATION: libretro/gpsp, libretro/vba-m
 msgctxt "game_options"
 msgid "INTERFRAME BLENDING"
-msgstr ""
+msgstr "MIESZANIE KLATEK"
 
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
@@ -8444,9 +8452,11 @@ msgstr "Zwiększa wydajność w grach 3D. Może powodować zacinanie się obrazu
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid ""
-"Improves visual fidelity for games that use RBG effects. Can cause issues in "
-"some games."
+"Improves visual fidelity for games that use RBG effects. Can cause issues in"
+" some games."
 msgstr ""
+"Poprawia wygląd gier używających efektów RGB. W niektórych grach może "
+"powodować problemy."
 
 #. TRANSLATION: libretro
 msgctxt "game_options"
@@ -8464,11 +8474,13 @@ msgid ""
 "Increase the rendering resolution when screen is rotated. Makes 3D objects "
 "clearer."
 msgstr ""
+"Zwiększa rozdzielczość renderowania po obróceniu ekranu. Obiekty 3D są "
+"wyraźniejsze."
 
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "Increase the rendering resolution. Makes 3D objects clearer."
-msgstr ""
+msgstr "Zwiększa rozdzielczość renderowania. Obiekty 3D są wyraźniejsze."
 
 #. TRANSLATION: xemu
 msgctxt "game_options"
@@ -8972,7 +8984,7 @@ msgstr "ZAŁADUJ NIESTANDARDOWE TEKSTURY"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "LOAD STATE"
-msgstr ""
+msgstr "WCZYTAJ STAN GRY"
 
 #. TRANSLATION: openmsx
 msgctxt "game_options"
@@ -9744,7 +9756,7 @@ msgstr "Większość gier używa portu 2, niektóre używają portu 1."
 #. TRANSLATION: libretro/vba-m
 msgctxt "game_options"
 msgid "Motion Blur"
-msgstr ""
+msgstr "Rozmycie ruchu"
 
 #. TRANSLATION: mame/aethersx2
 msgctxt "game_options"
@@ -9835,7 +9847,7 @@ msgstr "NOWY TRYB 3DS"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "NEXT SHADER"
-msgstr ""
+msgstr "NASTĘPNY SHADER"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
@@ -10022,7 +10034,7 @@ msgstr "Najbliższy sąsiad"
 #. TRANSLATION: drastic
 msgctxt "game_options"
 msgid "Nearest-neighbor"
-msgstr ""
+msgstr "Metoda najbliższego sąsiada"
 
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
@@ -10625,12 +10637,12 @@ msgstr "PINMAME DMD"
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "PIP CORNER"
-msgstr ""
+msgstr "NAROŻNIK OBRAZU W OBRAZIE"
 
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "PIXEL PERFECT"
-msgstr ""
+msgstr "DOKŁADNE ODWZOROWANIE PIKSELI"
 
 #. TRANSLATION: corsixth
 msgctxt "game_options"
@@ -10695,7 +10707,7 @@ msgstr "TRYB PREZENTACJI"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "PREVIOUS SHADER"
-msgstr ""
+msgstr "POPRZEDNI SHADER"
 
 #. TRANSLATION: duckstation, duckstation
 msgctxt "game_options"
@@ -11305,7 +11317,7 @@ msgstr "ROZDZIELCZOŚĆ RENDEROWANIA"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "RESET EMULATOR"
-msgstr ""
+msgstr "ZRESETUJ EMULATOR"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
@@ -11320,12 +11332,12 @@ msgstr "MNOŻNIK ROZDZIELCZOŚCI"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "RETROARCH HOTKEYS"
-msgstr ""
+msgstr "SKRÓTY RETROARCH"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "RETROARCH MENU"
-msgstr ""
+msgstr "MENU RETROARCH"
 
 #. TRANSLATION: duckstation, shared, shared
 msgctxt "game_options"
@@ -11400,12 +11412,12 @@ msgstr "OBRÓĆ PRZYCISKI KIERUNKU"
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "ROTATE SCREEN"
-msgstr ""
+msgstr "OBRÓĆ EKRAN"
 
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "ROTATE SCREEN RESOLUTION"
-msgstr ""
+msgstr "ROZDZIELCZOŚĆ OBRÓCONEGO EKRANU"
 
 #. TRANSLATION: xenia, xenia-canary
 msgctxt "game_options"
@@ -11719,16 +11731,20 @@ msgid ""
 "Rotates the display and remaps inputs for compatible devices to be used "
 "sideways."
 msgstr ""
+"Obraca obraz i zmienia przypisania przycisków, aby obsługiwane urządzenia "
+"można było trzymać bokiem."
 
 #. TRANSLATION: libretro/mame078plus
 msgctxt "game_options"
 msgid "Rotates the display and remaps inputs for device to be used sideways."
 msgstr ""
+"Obraca obraz i zmienia przypisania przycisków, aby można było trzymać "
+"urządzenie bokiem."
 
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "Rotates the screen."
-msgstr ""
+msgstr "Obraca obraz na ekranie."
 
 #. TRANSLATION: melonds
 msgctxt "game_options"
@@ -11787,7 +11803,7 @@ msgstr "S-Video (Blargg)"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "SAVE STATE"
-msgstr ""
+msgstr "ZAPISZ STAN GRY"
 
 #. TRANSLATION: libretro/dosbox_pure
 msgctxt "game_options"
@@ -11867,7 +11883,7 @@ msgstr "SCREEN PLAYER Z"
 #. TRANSLATION: azahar
 msgctxt "game_options"
 msgid "SCREEN PROPORTION"
-msgstr ""
+msgstr "PROPORCJE EKRANÓW"
 
 #. TRANSLATION: openbor
 msgctxt "game_options"
@@ -11907,7 +11923,7 @@ msgstr "SZEROKOŚĆ EKRANU"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "SCREENSHOT"
-msgstr ""
+msgstr "ZRZUT EKRANU"
 
 #. TRANSLATION: wine
 msgctxt "game_options"
@@ -11972,7 +11988,7 @@ msgstr "POKAŻ BOOTLOGO BIOSU"
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "SHOW FPS"
-msgstr ""
+msgstr "POKAŻ LICZBĘ KLATEK NA SEKUNDĘ"
 
 #. TRANSLATION: libretro/melondsds
 msgctxt "game_options"
@@ -12027,7 +12043,7 @@ msgstr "PRZYŚPIESZENIE SIO"
 #. TRANSLATION: ppsspp
 msgctxt "game_options"
 msgid "SKIP BUFFER EFFECTS"
-msgstr ""
+msgstr "POMIŃ EFEKTY BUFORA OBRAZU"
 
 #. TRANSLATION: theforceengine
 msgctxt "game_options"
@@ -12157,7 +12173,7 @@ msgstr "TYP SPINDASH"
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "SPLORE FILTER"
-msgstr ""
+msgstr "FILTR SPLORE"
 
 #. TRANSLATION: rpcs3
 msgctxt "game_options"
@@ -12267,7 +12283,7 @@ msgstr "ZAMIEŃ GAMEPADY"
 #. TRANSLATION: sh
 msgctxt "game_options"
 msgid "SWITCH A/B and X/Y"
-msgstr ""
+msgstr "ZAMIEŃ A Z B ORAZ X Z Y"
 
 #. TRANSLATION: libretro/tgbdual
 msgctxt "game_options"
@@ -12312,7 +12328,7 @@ msgstr "Pad Saturn"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Scale either height, width, or both."
-msgstr ""
+msgstr "Skaluje wysokość, szerokość lub oba wymiary."
 
 #. TRANSLATION: xemu
 msgctxt "game_options"
@@ -12342,7 +12358,7 @@ msgstr "ScaleForce"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "Scaled"
-msgstr ""
+msgstr "Przeskalowany"
 
 #. TRANSLATION: scummvm
 msgctxt "game_options"
@@ -12478,6 +12494,7 @@ msgstr "Wybierz typ procesora Intel, który chcesz emulować."
 msgctxt "game_options"
 msgid "Select which corner the Picture-in-Picture (PIP) screen appears in."
 msgstr ""
+"Wybierz narożnik dla dodatkowego ekranu w trybie obrazu w obrazie (PiP)."
 
 #. TRANSLATION: libretro/mame, mame/aethersx2
 msgctxt "game_options"
@@ -12566,6 +12583,8 @@ msgctxt "game_options"
 msgid ""
 "Set the number of milliseconds to wait each frame to reduce power usage."
 msgstr ""
+"Ustaw, ile milisekund czekać przy każdej klatce, aby zmniejszyć zużycie "
+"energii."
 
 #. TRANSLATION: dolphin, dolphin, dolphin, dolphin
 msgctxt "game_options"
@@ -12664,7 +12683,7 @@ msgstr "Pokaż informacje kontekstowe razem z grą."
 #. TRANSLATION: lexaloffle/aethersx2
 msgctxt "game_options"
 msgid "Show current FPS during gameplay."
-msgstr ""
+msgstr "Pokazuje liczbę klatek na sekundę podczas gry."
 
 #. TRANSLATION: dolphin
 msgctxt "game_options"
@@ -12752,11 +12771,13 @@ msgid ""
 "Simulates the LCD ghosting used for transparency effects on the original "
 "hardware."
 msgstr ""
+"Naśladuje smużenie LCD, którego oryginalny sprzęt używał do efektów "
+"przezroczystości."
 
 #. TRANSLATION: libretro/gpsp, libretro/vba-m
 msgctxt "game_options"
 msgid "Simulates the color display of the original hardware."
-msgstr ""
+msgstr "Naśladuje kolory wyświetlacza oryginalnego sprzętu."
 
 #. TRANSLATION: libretro/mame078plus
 msgctxt "game_options"
@@ -12834,6 +12855,8 @@ msgid ""
 "Skip buffer effects disables auto frameskip and renders at display output "
 "resolution."
 msgstr ""
+"Pomijanie efektów bufora wyłącza automatyczne pomijanie klatek i renderuje w"
+" rozdzielczości wyjściowej ekranu."
 
 #. TRANSLATION: libretro/desmume, libretro/dosbox, libretro/fbneo, libretro/flycast, libretro/flycastvl, ...
 msgctxt "game_options"
@@ -12943,7 +12966,7 @@ msgstr "Mniejszy"
 #. TRANSLATION: libretro/vba-m, shared
 msgctxt "game_options"
 msgid "Smart"
-msgstr ""
+msgstr "Inteligentny"
 
 #. TRANSLATION: dxx-rebirth
 msgctxt "game_options"
@@ -12993,7 +13016,7 @@ msgstr "Gładkie tekstury."
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "Smooths image using bilinear filtering. May reduce sharpness."
-msgstr ""
+msgstr "Wygładza obraz filtrowaniem dwuliniowym. Może zmniejszyć ostrość."
 
 #. TRANSLATION: libretro/desmume
 msgctxt "game_options"
@@ -13419,6 +13442,8 @@ msgid ""
 "Switches between smooth (Bilinear) and sharp (Nearest Neighbor) image "
 "scaling."
 msgstr ""
+"Przełącza między wygładzaniem dwuliniowym i ostrym skalowaniem metodą "
+"najbliższego sąsiada."
 
 #. TRANSLATION: libretro/dosbox_pure
 msgctxt "game_options"
@@ -13601,7 +13626,7 @@ msgstr "INTERWAŁY CZASOWE OSI"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "TOGGLE FAST FORWARD"
-msgstr ""
+msgstr "WŁĄCZ LUB WYŁĄCZ PRZYSPIESZENIE"
 
 #. TRANSLATION: shared, shared
 msgctxt "game_options"
@@ -13814,6 +13839,8 @@ msgid ""
 "Threads used for pre-fetching carts in Splore (0 = disabled, download only "
 "when selected)."
 msgstr ""
+"Liczba wątków wczytujących kartridże z wyprzedzeniem w Splore. Przy wartości"
+" 0 kartridż pobiera się dopiero po wybraniu."
 
 #. TRANSLATION: libretro/mame, mame/aethersx2
 msgctxt "game_options"
@@ -13889,7 +13916,7 @@ msgstr "Tylko góra"
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "Top-Left (Default)"
-msgstr ""
+msgstr "Lewy górny róg (domyślnie)"
 
 #. TRANSLATION: vpinball, vpinball, vpinball
 msgctxt "game_options"
@@ -13909,7 +13936,7 @@ msgstr "Lewe górne położenie, mały"
 #. TRANSLATION: advanced_drastic
 msgctxt "game_options"
 msgid "Top-Right"
-msgstr ""
+msgstr "Prawy górny róg"
 
 #. TRANSLATION: vpinball, vpinball, vpinball
 msgctxt "game_options"
@@ -14085,7 +14112,7 @@ msgstr "USA (domyślnie)"
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "USE COMPUTE SHADER"
-msgstr ""
+msgstr "UŻYJ SHADERA OBLICZENIOWEGO"
 
 #. TRANSLATION: xemu
 msgctxt "game_options"
@@ -14120,7 +14147,7 @@ msgstr "ZASTOSUJ PROFILE KONTROLERÓW"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "USE PRE-EMPTIVE FRAMES"
-msgstr ""
+msgstr "UŻYJ KLATEK WYPRZEDZAJĄCYCH"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
@@ -14406,7 +14433,7 @@ msgstr "Użyj, jeśli masz problemy z grafiką lub GPU w tym emulatorze."
 #. TRANSLATION: yabasanshiro
 msgctxt "game_options"
 msgid "Use internal emulated BIOS. May affect compatibility with some games."
-msgstr ""
+msgstr "Używa wewnętrznej emulacji BIOS-u. Może wpływać na zgodność z grami."
 
 #. TRANSLATION: libretro/melonds
 msgctxt "game_options"
@@ -14429,6 +14456,8 @@ msgid ""
 "Use preemptive frames instead of run-ahead. Only runs ahead when controller "
 "state changes."
 msgstr ""
+"Używa klatek wyprzedzających zamiast trybu Run-Ahead. Oblicza je z "
+"wyprzedzeniem tylko po zmianie stanu kontrolera."
 
 #. TRANSLATION: libretro/mame, libretro/mamevirtual
 msgctxt "game_options"
@@ -14956,12 +14985,12 @@ msgstr "Działa z trybem 'Dokładnym cyklowo' i dla kilku gier."
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "X"
-msgstr ""
+msgstr "X"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "X.5"
-msgstr ""
+msgstr "X.5"
 
 #. TRANSLATION: libretro/mupen64plus-next
 msgctxt "game_options"
@@ -14981,7 +15010,7 @@ msgstr "XBOX LIVE ARCADE"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Y"
-msgstr ""
+msgstr "Y"
 
 #. TRANSLATION: libretro/vice_x128, libretro/vice_xpet, libretro/vice_xplus4, libretro/vice_xvic
 msgctxt "game_options"
@@ -14996,17 +15025,17 @@ msgstr "Y = Fire, B = Dół"
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Y+X"
-msgstr ""
+msgstr "Y+X"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Y+X.5"
-msgstr ""
+msgstr "Y+X.5"
 
 #. TRANSLATION: shared
 msgctxt "game_options"
 msgid "Y.5+X.5"
-msgstr ""
+msgstr "Y.5+X.5"
 
 #. TRANSLATION: tsugaru, vice
 msgctxt "game_options"
@@ -15062,7 +15091,7 @@ msgstr "Zulus"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "a"
-msgstr ""
+msgstr "A"
 
 #. TRANSLATION: libretro/vice_xpet
 msgctxt "game_options"
@@ -15072,7 +15101,7 @@ msgstr "bursztyn"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "b"
-msgstr ""
+msgstr "B"
 
 #. TRANSLATION: cgenius
 msgctxt "game_options"
@@ -15157,12 +15186,12 @@ msgstr "mroczny rycerz"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "diagonal filter"
-msgstr ""
+msgstr "filtr ukośny"
 
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "down"
-msgstr ""
+msgstr "dół"
 
 #. TRANSLATION: libretro/dosbox
 msgctxt "game_options"
@@ -15256,17 +15285,17 @@ msgstr "wewnętrzny (zmienna k/s)"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "l1"
-msgstr ""
+msgstr "L1"
 
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "l2"
-msgstr ""
+msgstr "L2"
 
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "l3"
-msgstr ""
+msgstr "L3"
 
 #. TRANSLATION: libretro/puae, libretro/puae2021
 msgctxt "game_options"
@@ -15281,7 +15310,7 @@ msgstr "większe"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "left"
-msgstr ""
+msgstr "lewo"
 
 #. TRANSLATION: libretro/desmume, libretro/melonds
 msgctxt "game_options"
@@ -15296,7 +15325,7 @@ msgstr "liniowa"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "lottes crt"
-msgstr ""
+msgstr "Lottes CRT"
 
 #. TRANSLATION: libretro/puae, libretro/puae2021, libretro/vice_x128, libretro/vice_x64, libretro/vice_x64sc, ...
 msgctxt "game_options"
@@ -15326,7 +15355,7 @@ msgstr "minimalnie"
 #. TRANSLATION: yabasanshiro, yabasanshiro
 msgctxt "game_options"
 msgid "native"
-msgstr ""
+msgstr "natywna"
 
 #. TRANSLATION: cgenius, mupen64plus
 msgctxt "game_options"
@@ -15336,12 +15365,12 @@ msgstr "najbliższe"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "none"
-msgstr ""
+msgstr "brak"
 
 #. TRANSLATION: pcsx2
 msgctxt "game_options"
 msgid "nxagss"
-msgstr ""
+msgstr "nxagss"
 
 #. TRANSLATION: libretro/kronos, libretro/puae, libretro/puae2021, libretro/vb, yabasanshiro
 msgctxt "game_options"
@@ -15356,7 +15385,7 @@ msgstr "oryginalny gameboy"
 #. TRANSLATION: yabasanshiro, yabasanshiro
 msgctxt "game_options"
 msgid "original(default)"
-msgstr ""
+msgstr "oryginalne (domyślnie)"
 
 #. TRANSLATION: libretro/vba-m
 msgctxt "game_options"
@@ -15371,17 +15400,17 @@ msgstr "szybka zmiana"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "r1"
-msgstr ""
+msgstr "R1"
 
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "r2"
-msgstr ""
+msgstr "R2"
 
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "r3"
-msgstr ""
+msgstr "R3"
 
 #. TRANSLATION: libretro/vb
 msgctxt "game_options"
@@ -15401,7 +15430,7 @@ msgstr "czerwony/elektryczny cyjan"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "right"
-msgstr ""
+msgstr "prawo"
 
 #. TRANSLATION: libretro/desmume, libretro/melonds
 msgctxt "game_options"
@@ -15411,7 +15440,7 @@ msgstr "prawo/lewo"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "scanlines"
-msgstr ""
+msgstr "linie skanowania"
 
 #. TRANSLATION: libretro/puae, libretro/puae2021, libretro/vice_x128, libretro/vice_x64, libretro/vice_x64sc, ...
 msgctxt "game_options"
@@ -15441,7 +15470,7 @@ msgstr "góra/dół"
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "triangular filter"
-msgstr ""
+msgstr "filtr trójkątny"
 
 #. TRANSLATION: mupen64plus
 msgctxt "game_options"
@@ -15451,12 +15480,12 @@ msgstr "trzyliniowe"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "up"
-msgstr ""
+msgstr "góra"
 
 #. TRANSLATION: aethersx2, pcsx2
 msgctxt "game_options"
 msgid "wave filter"
-msgstr ""
+msgstr "filtr falowy"
 
 #. TRANSLATION: libretro/vba-m
 msgctxt "game_options"
@@ -15471,7 +15500,7 @@ msgstr "biały"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "x"
-msgstr ""
+msgstr "X"
 
 #. TRANSLATION: duckstation
 msgctxt "game_options"
@@ -15491,7 +15520,7 @@ msgstr "xBRZ (domyślnie)"
 #. TRANSLATION: shared, shared, shared, shared, shared, ...
 msgctxt "game_options"
 msgid "y"
-msgstr ""
+msgstr "Y"
 
 #. TRANSLATION: libretro/vice_xplus4
 msgctxt "game_options"
