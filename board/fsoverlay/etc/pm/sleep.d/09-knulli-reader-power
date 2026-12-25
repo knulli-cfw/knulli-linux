@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("volume", "brightness"):
+        value = sys.argv[2]
+        limit = 200 if sys.argv[1] == "volume" else 100
+        if not (1 <= len(value) <= 3 and value.isascii() and value.isdigit() and int(value) <= limit):
+            return
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+                client.setblocking(False)
+                command = b"V" if sys.argv[1] == "volume" else b"B"
+                client.sendto(command + value.encode("ascii"), "/var/run/knulli-reader-power.sock")
+        except OSError:
+            pass
+        return
+    commands = {"suspend": b"L", "resume": b"U", "thaw": b"U", "shutdown": b"Q", "reboot": b"R"}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        return
+    command = commands[sys.argv[1]]
+    if command == b"U":
+        try:
+            wake = int(Path("/var/run/rtc-wake.epoch").read_text().strip())
+            if abs(time.time() - wake) <= 10:
+                return
+        except (OSError, ValueError):
+            pass
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.settimeout(10 if command == b"L" else 4.5)
+            client.bind(f"\0knulli-reader-{os.getpid()}")
+            client.sendto(command, "/var/run/knulli-reader-power.sock")
+            if command != b"U":
+                client.recv(1)
+    except OSError:
+        # A stopped frontend or unavailable audio must not prevent the power action.
+        return
+
+
+if __name__ == "__main__":
+    main()
