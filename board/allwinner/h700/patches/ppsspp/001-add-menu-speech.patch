@@ -1,0 +1,360 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4cb1106..82b5765 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1541,6 +1541,7 @@ list(APPEND NativeAppSource
+ 	UI/ImDebugger/ImStructViewer.h
+ 	UI/DiscordIntegration.cpp
+ 	UI/NativeApp.cpp
++	UI/LinuxMenuSpeech.cpp
+ 	UI/BackgroundAudio.h
+ 	UI/BackgroundAudio.cpp
+ 	UI/ChatScreen.h
+diff --git a/Common/UI/PopupScreens.cpp b/Common/UI/PopupScreens.cpp
+index 699082c..16c41f7 100644
+--- a/Common/UI/PopupScreens.cpp
++++ b/Common/UI/PopupScreens.cpp
+@@ -626,6 +626,18 @@ void AbstractChoiceWithValueDisplay::GetContentDimensionsBySpec(const UIContext
+ 	h = std::max(h, valueH);
+ }
+ 
++std::string AbstractChoiceWithValueDisplay::DescribeForSpeech() const {
++	std::string speech = Choice::DescribeText();
++	if (!passwordMasking_) {
++		std::string value = ValueText();
++		if (!value.empty()) {
++			speech += ". ";
++			speech += value;
++		}
++	}
++	return speech;
++}
++
+ void AbstractChoiceWithValueDisplay::Draw(UIContext &dc) {
+ 	Style style = dc.theme->itemStyle;
+ 	if (!IsEnabled()) {
+diff --git a/Common/UI/PopupScreens.h b/Common/UI/PopupScreens.h
+index be57d09..42a2117 100644
+--- a/Common/UI/PopupScreens.h
++++ b/Common/UI/PopupScreens.h
+@@ -64,6 +64,10 @@ class MessagePopupScreen : public PopupScreen {
+ 		: PopupScreen(title, button1, button2), message_(message), callback_(callback) {}
+ 
+ 	const char *tag() const override { return "MessagePopupScreen"; }
++	std::string DescribeForSpeech() const override {
++		std::string title = PopupScreen::DescribeForSpeech();
++		return title.empty() ? message_ : title + ". " + message_;
++	}
+ 
+ 	UI::Event OnChoice;
+ 
+diff --git a/Common/UI/Screen.h b/Common/UI/Screen.h
+index 447e86a..5776783 100644
+--- a/Common/UI/Screen.h
++++ b/Common/UI/Screen.h
+@@ -100,6 +100,7 @@ class Screen {
+ 	void setScreenManager(ScreenManager *sm) { screenManager_ = sm; }
+ 
+ 	virtual const char *tag() const = 0;
++	virtual std::string DescribeForSpeech() const { return ""; }
+ 
+ 	virtual bool isTransparent() const { return false; }
+ 	virtual bool isTopLevel() const { return false; }
+diff --git a/Common/UI/UIScreen.h b/Common/UI/UIScreen.h
+index c8ba768..79b61e9 100644
+--- a/Common/UI/UIScreen.h
++++ b/Common/UI/UIScreen.h
+@@ -102,6 +102,7 @@ class PopupScreen : public UIDialogScreen {
+ 	virtual void CreatePopupContents(UI::ViewGroup *parent) = 0;
+ 	void CreateViews() override;
+ 	bool isTransparent() const override { return true; }
++	std::string DescribeForSpeech() const override { return title_; }
+ 	void touch(const TouchInput &touch) override;
+ 	bool key(const KeyInput &key) override;
+ 
+diff --git a/Common/UI/View.cpp b/Common/UI/View.cpp
+index 8137a0f..76bf153 100644
+--- a/Common/UI/View.cpp
++++ b/Common/UI/View.cpp
+@@ -814,6 +814,15 @@ std::string CheckBox::DescribeText() const {
+ 	return text;
+ }
+ 
++std::string CheckBox::DescribeForSpeech() const {
++	auto d = GetI18NCategory(I18NCat::DIALOG);
++	auto u = GetI18NCategory(I18NCat::UI_ELEMENTS);
++	std::string speech = ApplySafeSubstitutions(u->T("%1 checkbox"), text_);
++	speech += ". ";
++	speech += Toggled() ? d->T("On") : d->T("Off");
++	return speech;
++}
++
+ void CheckBox::GetContentDimensions(const UIContext &dc, float &w, float &h) const {
+ 	ImageID image = Toggled() ? dc.theme->checkOn : dc.theme->checkOff;
+ 	if (imageID_.isValid()) {
+@@ -1227,6 +1236,11 @@ std::string TextEdit::DescribeText() const {
+ 	return ApplySafeSubstitutions(u->T("%1 text field"), GetText());
+ }
+ 
++std::string TextEdit::DescribeForSpeech() const {
++	auto u = GetI18NCategory(I18NCat::UI_ELEMENTS);
++	return ApplySafeSubstitutions(u->T("%1 text field"), title_);
++}
++
+ // Handles both windows and unix line endings.
+ static std::string FirstLine(const std::string &text) {
+ 	size_t pos = text.find("\r\n");
+diff --git a/Common/UI/View.h b/Common/UI/View.h
+index dcdc5dc..b6e955c 100644
+--- a/Common/UI/View.h
++++ b/Common/UI/View.h
+@@ -400,6 +400,7 @@ class View {
+ 	virtual std::string DescribeLog() const;
+ 	// Accessible/searchable description.
+ 	virtual std::string DescribeText() const { return ""; }
++	virtual std::string DescribeForSpeech() const { return DescribeText(); }
+ 
+ 	virtual void FocusChanged(int focusFlags) {}
+ 	virtual void PersistData(PersistStatus status, std::string anonId, PersistMap &storage);
+@@ -837,6 +838,7 @@ class AbstractChoiceWithValueDisplay : public Choice {
+ 	}
+ 
+ 	void Draw(UIContext &dc) override;
++	std::string DescribeForSpeech() const override;
+ 	void GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const override;
+ 
+ 	void SetPasswordDisplay() {
+@@ -902,6 +904,7 @@ class CheckBox : public ClickableItem {
+ 
+ 	void Draw(UIContext &dc) override;
+ 	std::string DescribeText() const override;
++	std::string DescribeForSpeech() const override;
+ 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override;
+ 
+ 	EventReturn OnClicked(EventParams &e);
+@@ -1063,6 +1066,7 @@ class TextEdit : public View {
+ 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override;
+ 	void Draw(UIContext &dc) override;
+ 	std::string DescribeText() const override;
++	std::string DescribeForSpeech() const override;
+ 	bool Key(const KeyInput &key) override;
+ 	bool Touch(const TouchInput &touch) override;
+ 
+diff --git a/UI/LinuxMenuSpeech.cpp b/UI/LinuxMenuSpeech.cpp
+new file mode 100644
+index 0000000..a78c10f
+--- /dev/null
++++ b/UI/LinuxMenuSpeech.cpp
+@@ -0,0 +1,124 @@
++#include "UI/LinuxMenuSpeech.h"
++
++#if defined(__linux__) && !defined(__ANDROID__)
++
++#include <algorithm>
++#include <cerrno>
++#include <climits>
++#include <cstdlib>
++#include <cstring>
++#include <fcntl.h>
++#include <signal.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <utility>
++
++#include "Common/UI/Root.h"
++#include "Common/UI/Screen.h"
++#include "Common/UI/View.h"
++
++extern char **environ;
++
++static int SpeechSetting(const char *variable, int defaultValue, int minimum, int maximum) {
++	const char *setting = std::getenv(variable);
++	if (!setting || !*setting)
++		return defaultValue;
++	char *end = nullptr;
++	long value = std::strtol(setting, &end, 10);
++	if (*end || value < INT_MIN || value > INT_MAX)
++		return defaultValue;
++	return std::clamp(static_cast<int>(value), minimum, maximum);
++}
++
++LinuxMenuSpeech::~LinuxMenuSpeech() {
++	StopSpeech();
++}
++
++bool LinuxMenuSpeech::IsEnabled() {
++	const char *enabled = std::getenv("PPSSPP_MENU_SPEECH");
++	return enabled && std::strcmp(enabled, "1") == 0;
++}
++
++void LinuxMenuSpeech::StopSpeech() {
++	if (child_ <= 0)
++		return;
++	int result;
++	do {
++		result = waitpid(child_, nullptr, WNOHANG);
++	} while (result == -1 && errno == EINTR);
++	if (result == 0) {
++		kill(child_, SIGKILL);
++		while (waitpid(child_, nullptr, 0) == -1 && errno == EINTR) {
++		}
++	}
++	child_ = -1;
++}
++
++void LinuxMenuSpeech::Reset() {
++	StopSpeech();
++	lastScreen_ = nullptr;
++	lastFocus_ = nullptr;
++	lastText_.clear();
++}
++
++void LinuxMenuSpeech::Update(ScreenManager &manager, bool inGame, const std::string &language) {
++	if (!IsEnabled())
++		return;
++	if (child_ > 0 && waitpid(child_, nullptr, WNOHANG) == child_)
++		child_ = -1;
++	if (inGame) {
++		Reset();
++		return;
++	}
++
++	const Screen *screen;
++	const UI::View *focus;
++	std::string text;
++	std::string context;
++	{
++		std::lock_guard<std::recursive_mutex> lock(manager.inputLock_);
++		screen = manager.topScreen();
++		focus = UI::GetFocusedView();
++		if (screen && screen != lastScreen_)
++			context = screen->DescribeForSpeech();
++		if (focus && focus->GetVisibility() == UI::V_VISIBLE)
++			text = focus->DescribeForSpeech();
++	}
++	if (screen == lastScreen_ && focus == lastFocus_ && text == lastText_)
++		return;
++	lastScreen_ = screen;
++	lastFocus_ = focus;
++	lastText_ = text;
++	if (!context.empty())
++		text = text.empty() ? std::move(context) : context + ". " + text;
++	StopSpeech();
++	if (text.empty())
++		return;
++
++	std::string voice = language.substr(0, language.find_first_of("_-"));
++	if (voice.size() < 2 || voice.size() > 3 || voice.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos)
++		voice = "en";
++	std::string rate = std::to_string(SpeechSetting("PPSSPP_MENU_SPEECH_RATE", 175, 80, 900));
++	std::string pitch = std::to_string(SpeechSetting("PPSSPP_MENU_SPEECH_PITCH", 50, 0, 100));
++	char program[] = "espeak";
++	char utf8[] = "-b1";
++	char voiceOption[] = "-v";
++	char rateOption[] = "-s";
++	char pitchOption[] = "-p";
++	char endOptions[] = "--";
++	char *arguments[] = { program, utf8, voiceOption, voice.data(), rateOption, rate.data(),
++		pitchOption, pitch.data(), endOptions, text.data(), nullptr };
++	posix_spawn_file_actions_t actions;
++	if (posix_spawn_file_actions_init(&actions) != 0)
++		return;
++	if (posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0 &&
++		posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0) {
++		pid_t child;
++		if (posix_spawnp(&child, program, &actions, nullptr, arguments, environ) == 0)
++			child_ = child;
++	}
++	posix_spawn_file_actions_destroy(&actions);
++}
++
++#endif
+diff --git a/UI/LinuxMenuSpeech.h b/UI/LinuxMenuSpeech.h
+new file mode 100644
+index 0000000..8b49f1b
+--- /dev/null
++++ b/UI/LinuxMenuSpeech.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#if defined(__linux__) && !defined(__ANDROID__)
++
++#include <string>
++#include <sys/types.h>
++
++class ScreenManager;
++
++class LinuxMenuSpeech {
++public:
++	~LinuxMenuSpeech();
++	static bool IsEnabled();
++	void Update(ScreenManager &manager, bool inGame, const std::string &language);
++	void Reset();
++
++private:
++	void StopSpeech();
++
++	pid_t child_ = -1;
++	const void *lastScreen_ = nullptr;
++	const void *lastFocus_ = nullptr;
++	std::string lastText_;
++};
++
++#endif
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index 67231f2..a7e7c65 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -53,7 +53,9 @@
+ #include "Common/GPU/OpenGL/GLFeatures.h"
+ #include "Common/GPU/thin3d.h"
+ #include "Common/UI/UI.h"
++#include "Common/UI/Root.h"
+ #include "Common/UI/Screen.h"
++#include "UI/LinuxMenuSpeech.h"
+ #include "Common/UI/Context.h"
+ #include "Common/UI/View.h"
+ #include "Common/UI/IconCache.h"
+@@ -751,6 +753,10 @@ void NativeInit(int argc, const char *argv[], const char *savegame_dir, const ch
+ 	g_DownloadManager.SetCacheDir(GetSysDirectory(DIRECTORY_APP_CACHE));
+ 
+ 	DEBUG_LOG(Log::System, "ScreenManager!");
++#if defined(__linux__) && !defined(__ANDROID__)
++	if (LinuxMenuSpeech::IsEnabled())
++		UI::EnableFocusMovement(true);
++#endif
+ 	g_screenManager = new ScreenManager();
+ 	if (g_Config.memStickDirectory.empty()) {
+ 		INFO_LOG(Log::System, "No memstick directory! Asking for one to be configured.");
+@@ -1044,6 +1050,10 @@ void CallbackPostRender(UIContext *dc, void *userdata) {
+ 
+ static void SendMouseDeltaAxis();
+ 
++#if defined(__linux__) && !defined(__ANDROID__)
++static LinuxMenuSpeech linuxMenuSpeech;
++#endif
++
+ void NativeFrame(GraphicsContext *graphicsContext) {
+ 	PROFILE_END_FRAME();
+ 
+@@ -1096,6 +1106,9 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+ 	g_iconCache.FrameUpdate();
+ 
+ 	g_screenManager->update();
++#if defined(__linux__) && !defined(__ANDROID__)
++	linuxMenuSpeech.Update(*g_screenManager, GetUIState() == UISTATE_INGAME, g_Config.sLanguageIni);
++#endif
+ 
+ 	// Do this after g_screenManager.update() so we can receive setting changes before rendering.
+ 	{
+@@ -1495,6 +1508,9 @@ bool NativeIsRestarting() {
+ }
+ 
+ void NativeShutdown() {
++#if defined(__linux__) && !defined(__ANDROID__)
++	linuxMenuSpeech.Reset();
++#endif
+ 	Achievements::Shutdown();
+ 
+ 	if (g_Config.bAchievementsEnable) {
