@@ -18,6 +18,8 @@ IN=/usr/share/knulli/datainit
 OUT=/userdata
 # force the creation of some directories
 for DIR in cheats \
+           library \
+           recordings \
            screenshots \
            system/.cache \
            system/bluetooth \
