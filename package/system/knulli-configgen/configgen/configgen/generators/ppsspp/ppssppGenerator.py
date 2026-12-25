@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from xml.etree import ElementTree
 
 from ... import Command
-from ...batoceraPaths import CONFIGS, SAVES
+from ...batoceraPaths import CONFIGS, ES_SETTINGS, SAVES
 from ...controller import generate_sdl_game_controller_config
 from ..Generator import Generator
 from . import ppssppConfig, ppssppControllers
@@ -11,6 +12,27 @@ from .ppssppPaths import PPSSPP_CONFIG_DIR
 
 if TYPE_CHECKING:
     from ...types import HotkeysContext
+
+
+def menuSpeechEnvironment() -> dict[str, str]:
+    try:
+        settings = ElementTree.parse(ES_SETTINGS).getroot()
+    except (OSError, ElementTree.ParseError):
+        return {}
+
+    enabled = settings.find("bool[@name='TTS']")
+    if enabled is None or enabled.get("value") != "true":
+        return {}
+
+    env = {"PPSSPP_MENU_SPEECH": "1"}
+    for setting, variable in (
+        ("TTSRate", "PPSSPP_MENU_SPEECH_RATE"),
+        ("TTSPitch", "PPSSPP_MENU_SPEECH_PITCH"),
+    ):
+        entry = settings.find(f"int[@name='{setting}']")
+        if entry is not None and (value := entry.get("value")):
+            env[variable] = value
+    return env
 
 
 class PPSSPPGenerator(Generator):
@@ -69,7 +91,8 @@ class PPSSPPGenerator(Generator):
             env={
                 "XDG_CONFIG_HOME":CONFIGS,
                 "XDG_DATA_HOME":SAVES,
-                "SDL_GAMECONTROLLERCONFIG": generate_sdl_game_controller_config(playersControllers)
+                "SDL_GAMECONTROLLERCONFIG": generate_sdl_game_controller_config(playersControllers),
+                **menuSpeechEnvironment()
             }
         )
 
