@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ("suspend", "resume", "thaw"):
+        return
+    lock = sys.argv[1] == "suspend"
+    if not lock:
+        try:
+            wake = int(Path("/var/run/rtc-wake.epoch").read_text().strip())
+            if abs(time.time() - wake) <= 10:
+                return
+        except (OSError, ValueError):
+            pass
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.settimeout(10)
+            client.bind(f"\0knulli-reader-{os.getpid()}")
+            client.sendto(b"L" if lock else b"U", "/var/run/knulli-reader-power.sock")
+            if lock:
+                client.recv(1)
+    except OSError:
+        # A stopped frontend or an unavailable audio device must not prevent suspend.
+        return
+
+
+if __name__ == "__main__":
+    main()
