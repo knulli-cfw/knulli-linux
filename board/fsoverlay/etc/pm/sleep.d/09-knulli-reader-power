@@ -20,10 +20,11 @@ def main():
         except OSError:
             pass
         return
-    if len(sys.argv) != 2 or sys.argv[1] not in ("suspend", "resume", "thaw"):
+    commands = {"suspend": b"L", "resume": b"U", "thaw": b"U", "shutdown": b"Q", "reboot": b"R"}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
         return
-    lock = sys.argv[1] == "suspend"
-    if not lock:
+    command = commands[sys.argv[1]]
+    if command == b"U":
         try:
             wake = int(Path("/var/run/rtc-wake.epoch").read_text().strip())
             if abs(time.time() - wake) <= 10:
@@ -33,13 +34,13 @@ def main():
 
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
-            client.settimeout(10)
+            client.settimeout(10 if command == b"L" else 4.5)
             client.bind(f"\0knulli-reader-{os.getpid()}")
-            client.sendto(b"L" if lock else b"U", "/var/run/knulli-reader-power.sock")
-            if lock:
+            client.sendto(command, "/var/run/knulli-reader-power.sock")
+            if command != b"U":
                 client.recv(1)
     except OSError:
-        # A stopped frontend or an unavailable audio device must not prevent suspend.
+        # A stopped frontend or unavailable audio must not prevent the power action.
         return
 
 
