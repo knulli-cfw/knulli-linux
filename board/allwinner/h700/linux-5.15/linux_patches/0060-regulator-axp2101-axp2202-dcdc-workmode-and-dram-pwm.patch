@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fbalazsy <frantisekbalazsy@gmail.com>
+Date: Sat, 26 Dec 2026 00:22:07 +0100
+Subject: [PATCH] regulator: axp2101: support AXP2202 DCDC workmode and enable
+ DCDC3 PWM on H700
+
+axp2101_regulator_probe() reads x-powers,dcdc-workmode from each DCDC
+regulator node, but axp20x_set_dcdc_workmode() had no AXP2202_ID case
+and returned -EINVAL. On AXP2202/AXP717, Force-PWM mode for DCDC1..DCDC4
+is controlled by bits 2..5 of AXP2202_DCDC_CFG1 (0x81).
+
+In addition, sun50i-h700-anbernic.dtsi enabled Force-PWM only on DCDC1
+(CPU) and DCDC2 (GPU/SYS) under power_sply while omitting DCDC3 (LPDDR4
+DRAM), leaving DCDC3 in Auto-PFM burst mode at light idle/2D DRAM loads
+where switching frequency drops into the audible range.
+
+Wire up AXP2202_ID in axp20x_set_dcdc_workmode(), drop DCDC1..DCDC4 back
+to Auto-PFM across system suspend/resume for lower standby quiescent
+current, and enable Force-PWM on DCDC1..DCDC3 in sun50i-h700-anbernic.dtsi.
+---
+ .../dts/allwinner/sun50i-h700-anbernic.dtsi   |  4 ++
+ .../power/regulator/axp2101-regulator.c       | 61 +++++++++++++++++++
+ 2 files changed, 65 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+index b1c53a4..c148c31 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic.dtsi
+@@ -1498,6 +1498,7 @@
+ 			cldo4_vol = <0x10d5c4>;
+ 			dcdc1_mode = <0x01>;
+ 			dcdc2_mode = <0x01>;
++			dcdc3_mode = <0x01>;
+ 			bc12_mode = <0x00>;
+ 			ntc_status = <0x00>;
+ 		};
+@@ -2383,6 +2384,7 @@
+ 					regulator-max-microvolt = <0x177fa0>;
+ 					regulator-ramp-delay = <0xfa>;
+ 					regulator-enable-ramp-delay = <0x3e8>;
++					x-powers,dcdc-workmode = <1>;
+ 					regulator-boot-on;
+ 					regulator-always-on;
+ 				};
+@@ -2393,6 +2395,7 @@
+ 					regulator-max-microvolt = <0x33e140>;
+ 					regulator-ramp-delay = <0xfa>;
+ 					regulator-enable-ramp-delay = <0x3e8>;
++					x-powers,dcdc-workmode = <1>;
+ 					regulator-boot-on;
+ 					regulator-always-on;
+ 				};
+@@ -2403,6 +2406,7 @@
+ 					regulator-max-microvolt = <0x1c1380>;
+ 					regulator-ramp-delay = <0xfa>;
+ 					regulator-enable-ramp-delay = <0x3e8>;
++					x-powers,dcdc-workmode = <1>;
+ 					regulator-always-on;
+ 				};
+ 
+diff --git a/bsp/drivers/power/regulator/axp2101-regulator.c b/bsp/drivers/power/regulator/axp2101-regulator.c
+index 4dc05ef..ea8704b 100644
+--- a/bsp/drivers/power/regulator/axp2101-regulator.c
++++ b/bsp/drivers/power/regulator/axp2101-regulator.c
+@@ -47,6 +47,12 @@ extern void sun55iw3_pinctrl_fix_over_voltage(bool is_cpus_gpio);
+ #define AXP803_MISC_N_VBUSEN_FUNC	BIT(4)
+ 
+ #define AXP2202_MISC_N_RBFETEN_FUNC	BIT(0)
++#define AXP2202_DCDC_PWM_MASK		GENMASK(5, 2)
++
++struct axp2101_regulator_pm {
++	struct axp20x_dev *axp20x;
++	unsigned int dcdc_cfg1;
++};
+ 
+ #define AXP_DESC_IO(_family, _id, _match, _supply, _min, _max, _step, _vreg,	\
+ 		    _vmask, _ereg, _emask, _enable_val, _disable_val)		\
+@@ -1347,6 +1353,15 @@ static int axp20x_set_dcdc_workmode(struct regulator_dev *rdev, int id, u32 work
+ 		workmode <<= id - AXP22X_DCDC1;
+ 		break;
+ 
++	case AXP2202_ID:
++		if (id < AXP2202_DCDC1 || id > AXP2202_DCDC4)
++			return -EINVAL;
++
++		reg = AXP2202_DCDC_CFG1;
++		mask = BIT(id - AXP2202_DCDC1 + 2);
++		workmode = workmode ? mask : 0;
++		break;
++
+ 	default:
+ 		/* should not happen */
+ 		WARN_ON(1);
+@@ -1500,6 +1515,16 @@ static int axp2101_regulator_probe(struct platform_device *pdev)
+ 		return -EINVAL;
+ 	}
+ 
++	if (axp20x->variant == AXP2202_ID) {
++		struct axp2101_regulator_pm *pm;
++
++		pm = devm_kzalloc(&pdev->dev, sizeof(*pm), GFP_KERNEL);
++		if (!pm)
++			return -ENOMEM;
++		pm->axp20x = axp20x;
++		platform_set_drvdata(pdev, pm);
++	}
++
+ 	/* This only sets the dcdc freq. Ignore any errors */
+ 	axp20x_regulator_parse_dt(pdev);
+ 
+@@ -1682,6 +1707,41 @@ static int axp2101_regulator_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static int __maybe_unused axp2101_regulator_suspend(struct device *dev)
++{
++	struct axp2101_regulator_pm *pm = dev_get_drvdata(dev);
++
++	if (!pm || pm->axp20x->variant != AXP2202_ID)
++		return 0;
++
++	if (regmap_read(pm->axp20x->regmap, AXP2202_DCDC_CFG1, &pm->dcdc_cfg1))
++		return 0;
++
++	if (pm->dcdc_cfg1 & AXP2202_DCDC_PWM_MASK)
++		regmap_update_bits(pm->axp20x->regmap, AXP2202_DCDC_CFG1,
++				   AXP2202_DCDC_PWM_MASK, 0);
++
++	return 0;
++}
++
++static int __maybe_unused axp2101_regulator_resume(struct device *dev)
++{
++	struct axp2101_regulator_pm *pm = dev_get_drvdata(dev);
++
++	if (!pm || pm->axp20x->variant != AXP2202_ID)
++		return 0;
++
++	if (pm->dcdc_cfg1 & AXP2202_DCDC_PWM_MASK)
++		regmap_update_bits(pm->axp20x->regmap, AXP2202_DCDC_CFG1,
++				   AXP2202_DCDC_PWM_MASK,
++				   pm->dcdc_cfg1 & AXP2202_DCDC_PWM_MASK);
++
++	return 0;
++}
++
++static SIMPLE_DEV_PM_OPS(axp2101_regulator_pm_ops,
++			 axp2101_regulator_suspend, axp2101_regulator_resume);
++
+ static int axp2101_regulator_remove(struct platform_device *pdev)
+ {
+ 	return 0;
+@@ -1698,6 +1758,7 @@ static struct platform_driver axp2101_regulator_driver = {
+ 	.driver	= {
+ 		.of_match_table = axp_regulator_id_tab,
+ 		.name		= "axp2101-regulator",
++		.pm		= &axp2101_regulator_pm_ops,
+ 	},
+ };
+ 
+-- 
+2.56.1
+
