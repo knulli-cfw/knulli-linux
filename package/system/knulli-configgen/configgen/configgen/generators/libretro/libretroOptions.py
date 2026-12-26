@@ -2734,10 +2734,20 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('pcsx_rearmed_show_bios_bootlogo', '"disabled"')
         # Frameskip
-        if system.isOptSet('frameskip_pcsx'):
-            coreSettings.save('pcsx_rearmed_frameskip', '"' + system.config['frameskip_pcsx'] + '"')
+        frameskip = str(system.config['frameskip_pcsx']) if system.isOptSet('frameskip_pcsx') else '0'
+        if frameskip == 'auto':
+            coreSettings.save('pcsx_rearmed_frameskip_type', '"auto"')
+            coreSettings.save('pcsx_rearmed_frameskip_interval', '"3"')
+        elif frameskip != '0':
+            coreSettings.save('pcsx_rearmed_frameskip_type', '"fixed_interval"')
+            coreSettings.save('pcsx_rearmed_frameskip_interval', '"' + frameskip + '"')
         else:
-            coreSettings.save('pcsx_rearmed_frameskip', '"0"')
+            coreSettings.save('pcsx_rearmed_frameskip_type', '"disabled"')
+        # Threaded rendering: draw on a second CPU core
+        if system.isOptSet('pcsx_rearmed_gpu_thread_rendering'):
+            coreSettings.save('pcsx_rearmed_gpu_thread_rendering', '"' + system.config['pcsx_rearmed_gpu_thread_rendering'] + '"')
+        else:
+            coreSettings.save('pcsx_rearmed_gpu_thread_rendering', '"auto"')
         # Enhanced resolution at the cost of lower performance
         if system.isOptSet('neon_enhancement') and system.config['neon_enhancement'] != 'disabled':
             if system.config['neon_enhancement'] == 'enabled':

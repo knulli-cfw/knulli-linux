@@ -5196,9 +5196,17 @@ libretro:
                 description: Skip frames to improve performance, at the cost of choppy motion.
                 choices:
                     "Off":              0
+                    "Auto":             auto
                     "1":                1
                     "2":                2
                     "3":                3
+            pcsx_rearmed_gpu_thread_rendering:
+                prompt:      THREADED RENDERING
+                description: Draw graphics on a second CPU core. Improves performance. Turn off if a game shows glitches.
+                choices:
+                    "Auto (Default)":   auto
+                    "Off":              disabled
+                    "On":               enabled
             neon_enhancement:
                 prompt:      ENHANCED RENDERING RESOLUTION
                 description: Double the rendering resolution.
