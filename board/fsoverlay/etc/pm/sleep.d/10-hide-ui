@@ -1,6 +1,15 @@
 #!/bin/sh
 
 WAKE_TIME="/var/run/rtc-wake.epoch"
+WAKE_IRQS="/var/run/rtc-wake.irqs"
+
+# Mirrored from knulli-suspend: did an RTC alarm fire since we went to sleep?
+rtc_alarm_fired() {
+    read -r before < "$WAKE_IRQS" 2>/dev/null || return 1
+    after="$(awk 'tolower($0) ~ /rtc/ { found = 1; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) n += $i }
+                  END { if (found) print n + 0 }' /proc/interrupts 2>/dev/null)"
+    [ -n "$before" ] && [ -n "$after" ] && [ "$after" -gt "$before" ]
+}
 
 case "$1" in
     suspend)
@@ -16,7 +25,7 @@ case "$1" in
                 diff=$(( now - recorded ))
                 [ "$diff" -lt 0 ] && diff=$(( -diff ))
 
-                if [ "$diff" -le 10 ]; then
+                if [ "$diff" -le 10 ] || rtc_alarm_fired; then
                 # Resuming only to auto-shutdown
                 exit 0
                 fi

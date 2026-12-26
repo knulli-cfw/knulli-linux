@@ -1,6 +1,7 @@
 #!/bin/sh
 
 WAKE_TIME="/var/run/rtc-wake.epoch"
+WAKE_IRQS="/var/run/rtc-wake.irqs"
 SHUTDOWN_FLAG="/var/run/shutdown.flag"
 IDLE_STATE_FILE="/var/run/idle.state"
 LOCK_FILE="/var/run/knulli-suspend.lock"
@@ -19,6 +20,21 @@ trap 'flock -u 9;' EXIT
 if [ -f "$SHUTDOWN_FLAG" ]; then
   exit 0
 fi
+
+# Sum of all RTC interrupts so far: an RTC alarm adds to it, waking up by button or lid does not.
+# Prints nothing if the kernel lists no RTC interrupt.
+rtc_irqs() {
+  awk 'tolower($0) ~ /rtc/ { found = 1; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) n += $i }
+       END { if (found) print n + 0 }' /proc/interrupts 2>/dev/null
+}
+
+# True if an RTC alarm fired since the count was saved. The RTC that wakes the device can be off by more
+# than 1.5% while suspended (sunxi-rtc on H700), so comparing clocks alone misses alarms of 10+ minutes.
+rtc_alarm_fired() {
+  read -r before < "$WAKE_IRQS" 2>/dev/null || return 1
+  after="$(rtc_irqs)"
+  [ -n "$before" ] && [ -n "$after" ] && [ "$after" -gt "$before" ]
+}
 
 save_time() {
   local TIMER="$1"
@@ -64,7 +80,7 @@ check_auto_shutdown() {
   # 10s grace period to protect against shift
   diff=$(( now - recorded ))
   [ "$diff" -lt 0 ] && diff=$(( -diff ))
-  if [ "$diff" -le 10 ]; then
+  if [ "$diff" -le 10 ] || rtc_alarm_fired; then
     knulli-shutdown -s
   fi
 }
@@ -151,9 +167,11 @@ fi
 if [ "$SUSPEND_MODE" = "fakesuspend" ]; then
   do_fake_suspend sleep
 else
+  rtc_irqs > "$WAKE_IRQS"
   do_suspend
   clear_rtcs
   check_auto_shutdown
+  rm -f "$WAKE_IRQS"
 fi
 
 sleep 0.5 # For a small debounce
