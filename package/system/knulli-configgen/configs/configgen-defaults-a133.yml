@@ -49,3 +49,21 @@ n64dd:
 cdi:
   emulator: libretro
   core:     same_cdi
+systemsp:
+  emulator: libretro
+  core:     flycast-xtreme
+naomi2:
+  emulator: libretro
+  core:     flycast-xtreme
+c128:
+  emulator: libretro
+  core:     vice_x128
+c20:
+  emulator: libretro
+  core:     vice_xvic
+cplus4:
+  emulator: libretro
+  core:     vice_xplus4
+pet:
+  emulator: libretro
+  core:     vice_xpet
