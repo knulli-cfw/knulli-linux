@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Start-up screen -->
+<theme>
+	<formatVersion>7</formatVersion>
+	<view name="splash">
+		<splash name="splash">
+			<backgroundColor>000000</backgroundColor>
+		</splash>
+		<image name="background">
+			<path>./art/boot.png</path>
+		</image>
+		<image name="progressbar">
+			<path>./art/white.png</path>
+			<pos>0.38 0.735</pos>
+			<size>0.24 0.022</size>
+			<color>20242e</color>
+			<colorEnd>20242e</colorEnd>
+		</image>
+		<image name="progressbar:active">
+			<color>8fb4ff</color>
+			<colorEnd>2a5fe0</colorEnd>
+			<gradientType>vertical</gradientType>
+		</image>
+		<text name="label">
+			<pos>0 0.79</pos>
+			<size>1 0.06</size>
+			<fontPath>./fonts/DejaVuSansCondensed.ttf</fontPath>
+			<fontSize>0.03</fontSize>
+			<color>c8c8c8</color>
+			<alignment>center</alignment>
+		</text>
+	</view>
+</theme>

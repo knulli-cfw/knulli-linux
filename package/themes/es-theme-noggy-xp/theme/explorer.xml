@@ -1,0 +1,319 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The game lists: an Explorer-style window. -->
+<theme>
+	<formatVersion>7</formatVersion>
+
+	<view name="basic,detailed,video,grid">
+		<image name="logo">
+			<pos>0.0075 0.0095</pos>
+			<origin>0 0</origin>
+			<maxSize>0.029 0.049</maxSize>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>32</zIndex>
+		</image>
+		<ninepatch name="win" extra="true">
+			<path>./art/window.png</path>
+			<cornerSize>48 48</cornerSize>
+			<pos>0 0</pos>
+			<size>1 0.9222</size>
+			<zIndex>10</zIndex>
+		</ninepatch>
+		<text name="win.title" extra="true">
+			<text>${system.fullName}</text>
+			<pos>0.041 0.004</pos>
+			<size>0.85 0.058</size>
+			<fontPath>${f.bold}</fontPath>
+			<fontSize>0.035</fontSize>
+			<color>ffffff</color>
+			<glowColor>001a6ea0</glowColor>
+			<glowSize>1</glowSize>
+			<glowOffset>1 1</glowOffset>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<zIndex>31</zIndex>
+		</text>
+		<image name="win.buttons" extra="true">
+			<path>./art/buttons.png</path>
+			<pos>0.9945 0.0105</pos>
+			<origin>1 0</origin>
+			<size>0.0797 0.0444</size>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>31</zIndex>
+		</image>
+		<image name="win.nav" extra="true">
+			<path>./art/toolbar.png</path>
+			<pos>0.0032 0.0667</pos>
+			<size>0.7031 0.0667</size>
+			<zIndex>12</zIndex>
+		</image>
+		<image name="win.nav2" extra="true">
+			<path>./art/toolbar-blank.png</path>
+			<pos>0.7063 0.0667</pos>
+			<size>0.2905 0.0667</size>
+			<zIndex>12</zIndex>
+		</image>
+		<text name="address.label" extra="true">
+			<text>Address</text>
+			<pos>0.086 0.0745</pos>
+			<size>0.08 0.05</size>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.028</fontSize>
+			<color>6b6b6b</color>
+			<verticalAlignment>center</verticalAlignment>
+			<zIndex>14</zIndex>
+		</text>
+		<rectangle name="address.box" extra="true">
+			<pos>0.152 0.0765</pos>
+			<size>0.836 0.047</size>
+			<color>ffffff</color>
+			<borderColor>7f9db9</borderColor>
+			<borderSize>1</borderSize>
+			<zIndex>14</zIndex>
+		</rectangle>
+		<image name="address.icon" extra="true">
+			<path>./art/folder.png</path>
+			<pos>0.157 0.081</pos>
+			<maxSize>0.03 0.038</maxSize>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>15</zIndex>
+		</image>
+		<text name="address.text" extra="true">
+			<text>My Games \ ${system.fullName}</text>
+			<pos>0.184 0.0765</pos>
+			<size>0.79 0.047</size>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.028</fontSize>
+			<color>111111</color>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<zIndex>15</zIndex>
+		</text>
+		<text name="logoText">
+			<visible>false</visible>
+		</text>
+	</view>
+
+	<view name="basic,detailed,video">
+		<textlist name="gamelist">
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.0375</fontSize>
+			<lines>12</lines>
+			<alignment>left</alignment>
+			<horizontalMargin>0.012</horizontalMargin>
+			<primaryColor>111111</primaryColor>
+			<secondaryColor>${c.link}</secondaryColor>
+			<selectorColor>${c.select}</selectorColor>
+			<selectedColor>ffffff</selectedColor>
+			<extraTextColor>8a8a8a</extraTextColor>
+			<extraTextSelectedColor>c9dcff</extraTextSelectedColor>
+			<scrollbarColor>9db8f0</scrollbarColor>
+			<scrollbarSize>0.007</scrollbarSize>
+			<scrollbarCorner>0.3</scrollbarCorner>
+			<scrollbarAlignment>right</scrollbarAlignment>
+			<zIndex>20</zIndex>
+		</textlist>
+		<rectangle name="list.back" extra="true">
+			<color>ffffff</color>
+			<zIndex>12</zIndex>
+		</rectangle>
+	</view>
+
+	<view name="basic">
+		<textlist name="gamelist">
+			<pos>0.0055 0.1385</pos>
+			<size>0.989 0.773</size>
+		</textlist>
+		<rectangle name="list.back" extra="true">
+			<pos>0.0032 0.1335</pos>
+			<size>0.9936 0.783</size>
+		</rectangle>
+	</view>
+
+	<view name="detailed,video">
+		<textlist name="gamelist">
+			<pos>0.3745 0.1385</pos>
+			<size>0.62 0.773</size>
+		</textlist>
+		<rectangle name="list.back" extra="true">
+			<pos>0.3705 0.1335</pos>
+			<size>0.6263 0.783</size>
+		</rectangle>
+		<image name="pane" extra="true">
+			<path>./art/white.png</path>
+			<pos>0.0032 0.1335</pos>
+			<size>0.3673 0.783</size>
+			<color>7ba2e7</color>
+			<colorEnd>6375d6</colorEnd>
+			<gradientType>vertical</gradientType>
+			<zIndex>12</zIndex>
+		</image>
+
+		<image name="box1.head,box2.head" extra="true">
+			<path>./art/paneheader.png</path>
+			<x>0.0125</x>
+			<size>0.349 0.052</size>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>13</zIndex>
+		</image>
+		<rectangle name="box1.body,box2.body" extra="true">
+			<x>0.0125</x>
+			<w>0.349</w>
+			<color>d6dff7</color>
+			<borderColor>ffffff</borderColor>
+			<borderSize>1</borderSize>
+			<zIndex>13</zIndex>
+		</rectangle>
+		<text name="box1.title,box2.title" extra="true">
+			<x>0.022</x>
+			<size>0.29 0.052</size>
+			<fontPath>${f.bold}</fontPath>
+			<fontSize>0.0295</fontSize>
+			<color>${c.link}</color>
+			<verticalAlignment>center</verticalAlignment>
+			<zIndex>14</zIndex>
+		</text>
+		<image name="box1.head" extra="true"><y>0.149</y></image>
+		<rectangle name="box1.body" extra="true"><y>0.201</y><h>0.375</h></rectangle>
+		<text name="box1.title" extra="true"><y>0.149</y><text>Preview</text></text>
+		<image name="box2.head" extra="true"><y>0.592</y></image>
+		<rectangle name="box2.body" extra="true"><y>0.644</y><h>0.26</h></rectangle>
+		<text name="box2.title" extra="true"><y>0.592</y><text>Details</text></text>
+
+		<image name="md_image">
+			<default>./icons/${system.theme}.png</default>
+			<pos>0.187 0.3885</pos>
+			<origin>0.5 0.5</origin>
+			<maxSize>0.332 0.352</maxSize>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>30</zIndex>
+		</image>
+		<video name="md_video">
+			<pos>0.187 0.3885</pos>
+			<origin>0.5 0.5</origin>
+			<maxSize>0.332 0.352</maxSize>
+			<delay>1500</delay>
+			<showSnapshotNoVideo>true</showSnapshotNoVideo>
+			<showSnapshotDelay>true</showSnapshotDelay>
+			<zIndex>31</zIndex>
+		</video>
+		<image name="md_marquee">
+			<pos>2 2</pos>
+			<maxSize>0.01 0.01</maxSize>
+			<visible>false</visible>
+		</image>
+
+		<text name="md_name">
+			<pos>0.022 0.650</pos>
+			<size>0.33 0.042</size>
+			<fontPath>${f.bold}</fontPath>
+			<fontSize>0.029</fontSize>
+			<color>111111</color>
+			<alignment>left</alignment>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<singleLineScroll>true</singleLineScroll>
+			<zIndex>40</zIndex>
+		</text>
+		<text name="md_lbl_rating,md_lbl_releasedate,md_lbl_developer,md_lbl_publisher,md_lbl_genre,md_lbl_players,md_lbl_lastplayed,md_lbl_playcount,md_lbl_gametime">
+			<pos>2 2</pos>
+			<color>00000000</color>
+		</text>
+		<text name="md_developer,md_publisher,md_genre,md_players,md_playcount,md_gametime">
+			<pos>2 2</pos>
+			<size>0.1 0.04</size>
+		</text>
+		<datetime name="md_releasedate,md_lastplayed">
+			<pos>2 2</pos>
+			<size>0.1 0.04</size>
+		</datetime>
+		<rating name="md_rating">
+			<pos>0.022 0.698</pos>
+			<size>0.095 0.031</size>
+			<filledPath>:/star_filled.svg</filledPath>
+			<unfilledPath>:/star_unfilled.svg</unfilledPath>
+			<color>e8a200</color>
+			<unfilledColor>9aa9cc</unfilledColor>
+			<zIndex>40</zIndex>
+		</rating>
+		<datetime name="md_releasedate">
+			<pos>0.13 0.692</pos>
+			<size>0.07 0.042</size>
+			<format>%Y</format>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.027</fontSize>
+			<color>${c.link}</color>
+			<zIndex>40</zIndex>
+		</datetime>
+		<text name="md_genre">
+			<pos>0.185 0.692</pos>
+			<size>0.169 0.042</size>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.027</fontSize>
+			<color>${c.link}</color>
+			<alignment>right</alignment>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<zIndex>40</zIndex>
+		</text>
+		<text name="md_description">
+			<pos>0.022 0.738</pos>
+			<size>0.332 0.158</size>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.027</fontSize>
+			<lineSpacing>1.25</lineSpacing>
+			<color>333333</color>
+			<zIndex>40</zIndex>
+		</text>
+	</view>
+
+	<view name="grid">
+		<rectangle name="list.back" extra="true">
+			<pos>0.0032 0.1335</pos>
+			<size>0.9936 0.783</size>
+			<color>ffffff</color>
+			<zIndex>12</zIndex>
+		</rectangle>
+		<imagegrid name="gamegrid">
+			<pos>0.008 0.142</pos>
+			<size>0.984 0.768</size>
+			<margin>0.012 0.016</margin>
+			<padding>0.008 0.008 0.012 0.008</padding>
+			<autoLayout>5 3</autoLayout>
+			<autoLayoutSelectedZoom>1</autoLayoutSelectedZoom>
+			<imageSource>image</imageSource>
+			<animateSelection>false</animateSelection>
+			<scrollbarColor>9db8f0</scrollbarColor>
+			<scrollbarSize>0.007</scrollbarSize>
+			<scrollbarAlignment>right</scrollbarAlignment>
+			<gameImage>./icons/default.png</gameImage>
+			<folderImage>./art/folder.png</folderImage>
+			<zIndex>20</zIndex>
+		</imagegrid>
+		<gridtile name="default">
+			<backgroundImage>./art/tile.png</backgroundImage>
+			<backgroundCornerSize>8 8</backgroundCornerSize>
+			<backgroundCenterColor>ffffff</backgroundCenterColor>
+			<backgroundEdgeColor>c8cedb</backgroundEdgeColor>
+			<selectionMode>full</selectionMode>
+			<imageSizeMode>maxSize</imageSizeMode>
+			<padding>8 8</padding>
+			<imageColor>ffffff</imageColor>
+		</gridtile>
+		<gridtile name="selected">
+			<backgroundCenterColor>dfe9ff</backgroundCenterColor>
+			<backgroundEdgeColor>${c.select}</backgroundEdgeColor>
+		</gridtile>
+		<text name="gridtile">
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.026</fontSize>
+			<color>111111</color>
+			<backgroundColor>00000000</backgroundColor>
+			<alignment>center</alignment>
+			<size>1 0.18</size>
+		</text>
+		<text name="gridtile_selected">
+			<color>ffffff</color>
+			<backgroundColor>${c.select}</backgroundColor>
+		</text>
+	</view>
+</theme>

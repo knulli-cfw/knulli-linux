@@ -639,6 +639,7 @@ menu "Knulli Packages"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/emulationstation/knulli-es-web-ui/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/themes/es-theme-art-book-next/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/themes/es-theme-knulli/Config.in"
+    source "$BR2_EXTERNAL_KNULLI_PATH/package/themes/es-theme-noggy-xp/Config.in"
     source "$BR2_EXTERNAL_KNULLI_PATH/package/music/es-background-musics/Config.in"
   endmenu
 

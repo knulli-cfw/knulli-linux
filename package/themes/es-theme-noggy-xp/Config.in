@@ -1,0 +1,5 @@
+config BR2_PACKAGE_ES_THEME_NOGGY_XP
+	bool "EmulationStation theme NoGGy XP"
+	help
+	  A nostalgic desktop look: taskbar, start button, windows and
+	  desktop icons. All artwork is drawn by generate-artwork.py.

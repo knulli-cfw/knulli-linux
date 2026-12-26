@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NoGGy XP: a nostalgic blue-and-green desktop look for the TrimUI Smart Pro (designed at 1280x720). -->
+<theme defaultView="detailed" defaultTransition="instant">
+	<formatVersion>7</formatVersion>
+
+	<variables>
+		<f.normal>./fonts/DejaVuSansCondensed.ttf</f.normal>
+		<f.bold>./fonts/DejaVuSansCondensed-Bold.ttf</f.bold>
+		<c.select>316ac5</c.select>
+		<c.link>215dc6</c.link>
+	</variables>
+
+	<!-- ========== taskbar and wallpaper, on every page ========== -->
+	<view name="system,basic,detailed,video,grid">
+		<image name="staticBackground" extra="true">
+			<path>./art/wallpaper.jpg</path>
+			<pos>0 0</pos>
+			<size>1 1</size>
+			<zIndex>0</zIndex>
+		</image>
+		<image name="staticBackgroundTaskbar" extra="true">
+			<path>./art/taskbar.png</path>
+			<pos>0 0.9222</pos>
+			<size>1 0.0778</size>
+			<zIndex>1</zIndex>
+		</image>
+		<image name="staticBackgroundStart" extra="true">
+			<path>./art/start.png</path>
+			<pos>0 0.9222</pos>
+			<size>0.125 0.0778</size>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>3</zIndex>
+		</image>
+	</view>
+
+	<view name="system,basic,detailed,video,grid,menu">
+		<helpsystem name="help">
+			<pos>0.137 0.9615</pos>
+			<origin>0 0.5</origin>
+			<textColor>ffffff</textColor>
+			<iconColor>ffffff</iconColor>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.0265</fontSize>
+			<glowColor>00000070</glowColor>
+			<glowSize>1</glowSize>
+			<glowOffset>1 1</glowOffset>
+		</helpsystem>
+	</view>
+
+	<view name="screen">
+		<text name="clock">
+			<pos>1 1</pos>
+			<visible>false</visible>
+		</text>
+		<batteryIndicator name="batteryIndicator">
+			<visible>false</visible>
+		</batteryIndicator>
+		<controllerActivity name="controllerActivity">
+			<visible>false</visible>
+		</controllerActivity>
+		<!-- on top of everything, so long button hints slide under the clock -->
+		<image name="tray.back" extra="true">
+			<path>./art/tray.png</path>
+			<pos>0.836 0.9222</pos>
+			<size>0.164 0.0778</size>
+			<zIndex>5</zIndex>
+		</image>
+		<stackpanel name="tray" extra="true">
+			<zIndex>10</zIndex>
+			<pos>0.842 0.9415</pos>
+			<size>0.151 0.042</size>
+			<orientation>horizontal</orientation>
+			<reverse>true</reverse>
+			<separator>7</separator>
+			<clock name="tray.clock">
+				<fontPath>${f.normal}</fontPath>
+				<fontSize>0.0315</fontSize>
+				<color>ffffff</color>
+			</clock>
+			<batteryIcon name="tray.battery">
+				<incharge>./art/battery-charging.png</incharge>
+				<full>./art/battery-4.png</full>
+				<at75>./art/battery-3.png</at75>
+				<at50>./art/battery-2.png</at50>
+				<at25>./art/battery-1.png</at25>
+				<empty>./art/battery-0.png</empty>
+				<maxSize>1 0.95</maxSize>
+				<color>ffffff</color>
+				<linearSmooth>true</linearSmooth>
+			</batteryIcon>
+			<networkIcon name="tray.network">
+				<networkIcon>./art/wifi.png</networkIcon>
+				<planemodeIcon>./art/planemode.png</planemodeIcon>
+				<maxSize>1 0.95</maxSize>
+				<color>ffffff</color>
+				<linearSmooth>true</linearSmooth>
+			</networkIcon>
+		</stackpanel>
+	</view>
+
+	<include>./desktop.xml</include>
+	<include>./explorer.xml</include>
+	<include>./menu.xml</include>
+</theme>

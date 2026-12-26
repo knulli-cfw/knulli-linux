@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The desktop: a row of icons, and a window about the selected one. -->
+<theme>
+	<formatVersion>7</formatVersion>
+
+	<view name="system,basic,detailed,video,grid">
+		<image name="logo">
+			<path>./icons/default.png</path>
+			<path>./icons/${system.theme}.png</path>
+		</image>
+	</view>
+
+	<view name="system">
+		<carousel name="systemcarousel">
+			<type>horizontal</type>
+			<pos>0 0.03</pos>
+			<size>1 0.44</size>
+			<color>00000000</color>
+			<logoSize>0.17 0.36</logoSize>
+			<logoScale>1.22</logoScale>
+			<maxLogoCount>5</maxLogoCount>
+			<minLogoOpacity>1</minLogoOpacity>
+			<scaledLogoSpacing>0</scaledLogoSpacing>
+			<systemInfoDelay>0</systemInfoDelay>
+			<zIndex>20</zIndex>
+			<itemTemplate>
+				<image name="icon">
+					<path>{system:image}</path>
+					<pos>0.5 0.36</pos>
+					<origin>0.5 0.5</origin>
+					<maxSize>0.8 0.68</maxSize>
+					<linearSmooth>true</linearSmooth>
+				</image>
+				<rectangle name="highlight">
+					<pos>0.02 0.74</pos>
+					<size>0.96 0.15</size>
+					<color>${c.select}00</color>
+					<storyboard event="activate">
+						<animation property="color" from="${c.select}00" to="${c.select}ff" duration="80"/>
+					</storyboard>
+					<storyboard event="deactivate">
+						<animation property="color" from="${c.select}ff" to="${c.select}00" duration="80"/>
+					</storyboard>
+				</rectangle>
+				<text name="label">
+					<text>{system:fullName}</text>
+					<pos>0.03 0.74</pos>
+					<size>0.94 0.15</size>
+					<fontPath>${f.normal}</fontPath>
+					<fontSize>0.031</fontSize>
+					<color>ffffff</color>
+					<alignment>center</alignment>
+					<verticalAlignment>center</verticalAlignment>
+					<multiLine>false</multiLine>
+					<glowColor>000000a0</glowColor>
+					<glowSize>1</glowSize>
+					<glowOffset>1 1</glowOffset>
+				</text>
+			</itemTemplate>
+		</carousel>
+
+		<text name="systemInfo">
+			<pos>2 2</pos>
+			<color>00000000</color>
+			<backgroundColor>00000000</backgroundColor>
+		</text>
+
+		<ninepatch name="win" extra="true">
+			<path>./art/window.png</path>
+			<cornerSize>48 48</cornerSize>
+			<pos>0.19 0.505</pos>
+			<size>0.62 0.375</size>
+			<zIndex>30</zIndex>
+		</ninepatch>
+		<image name="win.icon" extra="true">
+			<path>{system:image}</path>
+			<pos>0.199 0.5125</pos>
+			<maxSize>0.029 0.049</maxSize>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>31</zIndex>
+		</image>
+		<text name="win.title" extra="true">
+			<text>{system:fullName}</text>
+			<pos>0.231 0.5085</pos>
+			<size>0.475 0.058</size>
+			<fontPath>${f.bold}</fontPath>
+			<fontSize>0.035</fontSize>
+			<color>ffffff</color>
+			<glowColor>001a6ea0</glowColor>
+			<glowSize>1</glowSize>
+			<glowOffset>1 1</glowOffset>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<zIndex>31</zIndex>
+		</text>
+		<image name="win.buttons" extra="true">
+			<path>./art/buttons.png</path>
+			<pos>0.8045 0.5145</pos>
+			<origin>1 0</origin>
+			<size>0.0797 0.0444</size>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>31</zIndex>
+		</image>
+		<rectangle name="win.body" extra="true">
+			<pos>0.203 0.592</pos>
+			<size>0.594 0.262</size>
+			<color>ffffff</color>
+			<borderColor>7f9db9</borderColor>
+			<borderSize>1</borderSize>
+			<zIndex>31</zIndex>
+		</rectangle>
+		<image name="win.picture" extra="true">
+			<path>{system:image}</path>
+			<pos>0.279 0.723</pos>
+			<origin>0.5 0.5</origin>
+			<maxSize>0.13 0.225</maxSize>
+			<linearSmooth>true</linearSmooth>
+			<zIndex>32</zIndex>
+		</image>
+		<text name="lbl1,lbl2,lbl3,lbl4" extra="true">
+			<x>0.365</x>
+			<size>0.13 0.05</size>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>0.031</fontSize>
+			<color>5a5a5a</color>
+			<verticalAlignment>center</verticalAlignment>
+			<zIndex>32</zIndex>
+		</text>
+		<text name="val1,val2,val3,val4" extra="true">
+			<x>0.497</x>
+			<size>0.29 0.05</size>
+			<fontPath>${f.bold}</fontPath>
+			<fontSize>0.031</fontSize>
+			<color>111111</color>
+			<verticalAlignment>center</verticalAlignment>
+			<multiLine>false</multiLine>
+			<zIndex>32</zIndex>
+		</text>
+		<text name="lbl1" extra="true"><y>0.609</y><text>Games:</text></text>
+		<text name="lbl2" extra="true"><y>0.666</y><text>Favourites:</text></text>
+		<text name="lbl3" extra="true"><y>0.723</y><text>Made by:</text></text>
+		<text name="lbl4" extra="true"><y>0.780</y><text>Released:</text></text>
+		<text name="val1" extra="true"><y>0.609</y><text>{system:total}</text></text>
+		<text name="val2" extra="true"><y>0.666</y><text>{system:favorites}</text></text>
+		<text name="val3" extra="true"><y>0.723</y><text>{system:manufacturer}</text></text>
+		<text name="val4" extra="true"><y>0.780</y><text>{system:releaseYear}</text></text>
+		<!-- collections such as "all games" have no maker or year -->
+		<text name="lbl3,lbl4,val3,val4" extra="true"><visible>!{system:collection}</visible></text>
+	</view>
+</theme>
