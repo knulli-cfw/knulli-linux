@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fbalazsy <frantisekbalazsy@gmail.com>
+Date: Sat, 26 Dec 2026 01:41:22 +0100
+Subject: [PATCH] ASoC: sun50iw9-codec: gate SPK DAPM widget through jack-aware
+ PA path
+
+Route sunxi_spk_event() through sunxi_lineout_set() instead of toggling
+the external PA GPIO directly so SPK DAPM power-up/down synchronizes
+under pa_mutex and honors headphone jack detection.
+---
+ bsp/drivers/sound/platform/snd_sun50iw9_codec.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+index 616231877..7868d897c 100644
+--- a/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
++++ b/bsp/drivers/sound/platform/snd_sun50iw9_codec.c
+@@ -500,10 +500,10 @@ static int sunxi_spk_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_POST_PMU:
+-		snd_sunxi_pa_pin_enable(codec->pa_cfg, codec->pa_pin_max);
++		sunxi_lineout_set(codec, true);
+ 		break;
+ 	case SND_SOC_DAPM_PRE_PMD:
+-		snd_sunxi_pa_pin_disable(codec->pa_cfg, codec->pa_pin_max);
++		sunxi_lineout_set(codec, false);
+ 		break;
+ 	default:
+ 		break;
+-- 
+2.56.1

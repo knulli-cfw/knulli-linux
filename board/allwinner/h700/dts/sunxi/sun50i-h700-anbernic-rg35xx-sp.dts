@@ -398,6 +398,27 @@
 	status = "okay";
 };
 
+/*
+ * USB2 and USB3 host controllers are not wired to external ports on the
+ * RG35XX-SP (USB1 is already disabled in sun50i-h700-anbernic.dtsi).
+ * UDC manages phy2 SIDDQ directly for phy0 operation.
+ */
+&ehci2 {
+	status = "disabled";
+};
+
+&ohci2 {
+	status = "disabled";
+};
+
+&ehci3 {
+	status = "disabled";
+};
+
+&ohci3 {
+	status = "disabled";
+};
+
 &pwm2 {
 	pinctrl-names = "active", "sleep";
 	pinctrl-0 = <&v_pwm2_0>;

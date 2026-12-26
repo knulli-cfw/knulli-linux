@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fbalazsy <frantisekbalazsy@gmail.com>
+Date: Sat, 26 Dec 2026 12:27:39 +0100
+Subject: [PATCH] arm64: dts: allwinner: rg35xx-sp: disable unwired USB2/3 host
+ controllers
+
+USB2 and USB3 EHCI/OHCI host controllers are not wired to external ports
+on the Anbernic RG35XX-SP (USB1 is already disabled in
+sun50i-h700-anbernic.dtsi). UDC manages phy2 SIDDQ directly for phy0
+operation, so disabling the host controllers avoids unused clocks and
+driver binding.
+---
+ .../sun50i-h700-anbernic-rg35xx-sp.dts        | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
+index d02d9a0..45ed5f1 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg35xx-sp.dts
+@@ -398,6 +398,27 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * USB2 and USB3 host controllers are not wired to external ports on the
++ * RG35XX-SP (USB1 is already disabled in sun50i-h700-anbernic.dtsi).
++ * UDC manages phy2 SIDDQ directly for phy0 operation.
++ */
++&ehci2 {
++	status = "disabled";
++};
++
++&ohci2 {
++	status = "disabled";
++};
++
++&ehci3 {
++	status = "disabled";
++};
++
++&ohci3 {
++	status = "disabled";
++};
++
+ &pwm2 {
+ 	pinctrl-names = "active", "sleep";
+ 	pinctrl-0 = <&v_pwm2_0>;
+-- 
+2.56.1
+
