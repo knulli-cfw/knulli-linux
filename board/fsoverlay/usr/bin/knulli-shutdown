@@ -18,11 +18,26 @@ do_poweroff() {
     # If ES is paused things will stall during shutdown
     /etc/init.d/S31emulationstation resume
 
+    reader_hook=/etc/pm/sleep.d/09-knulli-reader-power
+    reader_listening=0
+    if [ -S /var/run/knulli-reader-power.sock ] && [ -x "$reader_hook" ]; then
+        reader_listening=1
+        # Return audio to the frontend before asking it to speak.
+        if check_ingame; then
+            knulli-es-swissknife --emukill >/dev/null 2>&1
+        fi
+        if [ "$POWEROFF" = "reboot" ]; then
+            "$reader_hook" reboot
+        else
+            "$reader_hook" shutdown
+        fi
+    fi
+
     # Lets hide what happens from the user during shutdown/reboot to make for a more seemless experience
     knulli-brightness dispoff
     knulli-audio setSystemVolume mute
 
-    if check_ingame; then
+    if [ "$reader_listening" = 0 ] && check_ingame; then
         knulli-es-swissknife --emukill >/dev/null 2>&1
     fi
 

@@ -10,6 +10,39 @@ do_lock() {
     flock -n 200 || exit 1
 }
 
+reader_hook=/etc/pm/sleep.d/09-knulli-reader-power
+
+read_level() {
+    if [[ "$reader_control" == "volume" ]]; then
+        knulli-audio getSystemVolume
+    else
+        knulli-brightness
+    fi
+}
+
+report_level() {
+    # Other invocations can overlap while a key is held. Speak after release.
+    [[ ! -e "$VOLUME_BUTTON_STATE" ]] || return 0
+    local level
+    level=$(read_level 2>/dev/null) || return 0
+    [[ "$level" =~ ^[0-9]{1,3}$ && "$level" != "$reader_previous" ]] || return 0
+    "$reader_hook" "$reader_control" "$level" || true
+}
+
+if [[ -S /var/run/knulli-reader-power.sock && -x "$reader_hook" ]]; then
+    reader_control=
+    case "$1" in
+        volup|voldown) reader_control=volume ;;
+        briup|bridown) reader_control=brightness ;;
+    esac
+    if [[ -n "$reader_control" ]]; then
+        reader_previous=$(read_level 2>/dev/null)
+        if [[ "$reader_previous" =~ ^[0-9]{1,3}$ ]]; then
+            trap report_level EXIT
+        fi
+    fi
+fi
+
 case "$1" in
     volup)
         knulli-audio setSystemVolume +5
