@@ -1,0 +1,65 @@
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+index 6a35d0fc0..e822100a9 100644
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -1585,6 +1585,34 @@ void GuiMenu::openSystemSettings()
+ 	s->addSwitch(_("SHOW CLOCK IN 12-HOUR FORMAT"), "ClockMode12", true);
+ #endif
+ 
++#if defined(KNULLI) && defined(__linux__)
++	if (Utils::FileSystem::exists("/usr/bin/knulli-power-vibration") &&
++		Utils::FileSystem::exists("/usr/bin/knulli-rumble") &&
++		CapabilityCheck::hasCapability(CapabilityCheck::RUMBLE_CAPABILITY))
++	{
++		const std::vector<std::pair<std::string, std::string>> durations = {
++			{_("OFF"), "off"}, {_("SHORT VIBRATION"), "short"},
++			{_("MEDIUM VIBRATION"), "medium"}, {_("LONG VIBRATION"), "long"}};
++		const auto addVibrationOption = [window, s, &durations](const std::string& label,
++			const std::string& setting, const std::string& defaultValue)
++		{
++			auto value = SystemConf::getInstance()->get(setting);
++			if (std::none_of(durations.begin(), durations.end(), [&value](const auto& entry) { return entry.second == value; }))
++				value = defaultValue;
++			auto option = std::make_shared<OptionListComponent<std::string>>(window, label, false);
++			option->addRange(durations, value);
++			s->addWithLabel(label, option);
++			s->addSaveFunc([option, setting]
++			{
++				if (option->changed())
++					SystemConf::getInstance()->set(setting, option->getSelected());
++			});
++		};
++		addVibrationOption(_("STARTUP VIBRATION"), "system.startupvibration", "off");
++		addVibrationOption(_("SHUTDOWN VIBRATION"), "system.shutdownvibration", "short");
++	}
++#endif
++
+ 	// power saver
+ 	auto power_saver = std::make_shared< OptionListComponent<std::string> >(mWindow, _("POWER SAVING MODE"), false);
+ 	power_saver->addRange({ { _("DISABLED"), "disabled" }, { _("DEFAULT"), "default" }, { _("ENHANCED"), "enhanced" }, }, Settings::PowerSaverMode());
+diff --git a/locale/lang/pl/LC_MESSAGES/emulationstation2.po b/locale/lang/pl/LC_MESSAGES/emulationstation2.po
+index 423ae97a8..55514ac6d 100644
+--- a/locale/lang/pl/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/pl/LC_MESSAGES/emulationstation2.po
+@@ -2148,6 +2148,21 @@ msgstr ""
+ msgid "DATE AND TIME SETTINGS"
+ msgstr ""
+ 
++msgid "STARTUP VIBRATION"
++msgstr "WIBRACJA PRZY WŁĄCZENIU"
++
++msgid "SHUTDOWN VIBRATION"
++msgstr "WIBRACJA PRZY WYŁĄCZENIU"
++
++msgid "SHORT VIBRATION"
++msgstr "KRÓTKA WIBRACJA"
++
++msgid "MEDIUM VIBRATION"
++msgstr "ŚREDNIA WIBRACJA"
++
++msgid "LONG VIBRATION"
++msgstr "DŁUGA WIBRACJA"
++
+ msgid "POWER SAVING MODE"
+ msgstr "TRYB OSZCZĘDZANIA ENERGII"
+ 

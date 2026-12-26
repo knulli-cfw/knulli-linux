@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# The SHARE partition is mounted and populated by S11share and S12populateshare.
+case "${1:-}" in
+    start) exec knulli-power-vibration startup ;;
+    stop)
+        if [ "${RUNLEVEL:-}" = 6 ] || [ -f /boot/restart.flag ]; then
+            exit 0
+        fi
+        exec knulli-power-vibration shutdown
+        ;;
+esac
+exit 0

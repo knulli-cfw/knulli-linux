@@ -15,6 +15,10 @@ do_poweroff() {
 
     touch "$SHUTDOWN_FLAG" # So the system or any scripts can tell if the shutdown sequence has started
 
+    if [ "$POWEROFF" != "reboot" ]; then
+        knulli-power-vibration shutdown
+    fi
+
     # If ES is paused things will stall during shutdown
     /etc/init.d/S31emulationstation resume
 
