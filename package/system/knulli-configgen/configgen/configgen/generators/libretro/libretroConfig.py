@@ -391,7 +391,7 @@ def createLibretroConfig(generator: Generator, system: Emulator, controllers: Co
                 nplayer += 1
 
     ## Sega Dreamcast controller
-    if system.config['core'] == 'flycast':
+    if system.config['core'] in ('flycast', 'flycastvl', 'flycast-xtreme'):
         if system.isOptSet('controller1_dc'):
             retroarchConfig['input_libretro_device_p1'] = system.config['controller1_dc']
         else:

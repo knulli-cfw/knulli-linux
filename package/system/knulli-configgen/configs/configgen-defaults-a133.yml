@@ -21,12 +21,21 @@ flash:
 atomiswave:
   emulator: libretro
   core:     flycastvl
+  options:
+    reicast_alpha_sorting: per-strip
+    reicast_delay_frame_swapping: disabled
 dreamcast:
   emulator: libretro
   core:     flycastvl
+  options:
+    reicast_alpha_sorting: per-strip
+    reicast_delay_frame_swapping: disabled
 naomi:
   emulator: libretro
   core:     flycastvl
+  options:
+    reicast_alpha_sorting: per-strip
+    reicast_delay_frame_swapping: disabled
 n64:
   emulator: libretro
   core:     parallel_n64

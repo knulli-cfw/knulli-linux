@@ -2127,7 +2127,7 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
             coreSettings.save('scummvm_speed_hack', '"enabled"')
 
     # Sega Dreamcast / Atomiswave / Naomi
-    if (system.config['core'] == 'flycast' or system.config['core'] == 'flycastvl'):
+    if system.config['core'] in ('flycast', 'flycastvl', 'flycast-xtreme'):
         # force vmu all, to save in saves (otherwise, it saves in game_dir, which is bios)
         coreSettings.save('reicast_per_content_vmus',  '"All VMUs"')
         # Synchronous rendering
@@ -2136,8 +2136,8 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('reicast_synchronous_rendering', '"disabled"')
         # DSP audio
-        if system.isOptSet('reicast_dsp'):
-            coreSettings.save('reicast_enable_dsp', '"' + system.config['reicast_dsp'] + '"')
+        if system.isOptSet('reicast_dsp') and (system.config['reicast_dsp'] == 'enabled' or system.getOptBoolean('reicast_dsp')):
+            coreSettings.save('reicast_enable_dsp', '"enabled"')
         else:
             coreSettings.save('reicast_enable_dsp', '"disabled"')
         # Threaded Rendering
@@ -2188,15 +2188,40 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('reicast_mipmapping', '"enabled"')
         # Anisotropic Filtering
-        if system.isOptSet('reicast_anisotropic_filtering'):
+        if system.isOptSet('reicast_anisotropic_filtering') and str(system.config['reicast_anisotropic_filtering']).lower() not in ('off', 'false'):
             coreSettings.save('reicast_anisotropic_filtering', '"' + system.config['reicast_anisotropic_filtering'] + '"')
+        elif system.config['core'] == 'flycast-xtreme':
+            coreSettings.save('reicast_anisotropic_filtering', '"disabled"')
         else:
             coreSettings.save('reicast_anisotropic_filtering', '"off"')
         # Texture Upscaling (xBRZ)
-        if system.isOptSet('reicast_texupscale'):
-            coreSettings.save('reicast_texupscale', '"' + system.config['reicast_texupscale'] + '"')
+        texupscale = system.config['reicast_texupscale'] if system.isOptSet('reicast_texupscale') else '1'
+        if system.config['core'] == 'flycast':
+            coreSettings.save('reicast_texupscale', '"' + texupscale + '"')
+        elif system.config['core'] == 'flycastvl':
+            # the older core names these values differently
+            coreSettings.save('reicast_texupscale', '"off"' if texupscale == '1' else '"' + texupscale + 'x"')
+        # Transparent polygon sorting: per-strip is much cheaper on the CPU
+        if system.isOptSet('reicast_alpha_sorting'):
+            sorting = system.config['reicast_alpha_sorting']
         else:
-            coreSettings.save('reicast_texupscale', '"1"')
+            sorting = 'per-strip' if system.config['core'] == 'flycast-xtreme' else 'per-triangle'
+        if sorting == 'per-strip':
+            coreSettings.save('reicast_alpha_sorting', '"per-strip (fast, least accurate)"')
+        else:
+            coreSettings.save('reicast_alpha_sorting', '"per-triangle (normal)"')
+        # Delay frame swapping: avoids flashing, not recommended on slow platforms
+        if system.isOptSet('reicast_delay_frame_swapping'):
+            coreSettings.save('reicast_delay_frame_swapping', '"' + system.config['reicast_delay_frame_swapping'] + '"')
+        else:
+            coreSettings.save('reicast_delay_frame_swapping', '"enabled"' if system.config['core'] == 'flycast' else '"disabled"')
+        # Emulated CPU clock in MHz (not available in flycastvl)
+        if system.config['core'] == 'flycast':
+            coreSettings.save('reicast_sh4clock', '"' + (system.config['reicast_sh4clock'] if system.isOptSet('reicast_sh4clock') else '200') + '"')
+        elif system.config['core'] == 'flycast-xtreme':
+            xtremeClocks = {'100': 'd20', '120': 'd16', '140': 'd14', '160': 'd12', '200': 'd10'}
+            sh4clock = system.config['reicast_sh4clock'] if system.isOptSet('reicast_sh4clock') else '160'
+            coreSettings.save('reicast_sh4clock', '"' + xtremeClocks.get(sh4clock, 'd12') + '"')
         # Frame Skip
         if system.isOptSet('reicast_frame_skipping'):
             coreSettings.save('reicast_frame_skipping', '"' + system.config['reicast_frame_skipping'] + '"')
@@ -2223,7 +2248,9 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('reicast_language', '"Default"')
         if system.isOptSet('reicast_region'):
-            coreSettings.save('reicast_region', '"' + system.config['reicast_region'] + '"')
+            # older versions of the menu saved "Usa", which the cores reject
+            region = 'USA' if system.config['reicast_region'] == 'Usa' else system.config['reicast_region']
+            coreSettings.save('reicast_region', '"' + region + '"')
         else:
             coreSettings.save('reicast_region', '"Default"')
 

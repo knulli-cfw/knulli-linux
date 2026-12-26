@@ -1965,13 +1965,6 @@ libretro:
       features: [cheevos]
       shared: [autosave]
       cfeatures:
-            reicast_synchronous_rendering:
-                group: ADVANCED OPTIONS
-                prompt:      SYNCHRONOUS RENDERING
-                description: Can avoid flashing screen issues. Significant performance cost.
-                choices:
-                    "Off": disabled
-                    "On":  enabled
             reicast_internal_resolution:
                 prompt:      RENDERING RESOLUTION
                 description: Enhancement. Increase the rendering resolution. Makes 3D objects clearer.
@@ -2005,7 +1998,7 @@ libretro:
                 prompt:      ANISOTROPIC FILTERING
                 description: Improves clarity of distant textures when mip-mapping is enabled.
                 choices:
-                    "Off": off
+                    "Off": "off"
                     "2x":  2
                     "4x":  4
                     "8x":  8
@@ -2019,6 +2012,28 @@ libretro:
                     "2x":  2
                     "4x":  4
                     "6x":  6
+            reicast_alpha_sorting:
+                prompt:      TRANSPARENCY SORTING
+                description: Fast improves performance, but transparent effects can look wrong in some games.
+                choices:
+                    "Fast":     per-strip
+                    "Accurate": per-triangle
+            reicast_sh4clock:
+                prompt:      DREAMCAST CPU SPEED
+                description: Lower speeds can help slow devices, but may cause slowdown or glitches in some games.
+                choices:
+                    "100 MHz": 100
+                    "120 MHz": 120
+                    "140 MHz": 140
+                    "160 MHz": 160
+                    "200 MHz (Original)": 200
+            reicast_delay_frame_swapping:
+                group: ADVANCED OPTIONS
+                prompt:      DELAY FRAME SWAPPING
+                description: Can avoid flashing screens. Not recommended on slow devices.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_frame_skipping:
                 prompt:      FRAMESKIP
                 description: Skip frames to improve performance, at the cost of choppy motion.
@@ -2034,7 +2049,7 @@ libretro:
                 prompt: CONSOLE REGION
                 description: Choose the Dreamcast console region.
                 choices:
-                    "USA":      Usa
+                    "USA":      USA
                     "Europe":   Europe
                     "Japan":    Japan
                     "Default":  Default
@@ -2049,13 +2064,6 @@ libretro:
                     "Italian":   Italian
                     "Japanese":  Japanese
                     "Default":   Default
-            reicast_force_wince:
-                group: ADVANCED OPTIONS
-                prompt:      FORCE WINDOWS CE MODE
-                description: Required for some games.
-                choices:
-                    "Off": disabled
-                    "On":  enabled
             flycast-autowidescreen:
                 prompt:      AUTO WIDESCREEN
                 description: Automatically sets aspect ratio to 16/9 for games that natively support it. 2D elements like HUD/UI may be stretched.
@@ -2168,7 +2176,7 @@ libretro:
                 prompt:      ANISOTROPIC FILTERING
                 description: Improves clarity of distant textures when mip-mapping is enabled.
                 choices:
-                    "Off": off
+                    "Off": "off"
                     "2x":  2
                     "4x":  4
                     "8x":  8
@@ -2182,6 +2190,19 @@ libretro:
                     "2x":  2
                     "4x":  4
                     "6x":  6
+            reicast_alpha_sorting:
+                prompt:      TRANSPARENCY SORTING
+                description: Fast improves performance, but transparent effects can look wrong in some games.
+                choices:
+                    "Fast":     per-strip
+                    "Accurate": per-triangle
+            reicast_delay_frame_swapping:
+                group: ADVANCED OPTIONS
+                prompt:      DELAY FRAME SWAPPING
+                description: Can avoid flashing screens. Not recommended on slow devices.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_frame_skipping:
                 prompt:      FRAMESKIP
                 description: Skip frames to improve performance, at the cost of choppy motion.
@@ -2197,7 +2218,173 @@ libretro:
                 prompt: CONSOLE REGION
                 description: Choose the Dreamcast console region.
                 choices:
-                    "USA":      Usa
+                    "USA":      USA
+                    "Europe":   Europe
+                    "Japan":    Japan
+                    "Default":  Default
+            reicast_language:
+                prompt: BIOS LANGUAGE
+                description: Dreamcast BIOS's language setting. Can change the language of some games. Some games default to Japanese.
+                choices:
+                    "English":   English
+                    "German":    German
+                    "French":    French
+                    "Spanish":   Spanish
+                    "Italian":   Italian
+                    "Japanese":  Japanese
+                    "Default":   Default
+            reicast_force_wince:
+                group: ADVANCED OPTIONS
+                prompt:      FORCE WINDOWS CE MODE
+                description: Required for some games.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            flycast-autowidescreen:
+                prompt:      AUTO WIDESCREEN
+                description: Automatically sets aspect ratio to 16/9 for games that natively support it. 2D elements like HUD/UI may be stretched.
+                choices:
+                    "Off":       "False"
+                    "On":        "True"
+            reicast_widescreen_cheats:
+                prompt:      WIDESCREEN CHEAT (PRIORITY)
+                description: Enhancement. Only works with a 16/9 ratio and bezels disabled.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            reicast_widescreen_hack:
+                prompt:      WIDESCREEN HACK (GLITCHY)
+                description: Enhancement. Only works with a 16/9 ratio and bezels disabled.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            controller1_dc:
+                prompt:      CONTROLLER 1 TYPE
+                choices:
+                    "Gamepad":   1
+                    "Keyboard":  3
+                    "Mouse":     2
+                    "Light Gun": 4
+            controller2_dc:
+                prompt:      CONTROLLER 2 TYPE
+                choices:
+                    "Gamepad":   1
+                    "Keyboard":  3
+                    "Mouse":     2
+                    "Light Gun": 4
+            controller3_dc:
+                prompt:      CONTROLLER 3 TYPE
+                choices:
+                    "Gamepad":   1
+                    "Keyboard":  3
+                    "Mouse":     2
+                    "Light Gun": 4
+            controller4_dc:
+                prompt:      CONTROLLER 4 TYPE
+                choices:
+                    "Gamepad":   1
+                    "Keyboard":  3
+                    "Mouse":     2
+                    "Light Gun": 4
+            reicast_dsp:
+                group: ADVANCED OPTIONS
+                prompt: DIGITAL SIGNAL PROCESSOR
+                description: Enable the Dreamcast DSP for more accurate audio. Only recommended for fast systems.
+                preset: switchauto
+      systems:
+            atomiswave:
+                cfeatures:
+                    screen_rotation_atomiswave:
+                        prompt:      SCREEN ORIENTATION
+                        description: Useful for certain arcade games.
+                        choices:
+                            "Horizontal": horizontal
+                            "Vertical":   vertical
+            naomi:
+                cfeatures:
+                    screen_rotation_naomi:
+                        prompt:      SCREEN ORIENTATION
+                        description: Useful for certain arcade games.
+                        choices:
+                            "Horizontal": horizontal
+                            "Vertical":   vertical
+    flycast-xtreme:
+      features: [cheevos]
+      shared: [autosave]
+      cfeatures:
+            reicast_synchronous_rendering:
+                group: ADVANCED OPTIONS
+                prompt:      SYNCHRONOUS RENDERING
+                description: Can avoid flashing screen issues. Significant performance cost.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            reicast_internal_resolution:
+                prompt:      RENDERING RESOLUTION
+                description: Enhancement. Increase the rendering resolution. Makes 3D objects clearer.
+                choices:
+                    "1x (640x480)":      640x480
+                    "1.25x (800x600)":   800x600
+                    "1.5x (960x720)":    960x720
+                    "1.6x (1024x768)":   1024x768
+                    "2x (1280x960)":     1280x960
+                    "2.25x (1440x1080)": 1440x1080
+                    "2.5x (1600x1200)":  1600x1200
+            reicast_mipmapping:
+                group: ADVANCED OPTIONS
+                prompt:      TEXTURE MIP-MAPPING (BLUR)
+                description: Smooth textures on distant 3D objects based on angle.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            reicast_anisotropic_filtering:
+                group: ADVANCED OPTIONS
+                prompt:      ANISOTROPIC FILTERING
+                description: Improves clarity of distant textures when mip-mapping is enabled.
+                choices:
+                    "Off": "off"
+                    "2x":  2
+                    "4x":  4
+                    "8x":  8
+                    "16x": 16
+            reicast_alpha_sorting:
+                prompt:      TRANSPARENCY SORTING
+                description: Fast improves performance, but transparent effects can look wrong in some games.
+                choices:
+                    "Fast":     per-strip
+                    "Accurate": per-triangle
+            reicast_sh4clock:
+                prompt:      DREAMCAST CPU SPEED
+                description: Lower speeds can help slow devices, but may cause slowdown or glitches in some games.
+                choices:
+                    "100 MHz": 100
+                    "120 MHz": 120
+                    "140 MHz": 140
+                    "160 MHz": 160
+                    "200 MHz (Original)": 200
+            reicast_delay_frame_swapping:
+                group: ADVANCED OPTIONS
+                prompt:      DELAY FRAME SWAPPING
+                description: Can avoid flashing screens. Not recommended on slow devices.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
+            reicast_frame_skipping:
+                prompt:      FRAMESKIP
+                description: Skip frames to improve performance, at the cost of choppy motion.
+                choices:
+                    "Off": disabled
+                    "1":   1
+                    "2":   2
+                    "3":   3
+                    "4":   4
+                    "5":   5
+                    "6":   6
+            reicast_region:
+                prompt: CONSOLE REGION
+                description: Choose the Dreamcast console region.
+                choices:
+                    "USA":      USA
                     "Europe":   Europe
                     "Japan":    Japan
                     "Default":  Default
