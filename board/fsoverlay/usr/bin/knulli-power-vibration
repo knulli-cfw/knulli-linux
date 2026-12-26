@@ -1,0 +1,32 @@
+#!/bin/sh
+
+case "${1:-}" in
+    startup)
+        setting=system.startupvibration
+        duration=
+        ;;
+    shutdown)
+        setting=system.shutdownvibration
+        duration=0.2
+        ;;
+    *) exit 1 ;;
+esac
+
+command -v knulli-rumble >/dev/null 2>&1 || exit 0
+knulli-board-capability rumble >/dev/null 2>&1 || exit 0
+
+case "$(knulli-settings-get "$setting" 2>/dev/null)" in
+    off) exit 0 ;;
+    short) duration=0.2 ;;
+    medium) duration=0.35 ;;
+    long) duration=0.65 ;;
+esac
+[ -n "$duration" ] || exit 0
+
+# The shutdown command and the init stop action can both request this pulse.
+stamp="/var/run/knulli-power-vibration-$1"
+mkdir "$stamp" 2>/dev/null || exit 0
+if ! knulli-rumble "$duration"; then
+    rmdir "$stamp"
+fi
+exit 0
