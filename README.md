@@ -6,7 +6,7 @@ A faster, simpler version of [Knulli](https://knulli.org) for the original **Tri
 
 **[NoGGy 0.7 for the TrimUI Smart Pro](https://github.com/noggy35-eng/knulli-linux-NoGGy/raw/knulli-main/noggy/download/NoGGy-0.7-smart-pro.zip)** ([what's new in each version](noggy/download/README.md))
 
-This is a hobby project and a test version. Earlier versions run on a real Smart Pro, but **0.7 hasn't been tried on one yet**. Back up your saves first.
+0.7 is still being tested, so it is currently an **alpha version**. Back up your saves first.
 
 ## What's different
 

@@ -1,8 +1,8 @@
 # NoGGy 0.7
 
-Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
+For the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
-0.3.1 installed and ran on a real console. **The new parts of 0.4 to 0.6 have not been confirmed on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+0.7 is still being tested, so it is currently an **alpha version**. If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
 
 New in 0.7:
 - Our own build of the PSP emulator (PPSSPP 1.19.3), tuned for this processor, with small speed-ups and a crash fix. The original stays installed as PSP EMULATOR VERSION: Original
