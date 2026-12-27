@@ -47,7 +47,7 @@
 					<pos>0.03 0.74</pos>
 					<size>0.94 0.15</size>
 					<fontPath>${f.normal}</fontPath>
-					<fontSize>0.031</fontSize>
+					<fontSize>0.0279</fontSize>
 					<color>ffffff</color>
 					<alignment>center</alignment>
 					<verticalAlignment>center</verticalAlignment>
@@ -84,7 +84,7 @@
 			<pos>0.231 0.5085</pos>
 			<size>0.475 0.058</size>
 			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.035</fontSize>
+			<fontSize>0.0315</fontSize>
 			<color>ffffff</color>
 			<glowColor>001a6ea0</glowColor>
 			<glowSize>1</glowSize>
@@ -121,7 +121,7 @@
 			<x>0.365</x>
 			<size>0.13 0.05</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.031</fontSize>
+			<fontSize>0.0279</fontSize>
 			<color>5a5a5a</color>
 			<verticalAlignment>center</verticalAlignment>
 			<zIndex>32</zIndex>
@@ -130,7 +130,7 @@
 			<x>0.497</x>
 			<size>0.29 0.05</size>
 			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.031</fontSize>
+			<fontSize>0.0279</fontSize>
 			<color>111111</color>
 			<verticalAlignment>center</verticalAlignment>
 			<multiLine>false</multiLine>

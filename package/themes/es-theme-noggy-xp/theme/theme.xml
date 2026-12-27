@@ -40,7 +40,7 @@
 			<textColor>ffffff</textColor>
 			<iconColor>ffffff</iconColor>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0265</fontSize>
+			<fontSize>0.0240</fontSize>
 			<glowColor>00000070</glowColor>
 			<glowSize>1</glowSize>
 			<glowOffset>1 1</glowOffset>
@@ -74,7 +74,7 @@
 			<separator>7</separator>
 			<clock name="tray.clock">
 				<fontPath>${f.normal}</fontPath>
-				<fontSize>0.0315</fontSize>
+				<fontSize>0.0284</fontSize>
 				<color>ffffff</color>
 			</clock>
 			<batteryIcon name="tray.battery">

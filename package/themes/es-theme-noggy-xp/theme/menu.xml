@@ -15,17 +15,17 @@
 		</menuBackground>
 		<menuText name="menutitle">
 			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.038</fontSize>
+			<fontSize>0.0185</fontSize>
 			<color>1a4fb4</color>
 		</menuText>
 		<menuText name="menufooter">
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.024</fontSize>
+			<fontSize>0.0165</fontSize>
 			<color>6b7690</color>
 		</menuText>
 		<menuText name="menutext">
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.038</fontSize>
+			<fontSize>0.0185</fontSize>
 			<color>1b2a4a</color>
 			<separatorColor>dcd8c6</separatorColor>
 			<selectorColor>${c.select}</selectorColor>
@@ -34,12 +34,12 @@
 		</menuText>
 		<menuTextSmall name="menutextsmall">
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.030</fontSize>
+			<fontSize>0.0165</fontSize>
 			<color>4a5878</color>
 		</menuTextSmall>
 		<menuGroup name="menugroup">
 			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.030</fontSize>
+			<fontSize>0.0165</fontSize>
 			<color>${c.link}</color>
 			<backgroundColor>d6dff7</backgroundColor>
 			<separatorColor>b6c8f0</separatorColor>
