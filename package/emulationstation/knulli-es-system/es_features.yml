@@ -28,6 +28,14 @@ shared:
         "Off":      0
         "1800 MHz": 1800000
         "2000 MHz": 2000000
+    gpuboost:
+      archs_include: [a133]
+      group: POWER OPTIONS
+      prompt: GPU BOOST
+      description: Hold the graphics chip at its normal top speed in-game instead of letting it slow down. Uses more battery.
+      choices:
+        "Off": 0
+        "On":  1
     tdp:
       archs_include: [x86_64, x86-64-v3]
       group: POWER OPTIONS
@@ -575,7 +583,7 @@ global:
   shared: [powermode, batterymode, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, rewind, toggle_fast_forward, runahead, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
 
 libretro:
-  shared: [powermode, cpuboost, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, srm_dump_ingame, toggle_fast_forward, runahead, preemptiveframes, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, audio_volume, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
+  shared: [powermode, cpuboost, gpuboost, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, srm_dump_ingame, toggle_fast_forward, runahead, preemptiveframes, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, audio_volume, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
   cfeatures:
     gfxbackend:
       archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]
@@ -8597,7 +8605,7 @@ duckstation:
                 "16x SSAA":           "16-ssaa"
                 "32x SSAA":           "32-ssaa"
 flycast:
-  shared: [powermode, cpuboost, tdp, videomode, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo]
+  shared: [powermode, cpuboost, gpuboost, tdp, videomode, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo]
   features: [cheevos]
   cfeatures:
     flycast_ratio:
@@ -9749,7 +9757,7 @@ aethersx2:
                 "On":  "true"
 
 ppsspp:
-  shared: [powermode, cpuboost, tdp, videomode, ratio, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, rewind]
+  shared: [powermode, cpuboost, gpuboost, tdp, videomode, ratio, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, rewind]
   cfeatures:
         gfxbackend:
             archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]

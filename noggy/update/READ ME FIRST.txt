@@ -17,8 +17,9 @@ INSTALL
 
 SOMETHING NOT RIGHT?
 Run "NoGGy Report" in Ports. It changes nothing. It writes the file
-system/noggy/report.txt with your processor speeds and emulator settings, and
-no passwords.
+system/noggy/report.txt with your processor and graphics speeds, Wi-Fi state
+and emulator settings, and no passwords. Play a game for over a minute first and
+it also shows how fast the console really ran, and how warm it got.
 
 UNDO
 Run "Undo NoGGy" in Ports.
@@ -31,14 +32,24 @@ system back. Your games are not on that drive.
 ALREADY HAVE AN OLDER NOGGY?
 Install over the top in the same way. No need to undo first.
 
+SPEED AND WI-FI
+- GPU BOOST holds the graphics chip at its normal top speed in Dreamcast, N64 and
+  PSP games. It is not an overclock. It is in the same menu as CPU BOOST.
+- Leave the "gpu_boost" entry in Knulli's Services menu off. It is made for other
+  chips and does nothing on this one.
+- Wi-Fi power saving is off, so the connection answers faster. Turn Wi-Fi off
+  when you don't need it to save battery.
+- The anonymous usage report Knulli sends at each start is off.
+
 DREAMCAST
 - In Flycast's own settings, "Delete Game Config" clears old settings saved
   for one game.
 - Still choppy? Lower DREAMCAST CPU SPEED to 120 or 100, or RENDER RESOLUTION
   to 0.5x. Game runs in slow motion or acts oddly? Raise it to 160 or 200.
 - Missing shadows are on purpose: turn SHADOWS on to get them back.
-- CPU BOOST lets the processor run at 1800 MHz in Dreamcast and N64 games, if
-  your console's chip has that speed. It uses more battery and gets warmer.
+- CPU BOOST lets the processor run at 1800 MHz in Dreamcast, N64, PSP and Saturn
+  games, if your console's chip has that speed. It uses more battery and gets
+  warmer.
   2000 MHz is there to try, but set it back if games crash.
 
 GOOD TO KNOW

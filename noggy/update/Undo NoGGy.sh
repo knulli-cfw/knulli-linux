@@ -21,6 +21,10 @@ if [ -f "$STATE" ]; then
     # Leave the theme alone if a different one was picked since.
     [ "$(get_theme)" = "es-theme-noggy-xp" ] && set_theme "${theme:-es-theme-art-book-next}"
     knulli-settings-set updates.enabled "${updates:-1}"
+    if grep -q '^telemetry=' "$STATE"; then
+        telemetry="$(sed -n 's/^telemetry=//p' "$STATE")"
+        knulli-settings-set system.telemetry "${telemetry:-1}"
+    fi
     rm -f "$STATE"
 fi
 [ ! -f "$CHOICES" ] || python3 "$KIT/choices.py" restore "$CONF" "$CHOICES" || say "Note: could not bring back your old emulator choices."

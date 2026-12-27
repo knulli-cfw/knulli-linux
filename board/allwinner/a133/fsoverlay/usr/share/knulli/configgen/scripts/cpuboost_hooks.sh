@@ -1,11 +1,19 @@
 #!/bin/bash
-# Raises the CPU limit while a game runs, then puts it back.
-# Setting: <system>.cpuboost, or per game, in kHz. 0 = off.
+# While a game runs: raises the CPU limit and holds the graphics chip at its normal
+# top speed. Puts both back afterwards.
+# Settings, per system or per game:
+#   <system>.cpuboost  in kHz, 0 = off
+#   <system>.gpuboost  1 = on, 0 = off
 # The kernel still slows the CPU down when it gets too hot.
 # Args from the launcher: event system emulator core rom
 
 CPUFREQ="${CPUFREQ:-/sys/devices/system/cpu/cpufreq}"
+# The PowerVR driver's own switch: 1 holds the top speed of its table, 0 is automatic.
+GPUCTL="${GPUCTL:-/sys/bus/platform/devices/*gpu*/scenectrl/command}"
+GPUINFO="${GPUINFO:-/sys/kernel/debug/sunxi_gpu/dump}"
+THERMAL="${THERMAL:-/sys/class/thermal}"
 STATE="${STATE:-/var/run/cpuboost}"
+KIT="${KIT:-/userdata/system/noggy}"
 
 restore() {
     [ -f "$STATE" ] || return 0
@@ -15,19 +23,23 @@ restore() {
     rm -f "$STATE"
 }
 
-boost() {
-    local system="$1" game="${2##*/}" target=""
-    # chosen in the menus
-    [ -n "$game" ] && target="$(knulli-settings-get "${system}[\"${game}\"].cpuboost" 2>/dev/null)"
-    [ -z "$target" ] || [ "$target" = "auto" ] && target="$(knulli-settings-get "${system}.cpuboost" 2>/dev/null)"
-    if [ -z "$target" ] || [ "$target" = "auto" ]; then
+picked() { # <system> <game> <setting>: what was chosen in the menus, if anything
+    local v=""
+    [ -n "$2" ] && v="$(knulli-settings-get "$1[\"$2\"].$3" 2>/dev/null)"
+    [ -z "$v" ] || [ "$v" = "auto" ] && v="$(knulli-settings-get "$1.$3" 2>/dev/null)"
+    [ "$v" = "auto" ] || echo "$v"
+}
+
+boost_cpu() {
+    local target p f best cur
+    target="$(picked "$1" "$2" cpuboost)"
+    if [ -z "$target" ]; then
         # our default, unless a maximum speed was picked in the system settings
         [ -z "$(knulli-settings-get system.cpu.maxfreq 2>/dev/null)" ] || return 0
-        target="$(knulli-settings-get-master "${system}.cpuboost" 2>/dev/null)"
+        target="$(knulli-settings-get-master "$1.cpuboost" 2>/dev/null)"
     fi
     case "$target" in ''|0|*[!0-9]*) return 0 ;; esac
 
-    local p f best cur
     for p in "$CPUFREQ"/policy*; do
         [ -w "$p/scaling_max_freq" ] || continue
         cur="$(cat "$p/scaling_max_freq")"
@@ -42,8 +54,50 @@ boost() {
     done
 }
 
+boost_gpu() {
+    local want f
+    want="$(picked "$1" "$2" gpuboost)"
+    [ -n "$want" ] || want="$(knulli-settings-get-master "$1.gpuboost" 2>/dev/null)"
+    [ "$want" = 1 ] || return 0
+    for f in $GPUCTL; do
+        [ -w "$f" ] || continue
+        echo "$f 0" >> "$STATE"
+        echo 1 > "$f" 2>/dev/null
+    done
+}
+
+# One reading a minute into the game, for NoGGy Report. Overwritten by the next game.
+reading() { # <system> <emulator> <core>
+    local p t
+    sleep "${WAIT:-60}"
+    {
+        echo "$1, $2 $3, $(date)"
+        for p in "$CPUFREQ"/policy*; do
+            echo "cpu: now $(cat "$p/scaling_cur_freq" 2>/dev/null), limit $(cat "$p/scaling_max_freq" 2>/dev/null), chip limit $(cat "$p/cpuinfo_max_freq" 2>/dev/null), $(cat "$p/scaling_governor" 2>/dev/null)"
+        done
+        for p in $GPUCTL; do echo "gpu held at top speed: $(cat "$p" 2>/dev/null || echo 'no switch')"; done
+        tr -s '\n' ' ' < "$GPUINFO" 2>/dev/null; echo
+        for t in "$THERMAL"/thermal_zone*; do echo "$(cat "$t/type" 2>/dev/null): $(cat "$t/temp" 2>/dev/null)"; done
+        for t in "$THERMAL"/cooling_device*; do echo "slowed for heat, $(cat "$t/type" 2>/dev/null): $(cat "$t/cur_state" 2>/dev/null) of $(cat "$t/max_state" 2>/dev/null)"; done
+        grep MemAvailable /proc/meminfo
+    } > "$KIT/last-game.txt"
+}
+
+stop_reading() {
+    [ -f "$STATE.reading" ] || return 0
+    kill "$(cat "$STATE.reading")" 2>/dev/null
+    rm -f "$STATE.reading"
+}
+
 case "$1" in
-    gameStart) restore; boost "$2" "$5" ;;
-    gameStop)  restore ;;
+    gameStart)
+        stop_reading; restore
+        boost_cpu "$2" "${5##*/}"
+        boost_gpu "$2" "${5##*/}"
+        if [ -d "$KIT" ] && [ "$2" != ports ]; then
+            reading "$2" "$3" "$4" </dev/null >/dev/null 2>&1 &
+            echo $! > "$STATE.reading"
+        fi ;;
+    gameStop) stop_reading; restore ;;
 esac
 exit 0

@@ -31,6 +31,7 @@ cp "$W/m1/es_systems.cfg" "$W/m1/es_features.cfg" "$F/usr/share/emulationstation
 cp "$T/$CG/configs/configgen-defaults-a133.yml" "$F/usr/share/knulli/configgen/configgen-defaults-arch.yml"
 cp "$T/package/system/knulli-system/sysconfigs/a133/knulli.conf" "$F/usr/share/knulli/sysconfigs/"
 cp -r "$T/board/allwinner/a133/fsoverlay/usr/share/knulli/configgen/scripts" "$F/usr/share/knulli/configgen/"
+install -D -m 644 "$T/board/allwinner/a133/fsoverlay/etc/udev/rules.d/90-wifi-powersave.rules" "$F/etc/udev/rules.d/90-wifi-powersave.rules"
 echo "$VER" > "$F/usr/share/knulli/noggy.version"
 
 # Settings scripts we changed, and the official versions they replace.

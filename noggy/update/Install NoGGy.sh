@@ -99,8 +99,11 @@ say "[6/6] Switched on."
 if [ ! -f "$STATE" ]; then
     { echo "theme=$(get_theme)"; echo "updates=$(knulli-settings-get updates.enabled 2>/dev/null)"; } > "$STATE"
 fi
+# Added in 0.4, so an older install doesn't have it yet.
+grep -q '^telemetry=' "$STATE" || echo "telemetry=$(knulli-settings-get system.telemetry 2>/dev/null)" >> "$STATE"
 set_theme es-theme-noggy-xp || say "Note: could not pick the theme. Choose es-theme-noggy-xp in the menu."
 knulli-settings-set updates.enabled 0 || say "Note: could not turn off update checks."
+knulli-settings-set system.telemetry 0 || say "Note: could not turn off the usage report."
 
 old="$(python3 "$KIT/choices.py" clear "$CONF" "$KIT/files/usr/share/emulationstation/es_systems.cfg" "$CHOICES" 2>&1)" || say "Note: could not check your saved emulator choices."
 [ -z "$old" ] || { say "These used an emulator that is gone from the menus:"; say "$old"; }

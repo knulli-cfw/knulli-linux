@@ -1,0 +1,3 @@
+# The kernel turns Wi-Fi power saving on, which makes the connection slow to answer.
+# Runs at startup and again after sleep, when the Wi-Fi driver is loaded afresh.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", RUN+="/usr/sbin/iw dev wlan0 set power_save off"
