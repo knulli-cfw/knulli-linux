@@ -57,6 +57,17 @@ PLAYSTATION, PSP AND N64
 - PlayStation game still slow? Try THREADED SOUND in its settings. It can make the
   sound glitch in some games, so it is off.
 
+PSP
+- NoGGy has its own faster build of the PSP emulator, PPSSPP. The original is
+  still there: set PSP EMULATOR VERSION to Original if a game has problems.
+- Game still in slow motion? Try these one at a time in the game's settings:
+  1. PSP ENGINE: New. Can be faster in 3D games. It may stutter more the first
+     time a place loads.
+  2. PSP CLOCK: Adaptive. Slows the PSP itself down a little, only while the
+     game can't keep up. Some games then keep full speed with fewer pictures.
+- While you play, system/noggy/psp-speed.txt records which part of the console is
+  working hardest. It starts again with each PSP game.
+
 DREAMCAST
 - In Flycast's own settings, "Delete Game Config" clears old settings saved
   for one game.

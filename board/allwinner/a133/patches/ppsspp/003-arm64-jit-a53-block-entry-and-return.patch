@@ -1,0 +1,112 @@
+diff --git a/Core/MIPS/ARM64/Arm64Asm.cpp b/Core/MIPS/ARM64/Arm64Asm.cpp
+index 245d99c2e..4b34a787c 100644
+--- a/Core/MIPS/ARM64/Arm64Asm.cpp
++++ b/Core/MIPS/ARM64/Arm64Asm.cpp
+@@ -226,6 +226,20 @@ void Arm64Jit::GenerateFixedCode(const JitOptions &jo) {
+ 		dispatcherPCInSCRATCH1 = GetCodePtr();
+ 		// TODO: Do we always need to write PC to RAM here?
+ 		MovToPC(SCRATCH1);
++#ifndef MASKED_PSP_MEMORY
++		// The PC is already in a register here, so look the block up directly instead of reloading the PC right
++		// after storing it. That stalls on in-order cores, and this is how every function return gets here.
++		FixupBranch bailFromPC = B(CC_MI);
++		dispatcherFetchPC = GetCodePtr();
++		LDR(SCRATCH1, MEMBASEREG, SCRATCH1_64);
++		LSR(SCRATCH2, SCRATCH1, 24);
++		ANDI2R(SCRATCH1, SCRATCH1, 0x00FFFFFF);
++		CMP(SCRATCH2, MIPS_EMUHACK_OPCODE >> 24);
++		FixupBranch noBlock = B(CC_NEQ);
++		ADD(SCRATCH1_64, JITBASEREG, SCRATCH1_64);
++		BR(SCRATCH1_64);
++		SetJumpTarget(bailFromPC);
++#endif
+ 
+ 		// At this point : flags = EQ. Fine for the next check, no need to jump over it.
+ 		dispatcher = GetCodePtr();
+@@ -235,6 +249,9 @@ void Arm64Jit::GenerateFixedCode(const JitOptions &jo) {
+ 			FixupBranch bail = B(CC_MI);
+ 
+ 			SetJumpTarget(skipToRealDispatch2);
++#ifndef MASKED_PSP_MEMORY
++			SetJumpTarget(noBlock);
++#endif
+ 
+ 			dispatcherNoCheck = GetCodePtr();
+ 
+diff --git a/Core/MIPS/ARM64/Arm64Jit.cpp b/Core/MIPS/ARM64/Arm64Jit.cpp
+index 9a104db10..9d4bf8b75 100644
+--- a/Core/MIPS/ARM64/Arm64Jit.cpp
++++ b/Core/MIPS/ARM64/Arm64Jit.cpp
+@@ -106,6 +106,11 @@ Arm64Jit::Arm64Jit(MIPSState *mipsState) : blocks(mipsState, this), gpr(mipsStat
+ 	jo.enablePointerify = false;
+ #endif
+ 
++	// Costs one not-taken branch per linked block entry, instead of an immediate load plus a taken branch.
++	// That matters on small in-order cores like the Cortex-A53. Set here, not in JitOptions, because the
++	// IR JIT shares those and places its checked entry differently.
++	jo.useBackJump = true;
++
+ 	logBlocks = 0;
+ 	dontLogBlocks = 0;
+ 	blocks.Init();
+@@ -495,9 +500,22 @@ void Arm64Jit::UnlinkBlock(u8 *checkedEntry, u32 originalAddress) {
+ 	}
+ 
+ 	ARM64XEmitter emit(GetCodePtrFromWritablePtr(checkedEntry), checkedEntry);
+-	emit.MOVI2R(SCRATCH1, originalAddress);
+-	emit.STR(INDEX_UNSIGNED, SCRATCH1, CTXREG, offsetof(MIPSState, pc));
+-	emit.B(MIPSComp::jit->GetDispatcher());
++	if (jo.useBackJump) {
++		// The checked entry is a single B.LT, directly followed by the block's own code, which we may still be
++		// executing (blocks can invalidate themselves), so only that one instruction can be replaced.
++		// Always take the stub in front of it, which sets the PC and goes back to the outer loop.
++		u32 op;
++		memcpy(&op, checkedEntry, sizeof(op));
++		if ((op & 0xFF000010) == 0x54000000) {  // B.cond
++			// Sign extend imm19, in instructions.
++			s32 offset = (s32)(op << 8) >> 13;
++			emit.B(GetCodePtrFromWritablePtr(checkedEntry) + (ptrdiff_t)offset * 4);
++		}
++	} else {
++		emit.MOVI2R(SCRATCH1, originalAddress);
++		emit.STR(INDEX_UNSIGNED, SCRATCH1, CTXREG, offsetof(MIPSState, pc));
++		emit.B(MIPSComp::jit->GetDispatcher());
++	}
+ 	emit.FlushIcache();
+ 
+ 	if (PlatformIsWXExclusive()) {
+@@ -760,6 +778,13 @@ void Arm64Jit::WriteExit(u32 destination, int exit_num) {
+ 
+ void Arm64Jit::WriteExitDestInR(ARM64Reg Reg) {
+ 	// TODO: If not fast memory, check for invalid address in reg and trigger exception.
++	if (Reg != SCRATCH1) {
++		// WriteDownCount can use SCRATCH1, so move the address there afterwards. MOV doesn't touch the flags.
++		WriteDownCount();
++		MOV(SCRATCH1, Reg);
++		B((const void *)dispatcherPCInSCRATCH1);
++		return;
++	}
+ 	MovToPC(Reg);
+ 	WriteDownCount();
+ 	// TODO: shouldn't need an indirect branch here...
+diff --git a/Core/MIPS/ARM64/Arm64Jit.h b/Core/MIPS/ARM64/Arm64Jit.h
+index f3d6acc6a..7cc100d9b 100644
+--- a/Core/MIPS/ARM64/Arm64Jit.h
++++ b/Core/MIPS/ARM64/Arm64Jit.h
+@@ -187,7 +187,7 @@ class Arm64Jit : public Arm64Gen::ARM64CodeBlock, public JitInterface, public MI
+ 		return dispatcher;
+ 	}
+ 	bool IsAtDispatchFetch(const u8 *ptr) const override {
+-		return ptr == dispatcherFetch;
++		return ptr == dispatcherFetch || (ptr && ptr == dispatcherFetchPC);
+ 	}
+ 
+ 	void LinkBlock(u8 *exitPoint, const u8 *checkedEntry) override;
+@@ -282,6 +282,7 @@ class Arm64Jit : public Arm64Gen::ARM64CodeBlock, public JitInterface, public MI
+ 	const u8 *dispatcher;
+ 	const u8 *dispatcherNoCheck;
+ 	const u8 *dispatcherFetch;
++	const u8 *dispatcherFetchPC = nullptr;
+ 
+ 	const u8 *saveStaticRegisters;
+ 	const u8 *loadStaticRegisters;

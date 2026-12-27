@@ -2,7 +2,7 @@
 # Builds the drag-and-drop update.
 #   make-package.sh <release tree> <official release commit> <core folder> <version> <output.zip>
 # <release tree>: a checkout of the official release with our commits applied on top.
-# <core folder>: pcsx_rearmed_libretro.so and flycast-xtreme_libretro.so, built for ARM64.
+# <core folder>: pcsx_rearmed_libretro.so, flycast-xtreme_libretro.so and PPSSPP, built for ARM64.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$(realpath "$1"); REL=$2; CORES=$(realpath "$3"); VER=$4; OUT=$(realpath -m "$5")
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -27,6 +27,8 @@ for c in pcsx_rearmed flycast-xtreme; do
     [ "$(od -An -tx1 -j18 -N1 "$CORES/${c}_libretro.so" | tr -d ' ')" = b7 ] || { echo "$c is not an ARM64 build"; exit 1; }
     cp "$CORES/${c}_libretro.so" "$F/usr/lib/libretro/"
 done
+[ "$(od -An -tx1 -j18 -N1 "$CORES/PPSSPP" | tr -d ' ')" = b7 ] || { echo "PPSSPP is not an ARM64 build"; exit 1; }
+install -D -m 755 "$CORES/PPSSPP" "$K/emulators/PPSSPP"; cp "$HERE/threads.sh" "$K/"
 cp "$W/m1/es_systems.cfg" "$W/m1/es_features.cfg" "$F/usr/share/emulationstation/"
 cp "$T/$CG/configs/configgen-defaults-a133.yml" "$F/usr/share/knulli/configgen/configgen-defaults-arch.yml"
 cp "$T/package/system/knulli-system/sysconfigs/a133/knulli.conf" "$F/usr/share/knulli/sysconfigs/"
@@ -43,7 +45,7 @@ git -C "$T" diff --name-only "$REL" HEAD -- $CG/configgen/configgen | while read
 done
 echo "$(sum "$W/official/$CG/configs/configgen-defaults-a133.yml") usr/share/knulli/configgen/configgen-defaults-arch.yml" >> "$K/official.sha256"
 for f in es_systems.cfg es_features.cfg; do echo "$(sum "$W/m0/$f") usr/share/emulationstation/$f"; done > "$K/expected.sha256"
-(cd "$K" && find files configgen common.sh screen.sh screen.py choices.py official.sha256 expected.sha256 -type f | sort | tr '\n' '\0' | xargs -0 sha256sum) > "$W/s" && mv "$W/s" "$K/files.sha256"
+(cd "$K" && find files configgen emulators threads.sh common.sh screen.sh screen.py choices.py official.sha256 expected.sha256 -type f | sort | tr '\n' '\0' | xargs -0 sha256sum) > "$W/s" && mv "$W/s" "$K/files.sha256"
 chmod -R u=rwX,go=rX "$P"
 rm -f "$OUT"; (cd "$P" && zip -qr -9 "$OUT" .)
 mkdir -p "${KEEP:-$W/x}"; [ -z "${KEEP:-}" ] || cp -r "$W/m0" "$W/m1" "$P" "$KEEP/"

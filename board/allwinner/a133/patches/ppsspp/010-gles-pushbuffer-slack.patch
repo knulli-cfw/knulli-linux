@@ -1,0 +1,108 @@
+diff --git a/Common/GPU/OpenGL/GLMemory.cpp b/Common/GPU/OpenGL/GLMemory.cpp
+index 5bbb40e..86fb57a 100644
+--- a/Common/GPU/OpenGL/GLMemory.cpp
++++ b/Common/GPU/OpenGL/GLMemory.cpp
+@@ -62,7 +62,8 @@ bool GLRBuffer::Unmap() {
+ 	return glUnmapBuffer(target_) == GL_TRUE;
+ }
+ 
+-GLPushBuffer::GLPushBuffer(GLRenderManager *render, GLuint target, size_t size, const char *tag) : render_(render), nextBufferSize_(size), target_(target), tag_(tag) {
++GLPushBuffer::GLPushBuffer(GLRenderManager *render, GLuint target, size_t size, int slack, const char *tag)
++	: render_(render), nextBufferSize_(size), target_(target), slack_(slack), tag_(tag) {
+ 	AddBuffer();
+ 	RegisterGPUMemoryManager(this);
+ }
+diff --git a/Common/GPU/OpenGL/GLMemory.h b/Common/GPU/OpenGL/GLMemory.h
+index 4aa8621..8e03a20 100644
+--- a/Common/GPU/OpenGL/GLMemory.h
++++ b/Common/GPU/OpenGL/GLMemory.h
+@@ -74,7 +74,9 @@ public:
+ 		size_t size;
+ 	};
+ 
+-	GLPushBuffer(GLRenderManager *render, GLuint target, size_t size, const char *tag);
++	// Slack is reserved space at the end of each block, which can be useful if you do things like writing a vec3 with a vec4 store,
++	// which can be faster when using SIMD. It probably never has to be larger than 32 bytes.
++	GLPushBuffer(GLRenderManager *render, GLuint target, size_t size, int slack, const char *tag);
+ 	~GLPushBuffer();
+ 
+ 	void Reset() { offset_ = 0; }
+@@ -116,7 +118,7 @@ public:
+ 	// again, call Rewind (see below).
+ 	uint8_t *Allocate(uint32_t numBytes, uint32_t alignment, GLRBuffer **buf, uint32_t *bindOffset) {
+ 		uint32_t offset = ((uint32_t)offset_ + alignment - 1) & ~(alignment - 1);
+-		if (offset + numBytes <= nextBufferSize_) {
++		if (offset + numBytes + slack_ <= nextBufferSize_) {
+ 			// Common path.
+ 			offset_ = offset + numBytes;
+ 			*buf = buffers_[buf_].buffer;
+@@ -124,7 +126,8 @@ public:
+ 			return writePtr_ + offset;
+ 		}
+ 
+-		NextBuffer(numBytes);
++		// Include the slack, so that a single allocation about as large as the buffer also gets it.
++		NextBuffer((size_t)numBytes + slack_);
+ 		*bindOffset = 0;
+ 		*buf = buffers_[buf_].buffer;
+ 		// Need to mark the allocated range used in the new buffer. How did things work before this?
+@@ -132,7 +135,8 @@ public:
+ 		return writePtr_;
+ 	}
+ 
+-	// For convenience if all you'll do is to copy.
++	// NOTE: If you can avoid this by writing the data directly into memory returned from Allocate,
++	// do so. Savings from avoiding memcpy can be significant.
+ 	uint32_t Push(const void *data, uint32_t numBytes, int alignment, GLRBuffer **buf) {
+ 		uint32_t bindOffset;
+ 		uint8_t *ptr = Allocate(numBytes, alignment, buf, &bindOffset);
+@@ -179,5 +183,6 @@ private:
+ 	uint8_t *writePtr_ = nullptr;
+ 	GLuint target_;
+ 	GLBufferStrategy strategy_ = GLBufferStrategy::SUBDATA;
++	int slack_;
+ 	const char *tag_;
+ };
+diff --git a/Common/GPU/OpenGL/GLRenderManager.h b/Common/GPU/OpenGL/GLRenderManager.h
+index d649704..98a181d 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.h
++++ b/Common/GPU/OpenGL/GLRenderManager.h
+@@ -341,8 +341,8 @@ public:
+ 		return step.create_input_layout.inputLayout;
+ 	}
+ 
+-	GLPushBuffer *CreatePushBuffer(int frame, GLuint target, size_t size, const char *tag) {
+-		GLPushBuffer *push = new GLPushBuffer(this, target, size, tag);
++	GLPushBuffer *CreatePushBuffer(int frame, GLuint target, size_t size, int slack, const char *tag) {
++		GLPushBuffer *push = new GLPushBuffer(this, target, size, slack, tag);
+ 		RegisterPushBuffer(frame, push);
+ 		return push;
+ 	}
+diff --git a/Common/GPU/OpenGL/thin3d_gl.cpp b/Common/GPU/OpenGL/thin3d_gl.cpp
+index fdf8afd..b6330b8 100644
+--- a/Common/GPU/OpenGL/thin3d_gl.cpp
++++ b/Common/GPU/OpenGL/thin3d_gl.cpp
+@@ -645,7 +645,7 @@ OpenGLContext::OpenGLContext(bool canChangeSwapInterval) : renderManager_(frameT
+ 	caps_.isTilingGPU = gl_extensions.IsGLES && caps_.vendor != GPUVendor::VENDOR_NVIDIA && caps_.vendor != GPUVendor::VENDOR_INTEL;
+ 
+ 	for (int i = 0; i < GLRenderManager::MAX_INFLIGHT_FRAMES; i++) {
+-		frameData_[i].push = renderManager_.CreatePushBuffer(i, GL_ARRAY_BUFFER, 64 * 1024, "thin3d_vbuf");
++		frameData_[i].push = renderManager_.CreatePushBuffer(i, GL_ARRAY_BUFFER, 64 * 1024, 32, "thin3d_vbuf");
+ 	}
+ 
+ 	if (!gl_extensions.VersionGEThan(3, 0, 0)) {
+diff --git a/GPU/GLES/DrawEngineGLES.cpp b/GPU/GLES/DrawEngineGLES.cpp
+index 7c314ff..92f7c82 100644
+--- a/GPU/GLES/DrawEngineGLES.cpp
++++ b/GPU/GLES/DrawEngineGLES.cpp
+@@ -84,8 +84,8 @@ void DrawEngineGLES::InitDeviceObjects() {
+ 	_assert_msg_(render_ != nullptr, "Render manager must be set");
+ 
+ 	for (int i = 0; i < GLRenderManager::MAX_INFLIGHT_FRAMES; i++) {
+-		frameData_[i].pushVertex = render_->CreatePushBuffer(i, GL_ARRAY_BUFFER, 2048 * 1024, "game_vertex");
+-		frameData_[i].pushIndex = render_->CreatePushBuffer(i, GL_ELEMENT_ARRAY_BUFFER, 256 * 1024, "game_index");
++		frameData_[i].pushVertex = render_->CreatePushBuffer(i, GL_ARRAY_BUFFER, 2 * 1024 * 1024, 256, "game_vertex");
++		frameData_[i].pushIndex = render_->CreatePushBuffer(i, GL_ELEMENT_ARRAY_BUFFER, 256 * 1024, 64, "game_index");
+ 	}
+ 
+ 	int stride = sizeof(TransformedVertex);

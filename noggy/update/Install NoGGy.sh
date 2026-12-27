@@ -38,6 +38,10 @@ for so in "$KIT"/files/usr/lib/libretro/*.so; do
     err="$(python3 -c 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' "$so" 2>&1)" || { say "$err"; fail "$(basename "$so") can't load on this console."; }
 done
 
+# This one stays on the card. If it can't run, PSP games use the original.
+rm -f "$KIT/emulators/unusable"
+[ "$("$KIT/emulators/PPSSPP" --version 2>&1 | tail -1)" = v1.19.3 ] || { touch "$KIT/emulators/unusable"; say "Note: the faster PSP emulator can't run here, so PSP games use the original one."; }
+
 say "[3/6] The new emulators can run here."
 
 # 4. Lay out the new files with the right names, owners and permissions.

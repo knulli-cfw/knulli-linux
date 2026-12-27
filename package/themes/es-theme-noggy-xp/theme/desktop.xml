@@ -16,8 +16,8 @@
 			<pos>0 0.03</pos>
 			<size>1 0.44</size>
 			<color>00000000</color>
-			<logoSize>0.17 0.36</logoSize>
-			<logoScale>1.22</logoScale>
+			<logoSize>0.2 0.44</logoSize>
+			<logoScale>1</logoScale>
 			<maxLogoCount>5</maxLogoCount>
 			<minLogoOpacity>1</minLogoOpacity>
 			<scaledLogoSpacing>0</scaledLogoSpacing>
@@ -30,6 +30,14 @@
 					<origin>0.5 0.5</origin>
 					<maxSize>0.8 0.68</maxSize>
 					<linearSmooth>true</linearSmooth>
+					<!-- only the picture grows when selected, so every name keeps the same size -->
+					<scale>0.8</scale>
+					<storyboard event="activate">
+						<animation property="scale" from="0.8" to="1" duration="120"/>
+					</storyboard>
+					<storyboard event="deactivate">
+						<animation property="scale" from="1" to="0.8" duration="120"/>
+					</storyboard>
 				</image>
 				<rectangle name="highlight">
 					<pos>0.02 0.74</pos>
@@ -47,7 +55,7 @@
 					<pos>0.03 0.74</pos>
 					<size>0.94 0.15</size>
 					<fontPath>${f.normal}</fontPath>
-					<fontSize>0.0279</fontSize>
+					<fontSize>${f.size}</fontSize>
 					<color>ffffff</color>
 					<alignment>center</alignment>
 					<verticalAlignment>center</verticalAlignment>
@@ -83,8 +91,8 @@
 			<text>{system:fullName}</text>
 			<pos>0.231 0.5085</pos>
 			<size>0.475 0.058</size>
-			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.0315</fontSize>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>${f.size}</fontSize>
 			<color>ffffff</color>
 			<glowColor>001a6ea0</glowColor>
 			<glowSize>1</glowSize>
@@ -121,7 +129,7 @@
 			<x>0.365</x>
 			<size>0.13 0.05</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0279</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>5a5a5a</color>
 			<verticalAlignment>center</verticalAlignment>
 			<zIndex>32</zIndex>
@@ -129,8 +137,8 @@
 		<text name="val1,val2,val3,val4" extra="true">
 			<x>0.497</x>
 			<size>0.29 0.05</size>
-			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.0279</fontSize>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>${f.size}</fontSize>
 			<color>111111</color>
 			<verticalAlignment>center</verticalAlignment>
 			<multiLine>false</multiLine>

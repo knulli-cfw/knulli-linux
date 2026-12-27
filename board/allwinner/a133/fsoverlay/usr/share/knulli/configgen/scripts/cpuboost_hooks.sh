@@ -14,6 +14,7 @@ GPUINFO="${GPUINFO:-/sys/kernel/debug/sunxi_gpu/dump}"
 THERMAL="${THERMAL:-/sys/class/thermal}"
 STATE="${STATE:-/var/run/cpuboost}"
 KIT="${KIT:-/userdata/system/noggy}"
+PSPINI="${PSPINI:-/userdata/system/configs/ppsspp/PSP/SYSTEM/ppsspp.ini}"
 
 restore() {
     [ -f "$STATE" ] || return 0
@@ -81,6 +82,18 @@ reading() { # <system> <emulator> <core>
         for t in "$THERMAL"/cooling_device*; do echo "slowed for heat, $(cat "$t/type" 2>/dev/null): $(cat "$t/cur_state" 2>/dev/null) of $(cat "$t/max_state" 2>/dev/null)"; done
         grep MemAvailable /proc/meminfo
     } > "$KIT/last-game.txt"
+    [ "$2" = ppsspp ] && [ -f "$KIT/threads.sh" ] && psp_log
+}
+
+# What limits a PSP game: a 5 second look at each part of the emulator, twice a minute for an hour.
+psp_log() {
+    local i=0
+    grep -E '^(CPUCore|CPUSpeed|CPUSpeedAutoMin|FrameSkip|InternalResolution) ' "$PSPINI" > "$KIT/psp-speed.txt" 2>/dev/null
+    while [ $i -lt 120 ]; do
+        echo "== $(date +%T)  $(cat "$CPUFREQ"/policy0/scaling_cur_freq 2>/dev/null) kHz, $(cat "$THERMAL"/thermal_zone0/temp 2>/dev/null)"
+        sh "$KIT/threads.sh" PPSSPP 5 2>&1 | grep -E '^(Measured|Whole|Read|  *CPU%|  *[0-9.]+ .*(Emu|PPSSPP|IO|SAS|Audio))' | head -9
+        i=$((i + 1)); sleep "${PSPWAIT:-25}"
+    done >> "$KIT/psp-speed.txt"
 }
 
 stop_reading() {

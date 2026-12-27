@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from typing import TYPE_CHECKING, Final
 
 from ...batoceraPaths import ensure_parents_and_open
 from ...utils.configparser import CaseSensitiveConfigParser
-from .ppssppPaths import PPSSPP_PSP_SYSTEM_DIR
+from .ppssppPaths import PPSSPP_NOGGY, PPSSPP_NOGGY_BUILTIN, PPSSPP_PSP_SYSTEM_DIR
 
 if TYPE_CHECKING:
     from ...Emulator import Emulator
@@ -17,6 +18,16 @@ eslog = logging.getLogger(__name__)
 ppssppConfig: Final   = PPSSPP_PSP_SYSTEM_DIR / 'ppsspp.ini'
 ppssppControls: Final = PPSSPP_PSP_SYSTEM_DIR / 'controls.ini'
 ppssppRetroach: Final = PPSSPP_PSP_SYSTEM_DIR / 'ppsspp_retroachievements.dat'
+
+def getBinary(system: Emulator) -> str:
+    # The installer leaves this note if our build can't run on this console.
+    unusable = PPSSPP_NOGGY.with_name('unusable').exists()
+    if system.config.get('psp_version') != 'original' and os.access(PPSSPP_NOGGY, os.X_OK) and not unusable:
+        return str(PPSSPP_NOGGY)
+    return '/usr/bin/PPSSPP'
+
+def hasNoggyPatches(system: Emulator) -> bool:
+    return getBinary(system) == str(PPSSPP_NOGGY) or PPSSPP_NOGGY_BUILTIN.exists()
 
 def writePPSSPPConfig(system: Emulator):
     iniConfig = CaseSensitiveConfigParser(interpolation=None)
@@ -194,6 +205,17 @@ def createPPSSPPConfig(iniConfig, system):
         iniConfig.set("Achievements", "AchievementsSoundEffects", "True")
     else:
         iniConfig.set("Achievements", "AchievementsSoundEffects", "False")
+
+    ## [CPU]
+    if not iniConfig.has_section("CPU"):
+        iniConfig.add_section("CPU")
+    # Always written, so a choice for one game doesn't stay for the next one.
+    # The new engine (3) has bugs in the official 1.19.3, which are only fixed in our build.
+    newEngine = system.config.get('psp_engine') == 'new' and hasNoggyPatches(system)
+    iniConfig.set("CPU", "CPUCore", "3" if newEngine else "1")
+    clock = str(system.config.get('psp_clock', '0'))
+    iniConfig.set("CPU", "CPUSpeed", clock if clock.isdigit() else "0")
+    iniConfig.set("CPU", "CPUSpeedAutoMin", "150" if clock == 'adaptive' else "0")
 
     # Custom : allow the user to configure directly PPSSPP via knulli.conf via lines like : ppsspp.section.option=value
     for user_config in system.config:

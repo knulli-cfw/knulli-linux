@@ -1,10 +1,15 @@
-# NoGGy 0.6.2
+# NoGGy 0.7
 
 Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
 0.3.1 installed and ran on a real console. **The new parts of 0.4 to 0.6 have not been confirmed on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
 
-0.6.2 shows a drawing of the real console for 51 systems. 0.6.1 makes the text of the theme smaller, above all in the menus.
+New in 0.7:
+- Our own build of the PSP emulator (PPSSPP 1.19.3), tuned for this processor, with small speed-ups and a crash fix. The original stays installed as PSP EMULATOR VERSION: Original
+- PSP ENGINE: New runs game code with PPSSPP's newer engine, with later upstream fixes added. Off by default
+- PSP CLOCK: Adaptive slows the emulated PSP down a little while a game can't keep up. Off by default
+- A log of what limits a PSP game, for NoGGy Report
+- The theme uses one font and one text size everywhere. Since 0.6.2 it shows a drawing of the real console for 51 systems
 
 New in 0.6:
 - The first install clears all saved emulator settings, so these defaults are used everywhere. Undo brings the old ones back
@@ -41,7 +46,7 @@ From 0.1:
 - NoGGy XP theme
 - Shorter system list (dropped emulators are hidden, not erased)
 
-Emulator source: [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) at `739260736b4d6ab22921ffd2391762476199c434` and [Flycast Xtreme](https://github.com/metallic77/flycast) at `603814c9f73b773c455d9a497f389d2f93a257fd`, with the patches and build settings in this repository (the `noggy/update` folder has the build script).
+Emulator source: [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) at `739260736b4d6ab22921ffd2391762476199c434` and [Flycast Xtreme](https://github.com/metallic77/flycast) at `603814c9f73b773c455d9a497f389d2f93a257fd`, and [PPSSPP](https://github.com/hrydgard/ppsspp) at `e49c0bd8836a8a8f678565357773386f1174d3f5` (GPL 2 or later), with the patches and build settings in this repository (the `noggy/update` folder has the build script).
 
 # YouTube add-on
 

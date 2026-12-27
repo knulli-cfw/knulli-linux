@@ -1,0 +1,115 @@
+diff --git a/Core/MIPS/IR/IRJit.cpp b/Core/MIPS/IR/IRJit.cpp
+index 633b3282f..cbb0df88d 100644
+--- a/Core/MIPS/IR/IRJit.cpp
++++ b/Core/MIPS/IR/IRJit.cpp
+@@ -107,6 +107,9 @@ void IRJit::InvalidateCacheAt(u32 em_address, int length) {
+ 		// If we're a native JIT (IR->JIT, not just IR interpreter), we write native offsets into the blocks.
+ 		int cookie = compileToNative_ ? block->GetNativeOffset() : block->GetIRArenaOffset();
+ 		blocks_.RemoveBlockFromPageLookup(block_num);
++		// Other blocks may be linked directly to this one, so its native code has to send them to the dispatcher.
++		// Must happen before Destroy, which forgets the address.
++		InvalidateNativeBlock(block_num);
+ 		block->Destroy(cookie);
+ 	}
+ }
+@@ -253,6 +256,8 @@ void IRBlockCache::Clear() {
+ 	}
+ 	blocks_.clear();
+ 	byPage_.clear();
++	minPage_ = 0xFFFFFFFF;
++	maxPage_ = 0;
+ 	arena_.clear();
+ 	arena_.shrink_to_fit();
+ }
+@@ -316,6 +321,9 @@ std::vector<int> IRBlockCache::FindInvalidatedBlockNumbers(u32 address, u32 leng
+ 	u32 endPage = AddressToPage(address + lengthInBytes);
+ 
+ 	std::vector<int> found;
++	// This gets called for every replaced memcpy and every file read, mostly on data far from any code.
++	startPage = std::max(startPage, minPage_);
++	endPage = std::min(endPage, maxPage_);
+ 	for (u32 page = startPage; page <= endPage; ++page) {
+ 		const auto iter = byPage_.find(page);
+ 		if (iter == byPage_.end())
+@@ -345,6 +353,8 @@ void IRBlockCache::FinalizeBlock(int blockIndex) {
+ 	u32 startPage = AddressToPage(startAddr);
+ 	u32 endPage = AddressToPage(startAddr + size);
+ 
++	minPage_ = std::min(minPage_, startPage);
++	maxPage_ = std::max(maxPage_, endPage);
+ 	for (u32 page = startPage; page <= endPage; ++page) {
+ 		byPage_[page].push_back(blockIndex);
+ 	}
+@@ -413,7 +423,22 @@ int IRBlockCache::FindByCookie(int cookie) {
+ 		return GetBlockNumFromIRArenaOffset(cookie);
+ 	}
+ 
+-	// TODO: This could also use a binary search.
++	// Native code is allocated linearly, so the offsets are in rising order. This matters when compiling a block
++	// that runs through the start of another one, as that has to look up the original instruction.
++	int low = 0;
++	int high = GetNumBlocks() - 1;
++	while (low <= high) {
++		const int mid = low + (high - low) / 2;
++		const int offset = blocks_[mid].GetNativeOffset();
++		if (offset == cookie)
++			return mid;
++		if (offset < cookie)
++			low = mid + 1;
++		else
++			high = mid - 1;
++	}
++
++	// Shouldn't get here with a valid cookie, but be safe.
+ 	for (int i = 0; i < GetNumBlocks(); ++i) {
+ 		int offset = blocks_[i].GetNativeOffset();
+ 		if (offset == cookie)
+diff --git a/Core/MIPS/IR/IRJit.h b/Core/MIPS/IR/IRJit.h
+index cf8755271..78e7fb38d 100644
+--- a/Core/MIPS/IR/IRJit.h
++++ b/Core/MIPS/IR/IRJit.h
+@@ -201,6 +201,9 @@ class IRBlockCache : public JitBlockCacheDebugInterface {
+ 	std::vector<IRBlock> blocks_;
+ 	std::vector<IRInst> arena_;
+ 	std::unordered_map<u32, std::vector<int>> byPage_;
++	// Lowest and highest page that ever had a block since the last Clear().
++	u32 minPage_ = 0xFFFFFFFF;
++	u32 maxPage_ = 0;
+ };
+ 
+ class IRJit : public JitInterface {
+@@ -243,6 +246,7 @@ class IRJit : public JitInterface {
+ 	bool CompileBlock(u32 em_address, std::vector<IRInst> &instructions, u32 &mipsBytes);
+ 	virtual bool CompileNativeBlock(IRBlockCache *irBlockCache, int block_num) { return true; }
+ 	virtual void FinalizeNativeBlock(IRBlockCache *irBlockCache, int block_num) {}
++	virtual void InvalidateNativeBlock(int block_num) {}
+ 
+ 	bool compileToNative_;
+ 
+diff --git a/Core/MIPS/IR/IRNativeCommon.cpp b/Core/MIPS/IR/IRNativeCommon.cpp
+index 0bed8b179..49fbb36ae 100644
+--- a/Core/MIPS/IR/IRNativeCommon.cpp
++++ b/Core/MIPS/IR/IRNativeCommon.cpp
+@@ -529,6 +529,10 @@ void IRNativeJit::ClearCache() {
+ 	backend_->ClearAllBlocks();
+ }
+ 
++void IRNativeJit::InvalidateNativeBlock(int block_num) {
++	backend_->InvalidateBlock(&blocks_, block_num);
++}
++
+ bool IRNativeJit::DescribeCodePtr(const u8 *ptr, std::string &name) {
+ 	if (ptr != nullptr && backend_->DescribeCodePtr(ptr, name))
+ 		return true;
+diff --git a/Core/MIPS/IR/IRNativeCommon.h b/Core/MIPS/IR/IRNativeCommon.h
+index a432fa1a1..43c15fdbc 100644
+--- a/Core/MIPS/IR/IRNativeCommon.h
++++ b/Core/MIPS/IR/IRNativeCommon.h
+@@ -200,6 +200,7 @@ class IRNativeJit : public IRJit {
+ 	void Init(IRNativeBackend &backend);
+ 	bool CompileNativeBlock(IRBlockCache *irBlockCache, int block_num) override;
+ 	void FinalizeNativeBlock(IRBlockCache *irBlockCache, int block_num) override;
++	void InvalidateNativeBlock(int block_num) override;
+ 
+ 	IRNativeBackend *backend_ = nullptr;
+ 	IRNativeHooks hooks_;

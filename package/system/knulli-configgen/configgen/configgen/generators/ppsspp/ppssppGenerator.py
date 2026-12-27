@@ -41,7 +41,7 @@ class PPSSPPGenerator(Generator):
             break
 
         # The command to run
-        commandArray = ['/usr/bin/PPSSPP']
+        commandArray = [ppssppConfig.getBinary(system)]
         commandArray.append(rom)
         commandArray.append("--fullscreen")
 

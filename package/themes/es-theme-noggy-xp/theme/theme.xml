@@ -5,7 +5,8 @@
 
 	<variables>
 		<f.normal>./fonts/DejaVuSansCondensed.ttf</f.normal>
-		<f.bold>./fonts/DejaVuSansCondensed-Bold.ttf</f.bold>
+		<!-- one size and one font for all text: 0.026 x 720 lines = 19 pixels, or size 14 -->
+		<f.size>0.026</f.size>
 		<c.select>316ac5</c.select>
 		<c.link>215dc6</c.link>
 	</variables>
@@ -40,7 +41,7 @@
 			<textColor>ffffff</textColor>
 			<iconColor>ffffff</iconColor>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0240</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<glowColor>00000070</glowColor>
 			<glowSize>1</glowSize>
 			<glowOffset>1 1</glowOffset>
@@ -74,7 +75,7 @@
 			<separator>7</separator>
 			<clock name="tray.clock">
 				<fontPath>${f.normal}</fontPath>
-				<fontSize>0.0284</fontSize>
+				<fontSize>${f.size}</fontSize>
 				<color>ffffff</color>
 			</clock>
 			<batteryIcon name="tray.battery">

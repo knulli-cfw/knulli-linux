@@ -1,0 +1,29 @@
+--- a/headless/Headless.cpp	2026-12-27 10:29:22.035032354 +0000
++++ b/headless/Headless.cpp	2026-12-27 10:49:15.521232425 +0000
+@@ -547,6 +547,26 @@
+ 	g_Config.iForceEnableHLE = 0xFFFFFFFF;  // Run all modules as HLE. We don't have anything to load in this context.
+ 	// g_Config.bUseOldAtrac = true;
+ 
++	// Benchmark only: same CPU-side settings as the console's ppsspp.ini.
++	if (getenv("PPSSPP_BENCH")) {
++		g_Config.iCpuCore = (int)cpuCore;
++		g_Config.bFastMemory = true;
++		g_Config.bFuncReplacements = true;
++		g_Config.bRenderMultiThreading = true;
++		g_Config.iInflightFrames = 3;
++		g_Config.bSeparateSASThread = true;
++		g_Config.bEnableSound = coreParameter.enableSound = true;
++		g_Config.bTextureBackoffCache = true;
++		g_Config.bTexDeposterize = true;
++		g_Config.iTexScalingLevel = 1;
++		g_Config.iTexFiltering = 1;
++		g_Config.bUberShaderVertex = g_Config.bUberShaderFragment = true;
++		g_Config.iSplineBezierQuality = 0;
++		g_Config.iDepthRasterMode = 1;
++		g_Config.iSkipGPUReadbackMode = 0;
++		g_Config.bIgnoreBadMemAccess = false;
++	}
++
+ 	Path exePath = File::GetExeDirectory();
+ 	g_Config.flash0Directory = exePath / "assets/flash0";
+ 

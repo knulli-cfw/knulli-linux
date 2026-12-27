@@ -20,6 +20,8 @@ mkdir -p "$(dirname "$OUT")"
     echo "chip limit: $(cat "$CPU"/policy0/cpuinfo_max_freq 2>/dev/null)"
     echo; echo "== One minute into the last game"
     cat "$KIT/last-game.txt" 2>/dev/null || echo "no reading yet: play a game for over a minute first"
+    echo; echo "== PSP emulator, last game"
+    cat "$KIT/psp-speed.txt" 2>/dev/null || echo "no PSP game yet"
     echo; echo "== Graphics chip"
     for g in "$ROOT"/sys/bus/platform/devices/*gpu*/scenectrl/command; do echo "switch: $g $(cat "$g" 2>/dev/null || echo missing)"; done
     cat "$ROOT/sys/kernel/debug/sunxi_gpu/dump" 2>/dev/null
@@ -34,7 +36,7 @@ mkdir -p "$(dirname "$OUT")"
     echo "most memory (kB):"
     grep -H VmRSS "$ROOT"/proc/[0-9]*/status 2>/dev/null | while IFS=: read -r f _ kb; do echo "${kb% kB} $(cat "${f%status}comm" 2>/dev/null)"; done | sort -rn | head -12
     echo; echo "== Emulator settings picked in the menus"
-    grep -E '^(global|dreamcast|naomi|naomi2|atomiswave|n64|psx|psp)(\[.*\])?\.(emulator|core|powermode|cpuboost|gpuboost|video|ratio|shaderset|audio_latency|flycast_|reicast_|parallel-n64-|pcsx_rearmed_)[A-Za-z0-9_-]*=|^system\.cpu\.' "$DATA/system/knulli.conf" 2>/dev/null
+    grep -E '^(global|dreamcast|naomi|naomi2|atomiswave|n64|psx|psp)(\[.*\])?\.(emulator|core|powermode|cpuboost|gpuboost|video|ratio|shaderset|audio_latency|flycast_|reicast_|parallel-n64-|pcsx_rearmed_|psp_)[A-Za-z0-9_-]*=|^system\.cpu\.' "$DATA/system/knulli.conf" 2>/dev/null
     echo; echo "== Flycast settings"
     awk '/^\[/{ok=!/^\[(achievements|network)\]/} ok' "$DATA/system/configs/flycast/emu.cfg" 2>/dev/null
 } > "$OUT"

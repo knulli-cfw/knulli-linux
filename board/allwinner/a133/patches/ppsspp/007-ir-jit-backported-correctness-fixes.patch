@@ -1,0 +1,747 @@
+diff --git a/Core/MIPS/ARM64/Arm64IRCompALU.cpp b/Core/MIPS/ARM64/Arm64IRCompALU.cpp
+index 4aeb2ceeb..5e823266c 100644
+--- a/Core/MIPS/ARM64/Arm64IRCompALU.cpp
++++ b/Core/MIPS/ARM64/Arm64IRCompALU.cpp
+@@ -292,8 +292,9 @@ void Arm64JitBackend::CompIR_Div(IRInst inst) {
+ 			FixupBranch skipNonZero = CBNZ(regs_.R(inst.src2));
+ 			MOVI2R(regs_.R(IRREG_LO), 0xFFFF);
+ 			CMP(regs_.R(inst.src1), regs_.R(IRREG_LO));
+-			// If it's <= 0xFFFF, keep 0xFFFF.  Otherwise, invert 0 = -1.
+-			CSINV(regs_.R(IRREG_LO), regs_.R(IRREG_LO), WZR, CC_LE);
++			// If it's <= 0xFFFF (unsigned, a negative numerator is a large one), keep 0xFFFF.
++			// Otherwise, invert 0 = -1.
++			CSINV(regs_.R(IRREG_LO), regs_.R(IRREG_LO), WZR, CC_LS);
+ 			SetJumpTarget(skipNonZero);
+ 		}
+ 
+diff --git a/Core/MIPS/ARM64/Arm64IRCompLoadStore.cpp b/Core/MIPS/ARM64/Arm64IRCompLoadStore.cpp
+index d0fde9f6f..a2b838449 100644
+--- a/Core/MIPS/ARM64/Arm64IRCompLoadStore.cpp
++++ b/Core/MIPS/ARM64/Arm64IRCompLoadStore.cpp
+@@ -153,7 +153,12 @@ Arm64JitBackend::LoadStoreArg Arm64JitBackend::PrepareSrc1Address(IRInst inst) {
+ 			MOVI2R(SCRATCH1, imm);
+ 			addrArg.regOffset = SCRATCH1;
+ 			addrArg.useRegisterOffset = true;
+-			addrArg.signExtendRegOffset = true;
++			// Careful: the register offset is only the W half, extended into the 64-bit base.
++			// A negative imm here is a real displacement from a pointerified register, so it
++			// has to be sign extended. A positive one may be a full 32-bit address off
++			// MEMBASEREG with the top bit set, which we un-sign-extended above - SXTW would
++			// just make it negative again and point us ~2GB below the memory view.
++			addrArg.signExtendRegOffset = imm < 0;
+ 		}
+ 	}
+ 
+@@ -167,7 +172,8 @@ void Arm64JitBackend::CompIR_CondStore(IRInst inst) {
+ 
+ 	regs_.SpillLockGPR(IRREG_LLBIT, inst.src3, inst.src1);
+ 	LoadStoreArg addrArg = PrepareSrc1Address(inst);
+-	ARM64Reg valueReg = regs_.MapGPR(inst.src3, MIPSMap::INIT);
++	// The result goes in the same register (dest == src3), so it must be flushed.
++	ARM64Reg valueReg = regs_.MapGPR(inst.src3, inst.dest == MIPS_REG_ZERO ? MIPSMap::INIT : MIPSMap::DIRTY);
+ 
+ 	regs_.MapGPR(IRREG_LLBIT, MIPSMap::INIT);
+ 
+@@ -247,7 +253,9 @@ void Arm64JitBackend::CompIR_Load(IRInst inst) {
+ 	regs_.SpillLockGPR(inst.dest, inst.src1);
+ 	LoadStoreArg addrArg = PrepareSrc1Address(inst);
+ 	// With NOINIT, MapReg won't subtract MEMBASEREG even if dest == src1.
+-	regs_.MapGPR(inst.dest, MIPSMap::NOINIT);
++	// Only ll can load into $zero (for the llBit), and must not map it.
++	if (inst.dest != MIPS_REG_ZERO)
++		regs_.MapGPR(inst.dest, MIPSMap::NOINIT);
+ 
+ 	// TODO: Safe memory?  Or enough to have crash handler + validate?
+ 
+diff --git a/Core/MIPS/ARM64/Arm64IRCompSystem.cpp b/Core/MIPS/ARM64/Arm64IRCompSystem.cpp
+index 54a759f1b..a998ab388 100644
+--- a/Core/MIPS/ARM64/Arm64IRCompSystem.cpp
++++ b/Core/MIPS/ARM64/Arm64IRCompSystem.cpp
+@@ -153,11 +153,13 @@ void Arm64JitBackend::CompIR_Breakpoint(IRInst inst) {
+ 			if (memchecks.empty())
+ 				break;
+ 
++			// The flush may use SCRATCH1 for an imm, so the address waits in SCRATCH2.
+ 			ARM64Reg addrBase = regs_.MapGPR(inst.src1);
+-			ADDI2R(SCRATCH1, addrBase, inst.constant, SCRATCH2);
++			ADDI2R(SCRATCH2, addrBase, inst.constant, SCRATCH1);
+ 
+ 			// We need to flush, or conditions and log expressions will see old register values.
+ 			FlushAll();
++			MOV(SCRATCH1, SCRATCH2);
+ 
+ 			std::vector<FixupBranch> hitChecks;
+ 			for (auto it : memchecks) {
+@@ -417,13 +419,15 @@ void Arm64JitBackend::CompIR_ValidateAddress(IRInst inst) {
+ 	SetJumpTarget(tooHighScratch);
+ 
+ 	// If we got here, something unusual and bad happened, so we'll always go back to the dispatcher.
+-	// Because of that, we can avoid flushing outside this case.
++	// Because of that, we can avoid flushing outside this case. The flush may use SCRATCH1 for an
++	// imm, so the address waits in SCRATCH2.
++	MOV(SCRATCH2, SCRATCH1);
+ 	auto regsCopy = regs_;
+ 	regsCopy.FlushAll();
+ 
+ 	// Ignores the return value, always returns to the dispatcher.
+ 	// Otherwise would need a thunk to restore regs.
+-	MOV(W0, SCRATCH1);
++	MOV(W0, SCRATCH2);
+ 	MOVI2R(W1, alignment);
+ 	MOVI2R(W2, isWrite ? 1 : 0);
+ 	QuickCallFunction(SCRATCH2, &ReportBadAddress);
+diff --git a/Core/MIPS/IR/IRAnalysis.cpp b/Core/MIPS/IR/IRAnalysis.cpp
+index 8dfc6aab1..0aa303fef 100644
+--- a/Core/MIPS/IR/IRAnalysis.cpp
++++ b/Core/MIPS/IR/IRAnalysis.cpp
+@@ -59,9 +59,9 @@ bool IRReadsFromFPR(const IRInstMeta &inst, int reg, bool *directly) {
+ 	if (inst.m.types[2] == '2' && reg >= inst.src2 && reg < inst.src2 + 2)
+ 		return true;
+ 	if ((inst.m.flags & (IRFLAG_SRC3 | IRFLAG_SRC3DST)) != 0) {
+-		if (inst.m.types[0] == 'V' && reg >= inst.src3 && reg <= inst.src3 + 4)
++		if (inst.m.types[0] == 'V' && reg >= inst.src3 && reg < inst.src3 + 4)
+ 			return true;
+-		if (inst.m.types[0] == '2' && reg >= inst.src3 && reg <= inst.src3 + 2)
++		if (inst.m.types[0] == '2' && reg >= inst.src3 && reg < inst.src3 + 2)
+ 			return true;
+ 	}
+ 	return false;
+@@ -77,9 +77,8 @@ static int IRReadsFromList(const IRInstMeta &inst, IRReg regs[4], char type) {
+ 	if ((inst.m.flags & (IRFLAG_SRC3 | IRFLAG_SRC3DST)) != 0 && inst.m.types[0] == type)
+ 		regs[c++] = inst.src3;
+ 
+-	if (inst.op == IROp::Interpret || inst.op == IROp::CallReplacement || inst.op == IROp::Syscall || inst.op == IROp::Break)
+-		return -1;
+-	if (inst.op == IROp::Breakpoint || inst.op == IROp::MemoryCheck)
++	// Exits read every reg that lives on, and barriers may read anything.
++	if ((inst.m.flags & (IRFLAG_EXIT | IRFLAG_BARRIER)) != 0)
+ 		return -1;
+ 
+ 	return c;
+@@ -142,8 +141,8 @@ int IRReadsFromGPRs(const IRInstMeta &inst, IRReg regs[4]) {
+ 
+ int IRReadsFromFPRs(const IRInstMeta &inst, IRReg regs[16]) {
+ 	int c = IRReadsFromList(inst, regs, 'F');
+-	if (c != 0)
+-		return c;
++	if (c == -1)
++		return -1;
+ 
+ 	// We also need to check V and 2.  Indirect reads already checked, don't check again.
+ 	if (inst.m.types[1] == 'V' || inst.m.types[1] == '2') {
+diff --git a/Core/MIPS/IR/IRCompVFPU.cpp b/Core/MIPS/IR/IRCompVFPU.cpp
+index 5507d6f04..67a55e5ae 100644
+--- a/Core/MIPS/IR/IRCompVFPU.cpp
++++ b/Core/MIPS/IR/IRCompVFPU.cpp
+@@ -100,6 +100,18 @@ namespace MIPSComp {
+ 		return true;
+ 	}
+ 
++	// The same for the matrix's transpose: regs[i] starts a Vec4 holding regs[i], regs[i + 4], ...
++	// Not all matrices that fail IsMatrixVec4 pass this, an offset (like E723) breaks both.
++	static bool IsMatrixTransposedVec4(MatrixSize sz, const u8 regs[16]) {
++		u8 transposed[16];
++		for (int i = 0; i < 4; i++) {
++			for (int j = 0; j < 4; j++) {
++				transposed[i * 4 + j] = regs[j * 4 + i];
++			}
++		}
++		return IsMatrixVec4(sz, transposed);
++	}
++
+ 	// Vector regs can overlap in all sorts of swizzled ways.
+ 	// This does allow a single overlap in sregs[i].
+ 	static bool IsOverlapSafeAllowS(int dreg, int di, int sn, const u8 sregs[], int tn = 0, const u8 tregs[] = NULL) {
+@@ -138,16 +150,24 @@ namespace MIPSComp {
+ 		return true;
+ 	}
+ 
++	// True if the prefix only touches lanes the op has. A position past the size may only be the
++	// identity, and a position within it may not name a lane past it (which zeroes the result lane
++	// on hardware, see cpu/vfpu/prefix_ctrl - the interpreter handles that).
+ 	static bool IsPrefixWithinSize(u32 prefix, VectorSize sz) {
+ 		int n = GetNumVectorElements(sz);
+-		for (int i = n; i < 4; i++) {
++		for (int i = 0; i < 4; i++) {
+ 			int regnum = (prefix >> (i * 2)) & 3;
+ 			int abs = (prefix >> (8 + i)) & 1;
+ 			int negate = (prefix >> (16 + i)) & 1;
+ 			int constants = (prefix >> (12 + i)) & 1;
+-			if (regnum >= n && !constants) {
++			if (constants) {
++				continue;
++			}
++			if (i >= n) {
+ 				if (abs || negate || regnum != i)
+ 					return false;
++			} else if (regnum >= n) {
++				return false;
+ 			}
+ 		}
+ 
+@@ -378,10 +398,10 @@ namespace MIPSComp {
+ 	}
+ 
+ 	void IRFrontend::ApplyPrefixDMask(u8 *vregs, VectorSize sz, int vectorReg) {
+-		if (IsVec4(sz, vregs) && js.VfpuWriteMask() != 0 && opts.preferVec4) {
+-			u8 origV[4];
+-			GetVectorRegs(origV, sz, vectorReg);
+-
++		u8 origV[4];
++		GetVectorRegs(origV, sz, vectorReg);
++		// vregs can be all temps (so a Vec4) without the destination being one, if every lane is masked.
++		if (IsVec4(sz, vregs) && IsVec4(sz, origV) && js.VfpuWriteMask() != 0 && opts.preferVec4) {
+ 			// Just keep the original values where it was masked.
+ 			ir.Write(IROp::Vec4Blend, origV[0], vregs[0], origV[0], js.VfpuWriteMask());
+ 
+@@ -577,16 +597,20 @@ namespace MIPSComp {
+ 		// d[N,M] = CONST[N,M]
+ 
+ 		int vd = _VD;
+-		if (IsMatrixTransposed(vd)) {
+-			// All outputs are transpositionally symmetric, so should be fine.
+-			vd = TransposeMatrixReg(vd);
+-		}
+-
+-		if (sz != M_4x4) {
++		u8 dregs[16]{};
++		GetMatrixRegs(dregs, sz, vd);
++		// The constants are symmetric, so a transposed matrix comes out as Vec4s taken in transposed
++		// order. (Flipping the transposed bit instead names other registers for a matrix with an
++		// offset, which wraps around.)
++		if (!IsMatrixVec4(sz, dregs)) {
++			u8 dt[16];
++			for (int k = 0; k < 16; k++)
++				dt[k] = dregs[(k % 4) * 4 + k / 4];
++			if (IsMatrixVec4(sz, dt))
++				memcpy(dregs, dt, sizeof(dt));
++		}
++		if (!IsMatrixVec4(sz, dregs)) {
+ 			// 3x3 is decently common.  It expands a lot, but let's set each.
+-			u8 dregs[16];
+-			GetMatrixRegs(dregs, sz, vd);
+-
+ 			// TODO: It might be worth using Vec4Blend for 3x3 to mask w.
+ 			int n = GetMatrixSide(sz);
+ 			for (int y = 0; y < n; ++y) {
+@@ -618,14 +642,8 @@ namespace MIPSComp {
+ 			return;
+ 		}
+ 
+-		// Not really about trying here, it will work if enabled.
+-		VectorSize vsz = GetVectorSize(sz);
+-		u8 vecs[4];
+-		GetMatrixColumns(vd, sz, vecs);
++		// Each Vec4 of dregs in turn (lane i of the i-th is the diagonal).
+ 		for (int i = 0; i < 4; i++) {
+-			u8 vec[4];
+-			GetVectorRegs(vec, vsz, vecs[i]);
+-			// As they are columns, they will be nicely consecutive.
+ 			Vec4Init init;
+ 			switch ((op >> 16) & 0xF) {
+ 			case 3:
+@@ -641,7 +659,7 @@ namespace MIPSComp {
+ 				INVALIDOP;
+ 				return;
+ 			}
+-			ir.Write(IROp::Vec4Init, vec[0], (int)init);
++			ir.Write(IROp::Vec4Init, dregs[i * 4], (int)init);
+ 		}
+ 	}
+ 
+@@ -955,7 +973,7 @@ namespace MIPSComp {
+ 		}
+ 
+ 		if (type == VecDo3Op::VSGE || type == VecDo3Op::VSLT) {
+-			ir.Write(IROp::FpCondFromReg, IRTEMP_0);
++			ir.Write(IROp::FpCondFromReg, 0, IRTEMP_0);
+ 		}
+ 
+ 		for (int i = 0; i < n; i++) {
+@@ -1147,16 +1165,22 @@ namespace MIPSComp {
+ 
+ 		uint8_t imm = (op >> 16) & 0x1f;
+ 
+-		u8 sregs[4], dregs[4];
++		u8 sregs[4], dregs[4], outregs[4];
+ 		GetVectorRegsPrefixS(sregs, sz, _VS);
+ 		GetVectorRegsPrefixD(dregs, sz, _VD);
++		// Through temps if a lane would be written before a later one reads it.
++		const bool direct = IsOverlapSafeAllowS(n, dregs, n, sregs);
++		for (int i = 0; i < n; i++)
++			outregs[i] = direct ? dregs[i] : IRVTEMP_0 + i;
+ 
+ 		for (int i = 0; i < n; i++) {
+ 			if (imm == 0)
+-				ir.Write(IROp::FCvtSW, dregs[i], sregs[i]);
++				ir.Write(IROp::FCvtSW, outregs[i], sregs[i]);
+ 			else
+-				ir.Write(IROp::FCvtScaledSW, dregs[i], sregs[i], imm);
++				ir.Write(IROp::FCvtScaledSW, outregs[i], sregs[i], imm);
+ 		}
++		for (int i = 0; i < n && !direct; i++)
++			ir.Write(IROp::FMov, dregs[i], outregs[i]);
+ 		ApplyPrefixD(dregs, sz, _VD);
+ 	}
+ 
+@@ -1187,9 +1211,13 @@ namespace MIPSComp {
+ 
+ 		uint8_t imm = (op >> 16) & 0x1f;
+ 
+-		u8 sregs[4], dregs[4];
++		u8 sregs[4], dregs[4], outregs[4];
+ 		GetVectorRegsPrefixS(sregs, sz, _VS);
+ 		GetVectorRegsPrefixD(dregs, sz, _VD);
++		// Through temps if a lane would be written before a later one reads it.
++		const bool direct = IsOverlapSafeAllowS(n, dregs, n, sregs);
++		for (int i = 0; i < n; i++)
++			outregs[i] = direct ? dregs[i] : IRVTEMP_0 + i;
+ 
+ 		// Same values as FCR31.
+ 		uint8_t rmode = (op >> 21) & 3;
+@@ -1198,24 +1226,24 @@ namespace MIPSComp {
+ 
+ 		if (imm != 0) {
+ 			for (int i = 0; i < n; i++)
+-				ir.Write(IROp::FCvtScaledWS, dregs[i], sregs[i], imm | (rmode << 6));
++				ir.Write(IROp::FCvtScaledWS, outregs[i], sregs[i], imm | (rmode << 6));
+ 		} else {
+ 			for (int i = 0; i < n; i++) {
+ 				switch (IRRoundMode(rmode)) {
+ 				case IRRoundMode::RINT_0: // vf2in
+-					ir.Write(IROp::FRound, dregs[i], sregs[i]);
++					ir.Write(IROp::FRound, outregs[i], sregs[i]);
+ 					break;
+ 
+ 				case IRRoundMode::CAST_1: // vf2iz
+-					ir.Write(IROp::FTrunc, dregs[i], sregs[i]);
++					ir.Write(IROp::FTrunc, outregs[i], sregs[i]);
+ 					break;
+ 
+ 				case IRRoundMode::CEIL_2: // vf2iu
+-					ir.Write(IROp::FCeil, dregs[i], sregs[i]);
++					ir.Write(IROp::FCeil, outregs[i], sregs[i]);
+ 					break;
+ 
+ 				case IRRoundMode::FLOOR_3: // vf2id
+-					ir.Write(IROp::FFloor, dregs[i], sregs[i]);
++					ir.Write(IROp::FFloor, outregs[i], sregs[i]);
+ 					break;
+ 
+ 				default:
+@@ -1223,6 +1251,8 @@ namespace MIPSComp {
+ 				}
+ 			}
+ 		}
++		for (int i = 0; i < n && !direct; i++)
++			ir.Write(IROp::FMov, dregs[i], outregs[i]);
+ 
+ 		ApplyPrefixDMask(dregs, sz, _VD);
+ 	}
+@@ -1321,7 +1351,7 @@ namespace MIPSComp {
+ 			u32 mask;
+ 			if (GetVFPUCtrlMask(imm, &mask)) {
+ 				if (mask != 0xFFFFFFFF) {
+-					ir.Write(IROp::FMovToGPR, IRTEMP_0, vfpuBase + voffset[imm]);
++					ir.Write(IROp::FMovToGPR, IRTEMP_0, vfpuBase + voffset[vs]);
+ 					ir.Write(IROp::AndConst, IRTEMP_0, IRTEMP_0, ir.AddConstant(mask));
+ 					ir.Write(IROp::SetCtrlVFPUReg, imm, IRTEMP_0);
+ 				} else {
+@@ -1377,21 +1407,14 @@ namespace MIPSComp {
+ 		default:
+ 			break;
+ 		}
+-		if (IsMatrixTransposed(vd) == IsMatrixTransposed(vs) && sz == M_4x4) {
+-			// Untranspose both matrices
+-			if (IsMatrixTransposed(vd)) {
+-				vd = TransposeMatrixReg(vd);
+-				vs = TransposeMatrixReg(vs);
+-			}
+-			// Get the columns
+-			u8 scols[4], dcols[4];
+-			GetMatrixColumns(vs, sz, scols);
+-			GetMatrixColumns(vd, sz, dcols);
++		const bool bothVec4 = IsMatrixVec4(sz, sregs) && IsMatrixVec4(sz, dregs);
++		const bool bothTransposedVec4 = IsMatrixTransposedVec4(sz, sregs) && IsMatrixTransposedVec4(sz, dregs);
++		if (bothVec4 || bothTransposedVec4) {
++			// The Vec4s start at every fourth reg, or for the transposed layout at the first four.
++			// (Transposing the register names instead goes wrong when the rows wrap around, like E020.)
+ 			for (int i = 0; i < 4; i++) {
+-				u8 svec[4], dvec[4];
+-				GetVectorRegs(svec, GetVectorSize(sz), scols[i]);
+-				GetVectorRegs(dvec, GetVectorSize(sz), dcols[i]);
+-				ir.Write(IROp::Vec4Mov, dvec[0], svec[0]);
++				int start = bothVec4 ? i * 4 : i;
++				ir.Write(IROp::Vec4Mov, dregs[start], sregs[start]);
+ 			}
+ 			return;
+ 		}
+@@ -1427,7 +1450,8 @@ namespace MIPSComp {
+ 		int n = GetMatrixSide(sz);
+ 
+ 		// The entire matrix is scaled equally, so transpose doesn't matter.  Let's normalize.
+-		if (IsMatrixTransposed(vs) && IsMatrixTransposed(vd)) {
++		// (A 1x1 matrix has no transposed form, the bit then picks a different register.)
++		if (n > 1 && IsMatrixTransposed(vs) && IsMatrixTransposed(vd)) {
+ 			vs = TransposeMatrixReg(vs);
+ 			vd = TransposeMatrixReg(vd);
+ 		}
+@@ -1440,6 +1464,11 @@ namespace MIPSComp {
+ 		GetMatrixRegs(dregs, sz, vd);
+ 		GetVectorRegs(tregs, V_Single, vt);
+ 
++		// A matrix whose offset makes it wrap around has no aligned Vec4s.
++		if (!IsMatrixVec4(sz, sregs) || !IsMatrixVec4(sz, dregs)) {
++			DISABLE;
++		}
++
+ 		for (int i = 0; i < n; ++i) {
+ 			ir.Write(IROp::Vec4Scale, dregs[i * 4], sregs[i * 4], tregs[0]);
+ 		}
+@@ -1551,7 +1580,8 @@ namespace MIPSComp {
+ 		MatrixOverlapType toverlap = GetMatrixOverlap(vt, vd, sz);
+ 
+ 		// A very common arrangment. Rearrange to something we can handle.
+-		if (IsMatrixTransposed(vd)) {
++		// A 1x1 matrix has no transposed form, the bit then picks a different register.
++		if (n > 1 && IsMatrixTransposed(vd)) {
+ 			// Matrix identity says (At * Bt) = (B * A)t
+ 			// D = S * T
+ 			// Dt = (S * T)t = (Tt * St)
+@@ -1575,7 +1605,7 @@ namespace MIPSComp {
+ 			// expand them like this as needed on "real" architectures.
+ 			int s0 = IRVTEMP_0;
+ 			int s1 = IRVTEMP_PFX_T;
+-			if (!IsMatrixVec4(sz, sregs)) {
++			if (IsMatrixTransposedVec4(sz, sregs)) {
+ 				// METHOD 1: Handles AbC and Abc
+ 				for (int j = 0; j < 4; j++) {
+ 					ir.Write(IROp::Vec4Scale, s0, sregs[0], tregs[j * 4]);
+@@ -1586,7 +1616,7 @@ namespace MIPSComp {
+ 					ir.Write(IROp::Vec4Mov, dregs[j * 4], s0);
+ 				}
+ 				return;
+-			} else if (IsMatrixVec4(sz, tregs)) {
++			} else if (IsMatrixVec4(sz, sregs) && IsMatrixVec4(sz, tregs)) {
+ 				// METHOD 2: Handles ABC only. Not efficient on CPUs that don't do fast dots.
+ 				// Dots only work if tregs are consecutive.
+ 				// TODO: Skip this and resort to method one and transpose the output?
+@@ -1609,7 +1639,7 @@ namespace MIPSComp {
+ 		int temp1 = IRVTEMP_0 + 1;
+ 		for (int a = 0; a < n; a++) {
+ 			for (int b = 0; b < n; b++) {
+-				ir.Write(IROp::FMul, temp0, sregs[b * 4], tregs[a * 4]);
++				ir.Write(IROp::FMul, n == 1 ? dregs[0] : temp0, sregs[b * 4], tregs[a * 4]);
+ 				for (int c = 1; c < n; c++) {
+ 					ir.Write(IROp::FMul, temp1, sregs[b * 4 + c], tregs[a * 4 + c]);
+ 					ir.Write(IROp::FAdd, (c == n - 1) ? dregs[a * 4 + b] : temp0, temp0, temp1);
+@@ -1652,7 +1682,7 @@ namespace MIPSComp {
+ 		GetVectorRegs(dregs, sz, _VD);
+ 
+ 		// SIMD-optimized implementations - if sregs[0..3] is non-consecutive, it's transposed.
+-		if (msz == M_4x4 && !IsMatrixVec4(msz, sregs)) {
++		if (msz == M_4x4 && IsMatrixTransposedVec4(msz, sregs)) {
+ 			int s0 = IRVTEMP_0;
+ 			int s1 = IRVTEMP_PFX_S;
+ 			// For this algorithm, we don't care if tregs are consecutive or not,
+@@ -1831,6 +1861,14 @@ namespace MIPSComp {
+ 
+ 		int nOut = GetNumVectorElements(outsize);
+ 
++		// The first output may be a source of the second (vi2s.q C002, C000), so pack into temps
++		// then. No S prefix here, so its temps are free.
++		if (!IsOverlapSafe(nOut, dregs, GetNumVectorElements(sz), sregs)) {
++			for (int i = 0; i < nOut; i++) {
++				tempregs[i] = IRVTEMP_PFX_S + i;
++			}
++		}
++
+ 		// If src registers aren't contiguous, make them.
+ 		if (!IsVec2(sz, sregs) && !IsVec4(sz, sregs)) {
+ 			// T prefix is unused.
+@@ -1892,9 +1930,15 @@ namespace MIPSComp {
+ 
+ 		VectorSize sz = GetVecSize(op);
+ 		VectorSize outsize;
++		// vc2i and vuc2i read one lane, the first of the source at the size encoded, which decides
++		// which register that is.
++		int sourceReg = -1;
+ 		if (bits == 8) {
+ 			outsize = V_Quad;
+-			sz = V_Single;  // For some reason, sz is set to Quad in this case though the outsize is Single.
++			u8 full[4];
++			GetVectorRegs(full, sz, _VS);
++			sourceReg = full[0];
++			sz = V_Single;
+ 		} else {
+ 			switch (sz) {
+ 			case V_Single:
+@@ -1910,6 +1954,8 @@ namespace MIPSComp {
+ 
+ 		u8 sregs[2], dregs[4], tempregs[4], srcregs[2];
+ 		GetVectorRegsPrefixS(sregs, sz, _VS);
++		if (sourceReg >= 0)
++			sregs[0] = sourceReg;
+ 		GetVectorRegsPrefixD(dregs, outsize, _VD);
+ 		memcpy(tempregs, dregs, sizeof(dregs));
+ 		memcpy(srcregs, sregs, sizeof(sregs));
+@@ -2121,6 +2167,14 @@ namespace MIPSComp {
+ 				DISABLE;
+ 			}
+ 		}
++		// A D prefix that saturates puts the result in temps first. A lane that isn't moved keeps
++		// d, so they start as d.
++		u8 realregs[4];
++		GetVectorRegs(realregs, sz, _VD);
++		for (int i = 0; i < n; ++i) {
++			if (dregs[i] != realregs[i])
++				ir.Write(IROp::FMov, dregs[i], realregs[i]);
++		}
+ 		if (imm3 < 6) {
+ 			// Test one bit of CC. This bit decides whether none or all subregisters are copied.
+ 			for (int i = 0; i < n; i++) {
+diff --git a/Core/MIPS/IR/IRInst.cpp b/Core/MIPS/IR/IRInst.cpp
+index 62f637575..127f1e26d 100644
+--- a/Core/MIPS/IR/IRInst.cpp
++++ b/Core/MIPS/IR/IRInst.cpp
+@@ -78,7 +78,7 @@ static const IRMeta irMeta[] = {
+ 	{ IROp::Ext16to32, "Ext16to32", "GG" },
+ 	{ IROp::ReverseBits, "ReverseBits", "GG" },
+ 	{ IROp::Load8, "Load8", "GGC" },
+-	{ IROp::Load8Ext, "Load8", "GGC" },
++	{ IROp::Load8Ext, "Load8Ext", "GGC" },
+ 	{ IROp::Load16, "Load16", "GGC" },
+ 	{ IROp::Load16Ext, "Load16Ext", "GGC" },
+ 	{ IROp::Load32, "Load32", "GGC" },
+@@ -105,7 +105,6 @@ static const IRMeta irMeta[] = {
+ 	{ IROp::FSqrt, "FSqrt", "FF" },
+ 	{ IROp::FSin, "FSin", "FF" },
+ 	{ IROp::FCos, "FCos", "FF" },
+-	{ IROp::FSqrt, "FSqrt", "FF" },
+ 	{ IROp::FRSqrt, "FRSqrt", "FF" },
+ 	{ IROp::FRecip, "FRecip", "FF" },
+ 	{ IROp::FAsin, "FAsin", "FF" },
+diff --git a/Core/MIPS/IR/IRInterpreter.cpp b/Core/MIPS/IR/IRInterpreter.cpp
+index 2ec166628..9607cb239 100644
+--- a/Core/MIPS/IR/IRInterpreter.cpp
++++ b/Core/MIPS/IR/IRInterpreter.cpp
+@@ -917,7 +917,8 @@ u32 IRInterpret(MIPSState *mips, const IRInst *inst) {
+ 		}
+ 
+ 		case IROp::FpCondFromReg:
+-			mips->fpcond = mips->r[inst->dest];
++			// Note: the register is in src1, see the "_G" meta - the native backends read it there.
++			mips->fpcond = mips->r[inst->src1];
+ 			break;
+ 		case IROp::FpCondToReg:
+ 			mips->r[inst->dest] = mips->fpcond;
+diff --git a/Core/MIPS/IR/IRPassSimplify.cpp b/Core/MIPS/IR/IRPassSimplify.cpp
+index 30b96a2b3..6b64ff5e3 100644
+--- a/Core/MIPS/IR/IRPassSimplify.cpp
++++ b/Core/MIPS/IR/IRPassSimplify.cpp
+@@ -23,10 +23,11 @@ u32 Evaluate(u32 a, u32 b, IROp op) {
+ 	case IROp::And: case IROp::AndConst: return a & b;
+ 	case IROp::Or: case IROp::OrConst: return a | b;
+ 	case IROp::Xor: case IROp::XorConst: return a ^ b;
+-	case IROp::Shr: case IROp::ShrImm: return a >> b;
+-	case IROp::Sar: case IROp::SarImm: return (s32)a >> b;
+-	case IROp::Ror: case IROp::RorImm: return (a >> b) | (a << (32 - b));
+-	case IROp::Shl: case IROp::ShlImm: return a << b;
++	// MIPS (and IRInterpret) only look at the low 5 bits of a variable shift amount.
++	case IROp::Shr: case IROp::ShrImm: return a >> (b & 31);
++	case IROp::Sar: case IROp::SarImm: return (s32)a >> (b & 31);
++	case IROp::Ror: case IROp::RorImm: return __rotr(a, b & 31);
++	case IROp::Shl: case IROp::ShlImm: return a << (b & 31);
+ 	case IROp::Slt: case IROp::SltConst: return ((s32)a < (s32)b);
+ 	case IROp::SltU: case IROp::SltUConst: return (a < b);
+ 	default:
+@@ -253,6 +254,9 @@ bool RemoveLoadStoreLeftRight(const IRWriter &in, IRWriter &out, const IROptions
+ 			const IRInst &next = nextOp();
+ 			if (next.op != matchOp || next.dest != inst.dest || next.src1 != inst.src1)
+ 				return false;
++			// A load into its own base changes the address the second half reads from.
++			if (replaceOp == IROp::Load32 && inst.dest == inst.src1)
++				return false;
+ 			if (inst.constant + matchOff != next.constant)
+ 				return false;
+ 
+@@ -1002,6 +1006,21 @@ bool PurgeTemps(const IRWriter &in, IRWriter &out, const IROptions &opts) {
+ 	memset(lastWrittenTo, -1, sizeof(lastWrittenTo));
+ 	memset(lastReadFrom, -1, sizeof(lastReadFrom));
+ 
++	auto writesToFPRCheck = [](const IRInstMeta &inst, const Check &check) {
++		for (int i = 0; i < check.fplen; ++i) {
++			if (IRWritesToFPR(inst, check.reg - 32 + i))
++				return true;
++		}
++		return false;
++	};
++
++	auto nukeCheckedInst = [&](Check &check) {
++		insts[check.index].op = IROp::Mov;
++		insts[check.index].dest = 0;
++		insts[check.index].src1 = 0;
++		check.reg = 0;
++	};
++
+ 	auto readsFromFPRCheck = [](IRInstMeta &inst, Check &check, bool *directly) {
+ 		if (check.reg < 32)
+ 			return false;
+@@ -1107,25 +1126,38 @@ bool PurgeTemps(const IRWriter &in, IRWriter &out, const IROptions &opts) {
+ 				checkMismatch(inst.src1, inst.m.types[1]);
+ 				checkMismatch(inst.src2, inst.m.types[2]);
+ 				if ((inst.m.flags & (IRFLAG_SRC3 | IRFLAG_SRC3DST)) != 0)
+-					checkMismatch(inst.src3, inst.m.types[3]);
++					checkMismatch(inst.src3, inst.m.types[0]);
+ 
+ 				bool cannotReplace = !readsDirectly || lenMismatch;
++				// Nor where a multi-lane result would cover the source it reads instead, which the
++				// backends don't expect (the copy was what kept them apart).
++				IRReg destRegs[4];
++				const int numDest = IRDestFPRs(inst, destRegs);
++				if (numDest > 1 && check.srcReg >= destRegs[0] + 32 && check.srcReg < destRegs[0] + 32 + numDest)
++					cannotReplace = true;
++				// Nor where it's read as src3 that's also the destination, which renaming would move.
++				if ((inst.m.flags & IRFLAG_SRC3DST) != 0 && inst.m.types[0] == 'F' && inst.src3 + 32 == check.reg)
++					cannotReplace = true;
+ 				if (!cannotReplace && check.srcReg >= 32 && lastWrittenTo[check.srcReg] < check.index) {
+ 					// This is probably not worth doing unless we can get rid of a temp.
+ 					if (!check.readByExit) {
+-						if (insts[check.index].dest == inst.src1)
+-							inst.src1 = check.srcReg - 32;
+-						else if (insts[check.index].dest == inst.src2)
+-							inst.src2 = check.srcReg - 32;
+-						else
+-							_assert_msg_(false, "Unexpected src3 read of FPR");
+-
+-						// Check if we've clobbered it entirely.
+-						if (inst.dest == check.reg) {
++						// Replace every F operand that reads it (it might be read twice).
++						const IRReg reg = (IRReg)(check.reg - 32);
++						const IRReg srcReg = (IRReg)(check.srcReg - 32);
++						if (inst.m.types[1] == 'F' && inst.src1 == reg)
++							inst.src1 = srcReg;
++						if (inst.m.types[2] == 'F' && inst.src2 == reg)
++							inst.src2 = srcReg;
++						if ((inst.m.flags & IRFLAG_SRC3) != 0 && inst.m.types[0] == 'F' && inst.src3 == reg)
++							inst.src3 = srcReg;
++
++						// If this also writes the reg, the check ends here. A full overwrite leaves the
++						// original write dead, since every read in between now uses srcReg.
++						if (writesToFPRCheck(inst, check)) {
++							IRReg destFPRs[4];
++							if (IRDestFPRs(inst, destFPRs) == check.fplen && inst.dest + 32 == check.reg)
++								nukeCheckedInst(check);
+ 							check.reg = 0;
+-							insts[check.index].op = IROp::Mov;
+-							insts[check.index].dest = 0;
+-							insts[check.index].src1 = 0;
+ 						}
+ 					} else {
+ 						// Let's not bother.
+@@ -1171,17 +1203,14 @@ bool PurgeTemps(const IRWriter &in, IRWriter &out, const IROptions &opts) {
+ 				insts[check.index].dest = 0;
+ 				insts[check.index].src1 = 0;
+ 				check.reg = 0;
+-			} else if (IRWritesToFPR(inst, check.reg - 32) && check.fplen >= 1) {
++			} else if (check.fplen >= 1 && writesToFPRCheck(inst, check)) {
+ 				IRReg destFPRs[4];
+ 				int numFPRs = IRDestFPRs(inst, destFPRs);
+ 
+ 				if (numFPRs == check.fplen && inst.dest + 32 == check.reg) {
+ 					// This means we've clobbered it, and with full overlap.
+ 					// Sometimes this happens for non-temps, i.e. vmmov + vinit last row.
+-					insts[check.index].op = IROp::Mov;
+-					insts[check.index].dest = 0;
+-					insts[check.index].src1 = 0;
+-					check.reg = 0;
++					nukeCheckedInst(check);
+ 				} else {
+ 					// Since there's an overlap, we simply cannot optimize.
+ 					check.reg = 0;
+@@ -1225,6 +1254,10 @@ bool PurgeTemps(const IRWriter &in, IRWriter &out, const IROptions &opts) {
+ 				// These might sometimes be implicitly read/written by other instructions.
+ 				break;
+ 			}
++			if (inst.op == IROp::Store32Conditional || inst.op == IROp::Load32Linked) {
++				// These do more than write the reg (the store, and LLBIT), so they must stay.
++				break;
++			}
+ 			checks.push_back(Check(dest, i, true));
+ 			break;
+ 
+@@ -1838,9 +1871,11 @@ bool ApplyMemoryValidation(const IRWriter &in, IRWriter &out, const IROptions &o
+ 		}
+ 
+ 		const IRMeta *m = GetIRMeta(inst.op);
+-		if (m->types[0] == 'G' && (m->flags & IRFLAG_SRC3) == 0 && inst.dest == MIPS_REG_SP) {
++		bool writesSP = m->types[0] == 'G' && (m->flags & IRFLAG_SRC3) == 0 && inst.dest == MIPS_REG_SP;
++		// A barrier (Interpret, CallReplacement) may write any GPR.
++		if (writesSP || (m->flags & IRFLAG_BARRIER) != 0) {
+ 			// We only care if it changes after we start combining.
+-			spModified = spUpper != -1;
++			spModified = spModified || spUpper != -1;
+ 		}
+ 	}
+ 
+@@ -1885,7 +1920,11 @@ bool ApplyMemoryValidation(const IRWriter &in, IRWriter &out, const IROptions &o
+ 		}
+ 
+ 		const IRMeta *m = GetIRMeta(inst.op);
+-		if (m->types[0] == 'G' && (m->flags & IRFLAG_SRC3) == 0) {
++		if ((m->flags & IRFLAG_BARRIER) != 0) {
++			// Interpret runs an arbitrary instruction and CallReplacement a whole function, so
++			// either can write any GPR - no address we validated earlier can be trusted after one.
++			checks.clear();
++		} else if (m->types[0] == 'G' && (m->flags & IRFLAG_SRC3) == 0) {
+ 			uint64_t key = (uint64_t)inst.dest << 32;
+ 			// Wipe out all the already done checks since this was modified.
+ 			checks.erase(checks.lower_bound(key), checks.upper_bound(key | 0xFFFFFFFFULL));
+@@ -2146,7 +2185,7 @@ bool ReduceVec4Flush(const IRWriter &in, IRWriter &out, const IROptions &opts) {
+ 				out.Write(inst.op, inst.dest, inst.src1, temp, inst.constant);
+ 				skip = true;
+ 				inst.src2 = IRREG_INVALID;
+-			} else if (isVec4[inst.src2 & 3] && usedLaterAsVec4(inst.src2 & ~3) && findAvailTempVec4()) {
++			} else if (isVec4[inst.src2 & ~3] && usedLaterAsVec4(inst.src2 & ~3) && findAvailTempVec4()) {
+ 				out.Write(IROp::FMov, temp, inst.src2);
+ 				out.Write(inst.op, inst.dest, inst.src1, temp, inst.constant);
+ 				skip = true;
+diff --git a/Core/MIPS/IR/IRRegCache.cpp b/Core/MIPS/IR/IRRegCache.cpp
+index 0b6b31682..caddcbaf1 100644
+--- a/Core/MIPS/IR/IRRegCache.cpp
++++ b/Core/MIPS/IR/IRRegCache.cpp
+@@ -579,11 +579,17 @@ void IRNativeRegCacheBase::DiscardNativeReg(IRNativeReg nreg) {
+ 
+ void IRNativeRegCacheBase::FlushNativeReg(IRNativeReg nreg) {
+ 	_assert_msg_(nreg >= 0 && nreg < config_.totalNativeRegs, "FlushNativeReg on invalid register %d", nreg);
+-	if (nr[nreg].mipsReg == IRREG_INVALID || nr[nreg].mipsReg == MIPS_REG_ZERO) {
+-		// Nothing to do, reg not mapped or mapped to fixed zero.
++	if (nr[nreg].mipsReg == IRREG_INVALID) {
++		// Nothing to do, reg not mapped.
+ 		_dbg_assert_(!nr[nreg].isDirty);
+ 		return;
+ 	}
++	if (nr[nreg].mipsReg == MIPS_REG_ZERO) {
++		// Nothing to store, but whoever flushes is about to clobber it.
++		_dbg_assert_(!nr[nreg].isDirty);
++		DiscardNativeReg(nreg);
++		return;
++	}
+ 	_dbg_assert_(!mr[nr[nreg].mipsReg].isStatic);
+ 	if (mr[nr[nreg].mipsReg].isStatic) {
+ 		ERROR_LOG(Log::JIT, "Cannot FlushNativeReg a statically mapped register");
+@@ -810,7 +816,13 @@ void IRNativeRegCacheBase::ApplyMapping(const Mapping *mapping, int count) {
+ 		bool mapSIMD = config_.mapFPUSIMD || mapping[i].type == 'G';
+ 		MIPSMap flags = mapping[i].flags;
+ 		for (int j = 0; j < count; ++j) {
+-			if (mapping[j].type == mapping[i].type && mapping[j].reg == mapping[i].reg && i != j) {
++			if (mapping[j].type != mapping[i].type || i == j)
++				continue;
++			bool sameReg = mapping[j].reg == mapping[i].reg;
++			// Mapped lane by lane, a dest can also be a later lane of a source (Vec2Pack32To16
++			// vf3, vf2,vf3), and then it has to be loaded too.
++			bool overlaps = !mapSIMD && mapping[j].reg < mapping[i].reg + mapping[i].lanes && mapping[i].reg < mapping[j].reg + mapping[j].lanes;
++			if (sameReg || overlaps) {
+ 				_assert_msg_(!mapSIMD || mapping[j].lanes == mapping[i].lanes, "Lane aliasing not supported yet");
+ 
+ 				if (!isNoinit(mapping[j].flags) && isNoinit(flags)) {

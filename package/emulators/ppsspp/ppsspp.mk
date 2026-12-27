@@ -118,7 +118,15 @@ define PPSSPP_INSTALL_TARGET_CMDS
     # (font from http://wenq.org/wqy2/index.cgi?Download#MicroHei_Beta)
     cp -f $(BR2_EXTERNAL_BATOCERA_PATH)/package/batocera/emulators/ppsspp/wqy-microhei.ttc \
         $(TARGET_DIR)/usr/share/ppsspp/PPSSPP/Roboto-Condensed.ttf
+	$(PPSSPP_MARK_NOGGY)
 endef
+
+# The A133 patches fix and speed up the new engine; this turns on its menu option.
+ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_A133),y)
+define PPSSPP_MARK_NOGGY
+	touch $(TARGET_DIR)/usr/share/ppsspp/noggy
+endef
+endif
 
 PPSSPP_PRE_CONFIGURE_HOOKS += PPSSPP_UPDATE_INCLUDES
 

@@ -1,0 +1,64 @@
+diff --git a/GPU/Common/TextureCacheCommon.cpp b/GPU/Common/TextureCacheCommon.cpp
+index 45cd2cb..47941b9 100644
+--- a/GPU/Common/TextureCacheCommon.cpp
++++ b/GPU/Common/TextureCacheCommon.cpp
+@@ -474,6 +474,15 @@ TexCacheEntry *TextureCacheCommon::SetTexture() {
+ 	if (entryIter != cache_.end()) {
+ 		entry = entryIter->second.get();
+ 
++		// Catch up with any InvalidateAll calls since we last looked at this texture.
++		if (entry->invalidateAllSeen != invalidateAllCount_) {
++			entry->invalidHint += (int)(invalidateAllCount_ - entry->invalidateAllSeen);
++			entry->invalidateAllSeen = invalidateAllCount_;
++			if (entry->GetHashStatus() == TexCacheEntry::STATUS_RELIABLE) {
++				entry->SetHashStatus(TexCacheEntry::STATUS_HASHING);
++			}
++		}
++
+ 		// Validate the texture still matches the cache entry.
+ 		bool match = entry->Matches(dim, texFormat, maxLevel);
+ 		const char *reason = "different params";
+@@ -644,6 +653,7 @@ TexCacheEntry *TextureCacheCommon::SetTexture() {
+ 	if (!entry) {
+ 		VERBOSE_LOG(Log::G3D, "No texture in cache for %08x, decoding...", texaddr);
+ 		entry = new TexCacheEntry{};
++		entry->invalidateAllSeen = invalidateAllCount_;
+ 		cache_[cachekey].reset(entry);
+ 
+ 		if (PPGeIsFontTextureAddress(texaddr)) {
+@@ -2733,12 +2743,9 @@ void TextureCacheCommon::InvalidateAll(GPUInvalidationType /*unused*/) {
+ 	}
+ 	timesInvalidatedAllThisFrame_++;
+ 
+-	for (TexCache::iterator iter = cache_.begin(), end = cache_.end(); iter != end; ++iter) {
+-		if (iter->second->GetHashStatus() == TexCacheEntry::STATUS_RELIABLE) {
+-			iter->second->SetHashStatus(TexCacheEntry::STATUS_HASHING);
+-		}
+-		iter->second->invalidHint++;
+-	}
++	// Games can call this many times per frame, so instead of walking the whole cache,
++	// SetTexture() applies the effect to each texture on its next use.
++	invalidateAllCount_++;
+ }
+ 
+ void TextureCacheCommon::ClearNextFrame() {
+diff --git a/GPU/Common/TextureCacheCommon.h b/GPU/Common/TextureCacheCommon.h
+index 0f64d27..68c2058 100644
+--- a/GPU/Common/TextureCacheCommon.h
++++ b/GPU/Common/TextureCacheCommon.h
+@@ -192,6 +192,7 @@ struct TexCacheEntry {
+ 	void *textureView;  // Used by D3D11 only for the shader resource view.
+ #endif
+ 	int invalidHint;
++	u32 invalidateAllSeen;  // Value of invalidateAllCount_ that invalidHint accounts for.
+ 	int lastFrame;
+ 	int numFrames;
+ 	int numInvalidated;
+@@ -511,6 +512,7 @@ class TextureCacheCommon {
+ 	int decimationCounter_;
+ 	int texelsScaledThisFrame_ = 0;
+ 	int timesInvalidatedAllThisFrame_ = 0;
++	u32 invalidateAllCount_ = 0;
+ 	double replacementTimeThisFrame_ = 0;
+ 	// Recomputed once per frame. Depends FPS and soon also config.
+ 	double replacementFrameBudgetSeconds_ = 0.5 / 60.0;

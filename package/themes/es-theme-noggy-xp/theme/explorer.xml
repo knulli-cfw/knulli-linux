@@ -22,8 +22,8 @@
 			<text>${system.fullName}</text>
 			<pos>0.041 0.004</pos>
 			<size>0.85 0.058</size>
-			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.0315</fontSize>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>${f.size}</fontSize>
 			<color>ffffff</color>
 			<glowColor>001a6ea0</glowColor>
 			<glowSize>1</glowSize>
@@ -57,7 +57,7 @@
 			<pos>0.086 0.0745</pos>
 			<size>0.08 0.05</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0252</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>6b6b6b</color>
 			<verticalAlignment>center</verticalAlignment>
 			<zIndex>14</zIndex>
@@ -82,7 +82,7 @@
 			<pos>0.184 0.0765</pos>
 			<size>0.79 0.047</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0252</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>111111</color>
 			<verticalAlignment>center</verticalAlignment>
 			<multiLine>false</multiLine>
@@ -96,7 +96,7 @@
 	<view name="basic,detailed,video">
 		<textlist name="gamelist">
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0338</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<lines>12</lines>
 			<alignment>left</alignment>
 			<horizontalMargin>0.012</horizontalMargin>
@@ -166,8 +166,8 @@
 		<text name="box1.title,box2.title" extra="true">
 			<x>0.022</x>
 			<size>0.29 0.052</size>
-			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.0266</fontSize>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>${f.size}</fontSize>
 			<color>${c.link}</color>
 			<verticalAlignment>center</verticalAlignment>
 			<zIndex>14</zIndex>
@@ -205,8 +205,8 @@
 		<text name="md_name">
 			<pos>0.022 0.650</pos>
 			<size>0.33 0.042</size>
-			<fontPath>${f.bold}</fontPath>
-			<fontSize>0.0261</fontSize>
+			<fontPath>${f.normal}</fontPath>
+			<fontSize>${f.size}</fontSize>
 			<color>111111</color>
 			<alignment>left</alignment>
 			<verticalAlignment>center</verticalAlignment>
@@ -240,7 +240,7 @@
 			<size>0.07 0.042</size>
 			<format>%Y</format>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0243</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>${c.link}</color>
 			<zIndex>40</zIndex>
 		</datetime>
@@ -248,7 +248,7 @@
 			<pos>0.185 0.692</pos>
 			<size>0.169 0.042</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0243</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>${c.link}</color>
 			<alignment>right</alignment>
 			<verticalAlignment>center</verticalAlignment>
@@ -259,7 +259,7 @@
 			<pos>0.022 0.738</pos>
 			<size>0.332 0.158</size>
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0243</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<lineSpacing>1.25</lineSpacing>
 			<color>333333</color>
 			<zIndex>40</zIndex>
@@ -305,7 +305,7 @@
 		</gridtile>
 		<text name="gridtile">
 			<fontPath>${f.normal}</fontPath>
-			<fontSize>0.0240</fontSize>
+			<fontSize>${f.size}</fontSize>
 			<color>111111</color>
 			<backgroundColor>00000000</backgroundColor>
 			<alignment>center</alignment>

@@ -9759,6 +9759,30 @@ aethersx2:
 ppsspp:
   shared: [powermode, cpuboost, gpuboost, tdp, videomode, ratio, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, rewind]
   cfeatures:
+        psp_engine:
+            archs_include: [a133]
+            prompt: PSP ENGINE
+            description: How the game's own code is run. New can be faster in 3D games, but may stutter more while a place loads for the first time.
+            choices:
+                "Standard": standard
+                "New":      new
+        psp_clock:
+            archs_include: [a133]
+            prompt: PSP CLOCK
+            description: A slower PSP is less work for the console, but some games draw fewer pictures. Adaptive only slows it down while the game can't keep up.
+            choices:
+                "Normal":   0
+                "Adaptive": adaptive
+                "190 MHz":  190
+                "166 MHz":  166
+        psp_version:
+            archs_include: [a133]
+            group: ADVANCED OPTIONS
+            prompt: PSP EMULATOR VERSION
+            description: Original is the one that came with Knulli. Pick it if a game has problems with NoGGy's version.
+            choices:
+                "NoGGy":    noggy
+                "Original": original
         gfxbackend:
             archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]
             prompt: GRAPHICS API

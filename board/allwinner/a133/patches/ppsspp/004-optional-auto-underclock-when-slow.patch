@@ -1,0 +1,282 @@
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index e492fb6c4..7aca272bb 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -394,6 +394,7 @@ static const ConfigSetting cpuSettings[] = {
+ 	ConfigSetting("HideStateWarnings", &g_Config.bHideStateWarnings, false, CfgFlag::DEFAULT),
+ 	ConfigSetting("JitDisableFlags", &g_Config.uJitDisableFlags, (uint32_t)0, CfgFlag::PER_GAME),
+ 	ConfigSetting("CPUSpeed", &g_Config.iLockedCPUSpeed, 0, CfgFlag::PER_GAME | CfgFlag::REPORT),
++	ConfigSetting("CPUSpeedAutoMin", &g_Config.iAutoCPUSpeedMin, 0, CfgFlag::PER_GAME | CfgFlag::REPORT),
+ };
+ 
+ static int DefaultInternalResolution() {
+diff --git a/Core/Config.h b/Core/Config.h
+index b3d32bfcf..2014fec81 100644
+--- a/Core/Config.h
++++ b/Core/Config.h
+@@ -122,6 +122,7 @@ struct Config {
+ 	bool bSeparateSASThread;
+ 	int iIOTimingMethod;
+ 	int iLockedCPUSpeed;
++	int iAutoCPUSpeedMin;  // 0 = off. Lowest clock (MHz) the emulated CPU may drop to when the host can't keep up.
+ 	bool bAutoSaveSymbolMap;
+ 	bool bCompressSymbols;
+ 	bool bCacheFullIsoInRam;
+diff --git a/Core/CoreTiming.cpp b/Core/CoreTiming.cpp
+index 2e7ac1514..32accc184 100644
+--- a/Core/CoreTiming.cpp
++++ b/Core/CoreTiming.cpp
+@@ -35,6 +35,7 @@
+ 
+ static const int initialHz = 222000000;
+ int CPU_HZ = 222000000;
++static int nominalHz = 222000000;
+ 
+ // is this really necessary?
+ #define INITIAL_SLICE_LENGTH 20000
+@@ -80,6 +81,7 @@ void SetClockFrequencyHz(int cpuHz) {
+ 	lastGlobalTimeTicks = GetTicks();
+ 
+ 	CPU_HZ = cpuHz;
++	nominalHz = cpuHz;
+ 	// TODO: Rescale times of scheduled events?
+ 
+ 	FireMhzChange();
+@@ -89,6 +91,18 @@ int GetClockFrequencyHz() {
+ 	return CPU_HZ;
+ }
+ 
++void SetEffectiveClockFrequencyHz(int cpuHz) {
++	if (cpuHz <= 0 || cpuHz == CPU_HZ)
++		return;
++	const int savedNominalHz = nominalHz;
++	SetClockFrequencyHz(cpuHz);
++	nominalHz = savedNominalHz;
++}
++
++int GetNominalClockFrequencyHz() {
++	return nominalHz;
++}
++
+ u64 GetGlobalTimeUsScaled() {
+ 	return GetGlobalTimeUs();
+ }
+@@ -189,6 +203,7 @@ void Init()
+ 	lastGlobalTimeUs = 0;
+ 	mhzChangeCallbacks.clear();
+ 	CPU_HZ = initialHz;
++	nominalHz = initialHz;
+ }
+ 
+ void Shutdown()
+@@ -489,6 +504,11 @@ void DoState(PointerWrap &p) {
+ 	if (!s)
+ 		return;
+ 
++	if (p.mode != PointerWrap::MODE_READ) {
++		// Never put a temporary clock in a save state.
++		SetEffectiveClockFrequencyHz(nominalHz);
++	}
++
+ 	int n = (int)event_types.size();
+ 	int current = n;
+ 	Do(p, n);
+@@ -517,6 +537,7 @@ void DoState(PointerWrap &p) {
+ 	}
+ 
+ 	Do(p, CPU_HZ);
++	nominalHz = CPU_HZ;
+ 	Do(p, slicelength);
+ 	Do(p, globalTimer);
+ 	Do(p, idledCycles);
+diff --git a/Core/CoreTiming.h b/Core/CoreTiming.h
+index bfad32cc6..fb4e54b2e 100644
+--- a/Core/CoreTiming.h
++++ b/Core/CoreTiming.h
+@@ -133,6 +133,11 @@ namespace CoreTiming {
+ 	void SetClockFrequencyHz(int cpuHz);
+ 	int GetClockFrequencyHz();
+ 
++	// Temporarily run the emulated CPU at another clock without the game knowing (it's told about the nominal clock).
++	// Any call to SetClockFrequencyHz ends this. Not included in save states, they're saved at the nominal clock.
++	void SetEffectiveClockFrequencyHz(int cpuHz);
++	int GetNominalClockFrequencyHz();
++
+ 	// TODO: Add accessors?
+ 	extern int slicelength;
+ 
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index fe6436498..f4b12e844 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -117,8 +117,27 @@ static double timePerVblank;
+ static double curFrameTime;
+ static double lastFrameTime;
+ static double nextFrameTime;
++static double frameSpareTime;  // How early the frame was done, before waiting.
+ static int numVBlanksSinceFlip;
+ 
++// See UpdateAutoClock.
++struct AutoClockState {
++	double windowStart;
++	double lastFlip;
++	double sleepTime;
++	int vblanks;
++	bool skipped;
++};
++static AutoClockState autoClock;
++// How the clock gets back up: the number of windows at full speed so far, how many are needed before trying
++// a higher clock, and whether the last change was such a try.
++struct AutoClockRaise {
++	int good;
++	int needed;
++	bool trying;
++};
++static AutoClockRaise autoClockRaise = { 0, 4, false };
++
+ const int PSP_DISPLAY_MODE_LCD = 0;
+ 
+ std::vector<WaitVBlankInfo> vblankWaitingThreads;
+@@ -207,6 +226,9 @@ void __DisplayInit() {
+ 	curFrameTime = 0.0;
+ 	nextFrameTime = 0.0;
+ 	lastFrameTime = 0.0;
++	frameSpareTime = 0.0;
++	autoClock = {};
++	autoClockRaise = { 0, 4, false };
+ 
+ 	__KernelRegisterWaitTypeFuncs(WAITTYPE_VBLANK, __DisplayVblankBeginCallback, __DisplayVblankEndCallback);
+ }
+@@ -401,6 +423,7 @@ static void DoFrameDropLogging(float scaledTimestep) {
+ static void DoFrameTiming(bool throttle, bool *skipFrame, float scaledTimestep, bool endOfFrame) {
+ 	PROFILE_THIS_SCOPE("timing");
+ 	*skipFrame = false;
++	frameSpareTime = 0.0;
+ 
+ 	// Check if the frameskipping code should be enabled. If neither throttling or frameskipping is on,
+ 	// we have nothing to do here.
+@@ -423,6 +446,8 @@ static void DoFrameTiming(bool throttle, bool *skipFrame, float scaledTimestep,
+ 		DoFrameDropLogging(scaledTimestep);
+ 	}
+ 
++	frameSpareTime = std::max(0.0, nextFrameTime - curFrameTime);
++
+ 	// Auto-frameskip automatically if speed limit is set differently than the default.
+ 	int frameSkipNum = DisplayCalculateFrameSkip();
+ 	if (g_Config.bAutoFrameSkip && !g_Config.bSkipBufferEffects) {
+@@ -460,6 +485,74 @@ static void DoFrameTiming(bool throttle, bool *skipFrame, float scaledTimestep,
+ 	wasPaused = false;
+ }
+ 
++// Optional (CPUSpeedAutoMin). When the host can't keep up even with frameskip, everything runs in slow motion.
++// If the emulated CPU is clocked a bit lower instead, there's less to execute per emulated second, and games that
++// adapt to their own frame time will draw fewer frames while keeping the right speed, like on a loaded real PSP.
++// Works in small steps, and goes back up when there's time to spare. Frameskip can use up all spare time even in
++// easy scenes, so it also tries a higher clock after a while at full speed, less often if that turns out too slow.
++static void UpdateAutoClock(bool throttle, bool skipFrame, bool paused, int vblanks, double spareTime) {
++	const int nominalHz = CoreTiming::GetNominalClockFrequencyHz();
++	const int minMhz = g_Config.iAutoCPUSpeedMin;
++	const bool active = minMhz > 0 && throttle && NetworkAllowSpeedControl() && !PSP_CoreParameter().compat.flags().RequireDefaultCPUClock;
++	if (!active) {
++		autoClock = {};
++		// No-op unless it was active earlier.
++		CoreTiming::SetEffectiveClockFrequencyHz(nominalHz);
++		return;
++	}
++
++	const double now = time_now_d();
++	if (autoClock.windowStart == 0.0 || paused || now - autoClock.lastFlip > 0.5) {
++		// Just started, was paused, or a long stall such as a load. That says nothing about the CPU load.
++		autoClock = {};
++		autoClock.windowStart = now;
++		autoClock.lastFlip = now;
++		return;
++	}
++	autoClock.lastFlip = now;
++	autoClock.vblanks += vblanks;
++	autoClock.sleepTime += spareTime;
++	autoClock.skipped = autoClock.skipped || skipFrame;
++	if (autoClock.vblanks < 30)
++		return;
++
++	const double elapsed = now - autoClock.windowStart;
++	double target = autoClock.vblanks * timePerVblank;
++	const int fpsLimit = FrameTimingLimit();
++	if (fpsLimit > 0 && fpsLimit != framerate)
++		target *= (double)framerate / fpsLimit;
++	const double speed = elapsed > 0.0 ? target / elapsed : 1.0;
++
++	const int curHz = CoreTiming::GetClockFrequencyHz();
++	const int minHz = minMhz >= nominalHz / 1000000 ? nominalHz : minMhz * 1000000;
++	int newHz = curHz;
++	if (speed < 0.97) {
++		newHz = std::max(minHz, (int)(curHz * std::max(speed, 0.9)));
++		autoClockRaise.needed = autoClockRaise.trying ? std::min(autoClockRaise.needed * 2, 32) : 4;
++		autoClockRaise.good = 0;
++		autoClockRaise.trying = false;
++	} else if (curHz < nominalHz) {
++		const bool idle = !autoClock.skipped && autoClock.sleepTime > 0.1 * elapsed;
++		if (autoClockRaise.trying && autoClockRaise.good > 0) {
++			// The last try worked out.
++			autoClockRaise.needed = 4;
++			autoClockRaise.trying = false;
++		}
++		autoClockRaise.good++;
++		if (idle || autoClockRaise.good >= autoClockRaise.needed) {
++			newHz = std::min(nominalHz, (int)(curHz * 1.04));
++			autoClockRaise.trying = !idle;
++			autoClockRaise.good = 0;
++		}
++	}
++	// Whole MHz only, since usToCycles() rounds down to that.
++	CoreTiming::SetEffectiveClockFrequencyHz(newHz == nominalHz ? newHz : newHz / 1000000 * 1000000);
++
++	autoClock = {};
++	autoClock.windowStart = now;
++	autoClock.lastFlip = now;
++}
++
+ static void DoFrameIdleTiming() {
+ 	PROFILE_THIS_SCOPE("timing");
+ 	if (!FrameTimingThrottled() || !g_Config.bEnableSound || wasPaused) {
+@@ -675,7 +768,9 @@ void __DisplayFlip(int cyclesLate) {
+ 		scaledTimestep *= (float)framerate / fpsLimit;
+ 	}
+ 	bool skipFrame;
++	const bool resumedFromPause = wasPaused;
+ 	DoFrameTiming(throttle, &skipFrame, scaledTimestep, nextFrame);
++	const bool wantedSkip = skipFrame;
+ 
+ 	int maxFrameskip = 8;
+ 	int frameSkipNum = DisplayCalculateFrameSkip();
+@@ -704,6 +799,8 @@ void __DisplayFlip(int cyclesLate) {
+ 		}
+ 	}
+ 
++	UpdateAutoClock(throttle, wantedSkip, resumedFromPause, numVBlanksSinceFlip, frameSpareTime);
++
+ 	// Returning here with coreState == CORE_NEXTFRAME causes a buffer flip to happen (next frame).
+ 	// Right after, we regain control for a little bit in hleAfterFlip. I think that's a great
+ 	// place to do housekeeping.
+diff --git a/Core/HLE/scePower.cpp b/Core/HLE/scePower.cpp
+index 087735cae..b94de03d8 100644
+--- a/Core/HLE/scePower.cpp
++++ b/Core/HLE/scePower.cpp
+@@ -513,7 +513,7 @@ static u32 scePowerSetBusClockFrequency(u32 busfreq) {
+ }
+ 
+ static u32 scePowerGetCpuClockFrequencyInt() {
+-	int cpuFreq = CoreTiming::GetClockFrequencyHz() / 1000000;
++	int cpuFreq = CoreTiming::GetNominalClockFrequencyHz() / 1000000;
+ 	return hleLogDebug(Log::sceMisc, cpuFreq);
+ }
+ 
+@@ -526,7 +526,7 @@ static u32 scePowerGetBusClockFrequencyInt() {
+ }
+ 
+ static float scePowerGetCpuClockFrequencyFloat() {
+-	float cpuFreq = CoreTiming::GetClockFrequencyHz() / 1000000.0f;
++	float cpuFreq = CoreTiming::GetNominalClockFrequencyHz() / 1000000.0f;
+ 	DEBUG_LOG(Log::sceMisc, "%f=scePowerGetCpuClockFrequencyFloat()", (float)cpuFreq);
+ 	return cpuFreq;
+ }
