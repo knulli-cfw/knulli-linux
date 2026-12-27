@@ -1,8 +1,6 @@
 # NoGGy for the TrimUI Smart Pro
 
-A faster, simpler version of [Knulli](https://knulli.org) for the original **TrimUI Smart Pro**, with a retro desktop look. It goes on top of the official Knulli release, using drag and drop, and can be undone from the console.
-
-![The desktop, a game list, the main menu and the cover view](noggy/images/theme.png)
+A faster, simpler version of [Knulli](https://knulli.org) for the original **TrimUI Smart Pro**. It goes on top of the official Knulli release, using drag and drop, and can be undone from the console.
 
 ## Download
 
@@ -24,14 +22,11 @@ This is a hobby project and a test version. Earlier versions run on a real Smart
 - 79 systems in the menus instead of 184, most with one good emulator each.
 - The others are hidden, not erased, and your games stay on the card.
 
-**A new look**
-- A blue-and-green desktop theme with a taskbar, windows and a drawing of the console for 51 systems.
-- Also available [by itself](https://github.com/noggy35-eng/es-theme-noggy-retro-desktop), for any Knulli console.
-
 **Extras**
 - An installer that checks everything first and says clearly whether it worked.
 - NoGGy Report, which shows how fast and how warm the console really ran.
 - An optional [YouTube player](noggy/download/README.md#youtube-add-on) for Ports. Not tested on a real console yet.
+- The installer also switches on my [retro desktop theme](https://github.com/noggy35-eng/es-theme-noggy-retro-desktop), which has its own page. You can pick another one in the menu.
 - Wi-Fi power saving and Knulli's anonymous usage report are turned off.
 
 ## How it runs so far
@@ -69,7 +64,6 @@ This is a fork of [knulli-cfw/distribution](https://github.com/knulli-cfw/distri
 | `noggy/ppsspp` | How the PSP emulator is built and tested |
 | `noggy/youtube` | The YouTube player |
 | `board/allwinner/a133` | Emulator patches and speed settings for this chip |
-| `package/themes/es-theme-noggy-xp` | The theme |
 
 Everything else works as described in Knulli's own [documentation](https://knulli.org).
 
@@ -79,6 +73,6 @@ Everything else works as described in Knulli's own [documentation](https://knull
 - [PPSSPP](https://github.com/hrydgard/ppsspp), [Flycast](https://github.com/flyinghead/flycast) and its [Xtreme version](https://github.com/metallic77/flycast), [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) and the teams behind all the other emulators
 - Made with help from [Claude Code](https://claude.com/claude-code)
 
-NoGGy is a free fan project. It isn't made by or connected to Knulli, TrimUI, Microsoft or any console maker, so please don't ask the Knulli team for help with it. No games or BIOS files are included.
+NoGGy is a free fan project. It isn't made by or connected to Knulli, TrimUI or any console maker, so please don't ask the Knulli team for help with it. No games or BIOS files are included.
 
-Licences are the same as Knulli's: see [COPYING](COPYING) and the licence of each package. The theme has [its own licence](https://github.com/noggy35-eng/es-theme-noggy-retro-desktop/blob/main/LICENSE).
+Licences are the same as Knulli's: see [COPYING](COPYING) and the licence of each package.
