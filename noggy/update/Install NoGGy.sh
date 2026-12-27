@@ -105,6 +105,12 @@ set_theme es-theme-noggy-xp || say "Note: could not pick the theme. Choose es-th
 knulli-settings-set updates.enabled 0 || say "Note: could not turn off update checks."
 knulli-settings-set system.telemetry 0 || say "Note: could not turn off the usage report."
 
+# Once only, so settings changed after this are kept by later versions.
+if [ ! -f "$TUNED/done" ]; then
+    old="$(python3 "$KIT/choices.py" reset "$CONF" "$KIT/files/usr/share/emulationstation/es_systems.cfg" "$DATA/system/configs" "$TUNED" 2>&1)" || say "Note: could not clear all your old emulator settings."
+    say "$old"
+fi
+
 old="$(python3 "$KIT/choices.py" clear "$CONF" "$KIT/files/usr/share/emulationstation/es_systems.cfg" "$CHOICES" 2>&1)" || say "Note: could not check your saved emulator choices."
 [ -z "$old" ] || { say "These used an emulator that is gone from the menus:"; say "$old"; }
 

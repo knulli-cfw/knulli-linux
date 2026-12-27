@@ -1,8 +1,11 @@
-# NoGGy 0.5
+# NoGGy 0.6
 
 Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
-0.3.1 installed and ran on a real console. **The new parts of 0.4 and 0.5 have not been confirmed on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+0.3.1 installed and ran on a real console. **The new parts of 0.4 to 0.6 have not been confirmed on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+
+New in 0.6:
+- The first install clears all saved emulator settings, so these defaults are used everywhere. Undo brings the old ones back
 
 New in 0.5, for PlayStation, PSP and N64, all at normal resolution:
 - PlayStation also runs at 2000 MHz, and drops a picture when the sound is about to break up

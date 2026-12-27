@@ -41,12 +41,19 @@ SPEED AND WI-FI
   when you don't need it to save battery.
 - The anonymous usage report Knulli sends at each start is off.
 
+YOUR OLD EMULATOR SETTINGS
+- The first install of 0.6 clears every emulator setting you saved, for all
+  systems and single games, so NoGGy's settings are used everywhere.
+- Wi-Fi, accounts, button layouts, saves and games are not touched.
+- Anything you change afterwards is kept, also by later NoGGy versions.
+- The old settings are kept in system/noggy/previous-emulator-settings, and
+  Undo puts them back.
+
 PLAYSTATION, PSP AND N64
 - Set up for speed at normal resolution. Pictures are only dropped when the
   console falls behind, so easy games look the same as before.
 - No border or screen filter in PlayStation and N64 games. To get them back,
   set DECORATION SET and SHADER SET in the menu.
-- If you picked your own settings for a system or a game, those still win.
 - PlayStation game still slow? Try THREADED SOUND in its settings. It can make the
   sound glitch in some games, so it is off.
 

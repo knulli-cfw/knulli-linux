@@ -33,6 +33,9 @@ atomiswave:
     flycast_renderer: "0"
     flycast_sorting: "2"
     flycast_render_resolution: "360"
+    # don't wait for the screen, and don't draw fog
+    flycast.config.rend.vsync: "no"
+    flycast.config.rend.Fog: "no"
     # the same for the libretro cores
     reicast_sh4clock: "140"
     reicast_synchronous_rendering: disabled
@@ -56,6 +59,9 @@ dreamcast:
     flycast_renderer: "0"
     flycast_sorting: "2"
     flycast_render_resolution: "360"
+    # don't wait for the screen, and don't draw fog
+    flycast.config.rend.vsync: "no"
+    flycast.config.rend.Fog: "no"
     # the same for the libretro cores
     reicast_sh4clock: "140"
     reicast_synchronous_rendering: disabled
@@ -79,6 +85,9 @@ naomi:
     flycast_renderer: "0"
     flycast_sorting: "2"
     flycast_render_resolution: "360"
+    # don't wait for the screen, and don't draw fog
+    flycast.config.rend.vsync: "no"
+    flycast.config.rend.Fog: "no"
     # the same for the libretro cores
     reicast_sh4clock: "140"
     reicast_synchronous_rendering: disabled
@@ -137,6 +146,9 @@ systemsp:
     flycast_renderer: "0"
     flycast_sorting: "2"
     flycast_render_resolution: "360"
+    # don't wait for the screen, and don't draw fog
+    flycast.config.rend.vsync: "no"
+    flycast.config.rend.Fog: "no"
     # the same for the libretro cores
     reicast_sh4clock: "140"
     reicast_synchronous_rendering: disabled
@@ -160,6 +172,9 @@ naomi2:
     flycast_renderer: "0"
     flycast_sorting: "2"
     flycast_render_resolution: "360"
+    # don't wait for the screen, and don't draw fog
+    flycast.config.rend.vsync: "no"
+    flycast.config.rend.Fog: "no"
     # the same for the libretro cores
     reicast_sh4clock: "140"
     reicast_synchronous_rendering: disabled

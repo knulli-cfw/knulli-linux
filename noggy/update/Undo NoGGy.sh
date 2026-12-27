@@ -27,6 +27,7 @@ if [ -f "$STATE" ]; then
     fi
     rm -f "$STATE"
 fi
+[ ! -d "$TUNED" ] || python3 "$KIT/choices.py" unreset "$CONF" "$DATA/system/configs" "$TUNED" || say "Note: could not bring back your old emulator settings."
 [ ! -f "$CHOICES" ] || python3 "$KIT/choices.py" restore "$CONF" "$CHOICES" || say "Note: could not bring back your old emulator choices."
 say "OK: official Knulli is back."
 restart
