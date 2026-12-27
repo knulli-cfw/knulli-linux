@@ -1,7 +1,8 @@
 #!/bin/bash
 # Writes system/noggy/report.txt: what this console is running. Changes nothing.
 # Only the settings named below are copied, so no Wi-Fi or account passwords.
-ROOT="${ROOT:-}"; DATA="$ROOT/userdata"; OUT="$DATA/system/noggy/report.txt"
+ROOT="${ROOT:-}"; DATA="$ROOT/userdata"; KIT="$DATA/system/noggy"; OUT="$KIT/report.txt"
+. "$KIT/screen.sh"
 CPU="$ROOT/sys/devices/system/cpu/cpufreq"
 mkdir -p "$(dirname "$OUT")"
 {
@@ -22,3 +23,13 @@ mkdir -p "$(dirname "$OUT")"
     awk '/^\[/{ok=!/^\[(achievements|network)\]/} ok' "$DATA/system/configs/flycast/emu.cfg" 2>/dev/null
 } > "$OUT"
 sync
+
+# The short version for the screen.
+SHOW="$KIT/report-short.txt"
+{
+    sed -n '2,/^limit now/p' "$OUT" | grep -v '^$'
+    grep -E '\.(emulator|core|cpuboost|maxfreq)=' "$OUT"
+    echo "OK: the full report is in system/noggy/report.txt"
+} > "$SHOW"
+screen_start "NoGGy Report" "$SHOW"
+screen_end back

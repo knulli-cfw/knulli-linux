@@ -4,6 +4,8 @@ DATA="$ROOT/userdata"
 KIT="$DATA/system/noggy"
 RESULT="$KIT/result.txt"
 STATE="$KIT/previous-settings"
+CONF="$DATA/system/knulli.conf"
+CHOICES="$KIT/previous-choices"
 BOOT="$ROOT/boot"
 OVL="$BOOT/boot/overlay"
 SAVED="$BOOT/boot/overlay.before-noggy"
@@ -11,6 +13,7 @@ BASE="$ROOT/overlay/base"
 MARK="usr/share/knulli/noggy.version"
 ES="$DATA/system/configs/emulationstation/es_settings.cfg"
 WORK="$(mktemp -d /tmp/noggy.XXXXXX)"
+. "$KIT/screen.sh"
 
 say()  { echo "$*" | tee -a "$RESULT"; }
 fail() { say "FAILED: $*"; say "Nothing was changed. The console will not restart."; exit 1; }
@@ -20,11 +23,12 @@ cleanup() {
     mountpoint -q "$WORK/old" 2>/dev/null && umount "$WORK/old"
     rm -f "$OVL.new" 2>/dev/null
     sync
-    [ -n "$BOOT_RW" ] && mount -o remount,ro "$BOOT"
+    [ -n "$BOOT_RW" ] && mount -o remount,ro "$BOOT" && BOOT_RW=
     rmdir "$WORK/new" "$WORK/old" 2>/dev/null
     rm -rf "$WORK/stage"; rmdir "$WORK" 2>/dev/null
 }
-trap cleanup EXIT
+# The card is tidied up before the ending is shown, so switching off then is safe.
+trap 'cleanup; screen_end back' EXIT
 
 boot_rw() { mount -o remount,rw "$BOOT" || return 1; BOOT_RW=1; }
 
@@ -50,4 +54,4 @@ set_theme() {
     grep -q "name=\"ThemeSet\" value=\"$1\"" "$ES.noggy-tmp" && mv "$ES.noggy-tmp" "$ES"
 }
 
-restart() { sync; [ -n "$NO_REBOOT" ] || (sleep 2; reboot) & }
+restart() { cleanup; screen_end restart; [ -n "$NO_REBOOT" ] || (sleep 1; reboot) & }

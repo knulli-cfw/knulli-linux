@@ -21,7 +21,7 @@ menus "$W/official" "$W/m0"; menus "$T" "$W/m1"
 P=$W/pkg; K=$P/system/noggy; F=$K/files
 mkdir -p "$P/roms/ports" "$P/themes" "$K/configgen" "$F/usr/lib/libretro" "$F/usr/share/emulationstation" "$F/usr/share/knulli/configgen" "$F/usr/share/knulli/sysconfigs"
 cp "$HERE/Install NoGGy.sh" "$HERE/Undo NoGGy.sh" "$HERE/NoGGy Report.sh" "$P/roms/ports/"
-cp "$HERE/common.sh" "$K/"; cp "$HERE/READ ME FIRST.txt" "$P/"
+cp "$HERE/common.sh" "$HERE/screen.sh" "$HERE/screen.py" "$HERE/choices.py" "$K/"; cp "$HERE/READ ME FIRST.txt" "$P/"
 cp -r "$T/package/themes/es-theme-noggy-xp/theme" "$P/themes/es-theme-noggy-xp"
 for c in pcsx_rearmed flycast-xtreme; do
     [ "$(od -An -tx1 -j18 -N1 "$CORES/${c}_libretro.so" | tr -d ' ')" = b7 ] || { echo "$c is not an ARM64 build"; exit 1; }
@@ -42,7 +42,7 @@ git -C "$T" diff --name-only "$REL" HEAD -- $CG/configgen/configgen | while read
 done
 echo "$(sum "$W/official/$CG/configs/configgen-defaults-a133.yml") usr/share/knulli/configgen/configgen-defaults-arch.yml" >> "$K/official.sha256"
 for f in es_systems.cfg es_features.cfg; do echo "$(sum "$W/m0/$f") usr/share/emulationstation/$f"; done > "$K/expected.sha256"
-(cd "$K" && find files configgen common.sh official.sha256 expected.sha256 -type f | sort | tr '\n' '\0' | xargs -0 sha256sum) > "$W/s" && mv "$W/s" "$K/files.sha256"
+(cd "$K" && find files configgen common.sh screen.sh screen.py choices.py official.sha256 expected.sha256 -type f | sort | tr '\n' '\0' | xargs -0 sha256sum) > "$W/s" && mv "$W/s" "$K/files.sha256"
 chmod -R u=rwX,go=rX "$P"
 rm -f "$OUT"; (cd "$P" && zip -qr -9 "$OUT" .)
 mkdir -p "${KEEP:-$W/x}"; [ -z "${KEEP:-}" ] || cp -r "$W/m0" "$W/m1" "$P" "$KEEP/"

@@ -3,6 +3,7 @@
 # They go into Knulli's own overlay file, so the official system file is never touched.
 . "${ROOT:-}/userdata/system/noggy/common.sh" || exit 1
 echo "NoGGy install, $(date)" > "$RESULT"
+screen_start "Installing NoGGy $(cat "$KIT/files/$MARK" 2>/dev/null)" "$RESULT"
 
 # 1. Is this the right console and the right Knulli version?
 read -r BOARD < "$BOOT/boot/knulli.board"
@@ -10,6 +11,8 @@ read -r BOARD < "$BOOT/boot/knulli.board"
 VERSION="$(cat "$BASE/usr/share/knulli/knulli.version" 2>/dev/null)"
 say "Knulli version: $VERSION"
 case "$VERSION" in *2026/05/11*) ;; *) say "Note: this kit was made for the release of 2026/05/11. Checking the files anyway." ;; esac
+
+say "[1/6] Right console."
 
 # 2. Did every file arrive, and do the official files match the ones we started from?
 (cd "$KIT" && sha256sum -c files.sha256 >/dev/null 2>&1) || fail "some files are missing or damaged. Copy the folders across again."
@@ -22,10 +25,14 @@ while read -r sum file; do
     [ "$(sha256sum < "$BASE/$file" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] || say "Note: $file is not the version we expected."
 done < "$KIT/expected.sha256"
 
+say "[2/6] All files arrived and match."
+
 # 3. Will the new emulators load here?
 for so in "$KIT"/files/usr/lib/libretro/*.so; do
     err="$(python3 -c 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' "$so" 2>&1)" || { say "$err"; fail "$(basename "$so") can't load on this console."; }
 done
+
+say "[3/6] The new emulators can run here."
 
 # 4. Lay out the new files with the right names, owners and permissions.
 S="$WORK/stage"
@@ -37,7 +44,10 @@ find "$S" -type d -exec chmod 755 {} +
 find "$S" -type f -exec chmod 644 {} +
 chmod 755 "$S"/usr/lib/libretro/*.so "$S"/usr/share/knulli/configgen/scripts/*.sh
 
+say "[4/6] New files prepared."
+
 # 5. Build the new overlay beside the old one, keeping anything already saved in it.
+say "Copying to the system drive. This is the slowest part."
 boot_rw || fail "could not write to the system partition."
 mkdir -p "$WORK/new" "$WORK/old"
 OLD_KB=0; NEED_BACKUP=
@@ -64,6 +74,8 @@ sync
 rm -f "$WORK/stage.sums"
 umount "$WORK/new" && [ $ok = 0 ] || fail "the copied files did not check out."
 
+say "[5/6] Copied and checked."
+
 # 6. Switch over. Until this point nothing has changed.
 if [ -n "$NEED_BACKUP" ]; then
     mv "$OVL" "$SAVED" || fail "could not back up the existing saved changes."
@@ -75,6 +87,8 @@ if ! mv "$OVL.new" "$OVL"; then
     fail "could not switch to the new files."
 fi
 
+say "[6/6] Switched on."
+
 # 7. Theme and updates. The old choices are kept for the undo script.
 if [ ! -f "$STATE" ]; then
     { echo "theme=$(get_theme)"; echo "updates=$(knulli-settings-get updates.enabled 2>/dev/null)"; } > "$STATE"
@@ -82,5 +96,8 @@ fi
 set_theme es-theme-noggy-xp || say "Note: could not pick the theme. Choose es-theme-noggy-xp in the menu."
 knulli-settings-set updates.enabled 0 || say "Note: could not turn off update checks."
 
-say "OK: NoGGy $(cat "$KIT/files/$MARK") is installed. Restarting."
+old="$(python3 "$KIT/choices.py" clear "$CONF" "$KIT/files/usr/share/emulationstation/es_systems.cfg" "$CHOICES" 2>&1)" || say "Note: could not check your saved emulator choices."
+[ -z "$old" ] || { say "These used an emulator that is gone from the menus:"; say "$old"; }
+
+say "OK: NoGGy $(cat "$KIT/files/$MARK") is installed."
 restart

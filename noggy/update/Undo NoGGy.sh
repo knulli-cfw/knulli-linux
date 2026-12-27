@@ -2,6 +2,7 @@
 # Puts the official Knulli system back.
 . "${ROOT:-}/userdata/system/noggy/common.sh" || exit 1
 echo "NoGGy undo, $(date)" > "$RESULT"
+screen_start "Undoing NoGGy" "$RESULT"
 
 if [ -f "$OVL" ] && is_noggy "$OVL"; then
     boot_rw || fail "could not write to the system partition."
@@ -22,5 +23,6 @@ if [ -f "$STATE" ]; then
     knulli-settings-set updates.enabled "${updates:-1}"
     rm -f "$STATE"
 fi
-say "OK: official Knulli is back. Restarting."
+[ ! -f "$CHOICES" ] || python3 "$KIT/choices.py" restore "$CONF" "$CHOICES" || say "Note: could not bring back your old emulator choices."
+say "OK: official Knulli is back."
 restart

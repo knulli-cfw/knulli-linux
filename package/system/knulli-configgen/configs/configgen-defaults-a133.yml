@@ -154,18 +154,10 @@ naomi2:
     reicast_volume_modifier_enable: disabled
     reicast_gdrom_fast_loading: enabled
     audio_latency: "128"
-c128:
+saturn:
+  # the standalone version isn't built for this board
   emulator: libretro
-  core:     vice_x128
-c20:
-  emulator: libretro
-  core:     vice_xvic
-cplus4:
-  emulator: libretro
-  core:     vice_xplus4
-pet:
-  emulator: libretro
-  core:     vice_xpet
+  core:     yabasanshiro
 psx:
   emulator: libretro
   core:     pcsx_rearmed

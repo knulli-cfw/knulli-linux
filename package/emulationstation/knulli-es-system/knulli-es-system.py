@@ -109,7 +109,7 @@ class EsSystemConf:
         for emulator in sorted(data["emulators"]):
             emulatorData = data["emulators"][emulator]
             for core in sorted(emulatorData):
-                if EsSystemConf.isValidRequirements(config, emulatorData[core]["requireAnyOf"]):
+                if EsSystemConf.isOffered(config, emulatorData[core]):
                     return True
         return False
 
@@ -631,6 +631,13 @@ class EsSystemConf:
                     return True
         return False
 
+    # A core marked "slim: false" is left out of the menus in slim builds
+    @staticmethod
+    def isOffered(config, core):
+        if core.get("slim") is False and "BR2_PACKAGE_KNULLI_SLIM_EMULATORS" in config:
+            return False
+        return EsSystemConf.isValidRequirements(config, core["requireAnyOf"])
+
     # Returns the enabled cores in the .config file for the emulator
     @staticmethod
     def listEmulators(data, config, defaultEmulator, defaultCore):
@@ -649,7 +656,7 @@ class EsSystemConf:
             # CORES
             coresTxt = ""
             for core in sorted(emulatorData):
-                if EsSystemConf.isValidRequirements(config, emulatorData[core]["requireAnyOf"]):
+                if EsSystemConf.isOffered(config, emulatorData[core]):
                     incompatible_extensionsTxt = ""
                     if "incompatible_extensions" in emulatorData[core]:
                         for ext in emulatorData[core]["incompatible_extensions"]:

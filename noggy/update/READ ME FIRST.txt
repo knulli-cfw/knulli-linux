@@ -11,9 +11,9 @@ INSTALL
 3. Drag the "roms", "system" and "themes" folders from here into it.
    Say yes to merging the folders. None of your games or saves are replaced.
 4. Restart the console, open Ports and run "Install NoGGy".
-5. The screen may stay black for up to a few minutes. The console restarts by
-   itself when it has worked. If it goes back to the menu instead, nothing was
-   changed: open system/noggy/result.txt to see why.
+5. A window shows each step. Green at the bottom means it worked: press any
+   button to restart. Red means it didn't and nothing was changed. The message
+   says why, and is also saved in system/noggy/result.txt.
 
 SOMETHING NOT RIGHT?
 Run "NoGGy Report" in Ports. It changes nothing. It writes the file
@@ -32,9 +32,6 @@ ALREADY HAVE AN OLDER NOGGY?
 Install over the top in the same way. No need to undo first.
 
 DREAMCAST
-- Highlight Dreamcast, open its advanced settings and set the emulator to AUTO.
-  Do the same for any game you picked an emulator for. A choice you made
-  earlier is kept, and would win over the new default.
 - In Flycast's own settings, "Delete Game Config" clears old settings saved
   for one game.
 - Still choppy? Lower DREAMCAST CPU SPEED to 120 or 100, or RENDER RESOLUTION
@@ -46,6 +43,11 @@ DREAMCAST
 
 GOOD TO KNOW
 - The emulators we dropped are hidden, not erased. Their games stay on the card.
+- Each system now offers its best emulator. Dreamcast, N64, PlayStation and Game
+  Boy Advance also keep one backup, for games that don't like the first one.
+  OpenBOR keeps four, because each game needs the version it was made for.
+- If you had picked an emulator that is gone, the installer switches that system
+  or game back to automatic. Undo brings your picks back.
 - An official Knulli update removes these changes, so update checks are turned
   off. You can turn them back on in the menu.
 - PlayStation save states made before installing may not load. Normal in-game
