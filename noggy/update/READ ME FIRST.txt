@@ -1,0 +1,31 @@
+NoGGy for the TrimUI Smart Pro
+==============================
+
+You need the official Knulli release dated 2026/05/11. The installer checks
+this and stops, without changing anything, if yours is different.
+
+INSTALL
+1. Unzip this file on your computer.
+2. Open your console's shared folder, the one that contains "roms", "bios",
+   "system" and "themes".
+3. Drag the "roms", "system" and "themes" folders from here into it.
+   Say yes to merging the folders. None of your games or saves are replaced.
+4. Restart the console, open Ports and run "Install NoGGy".
+5. The screen may stay black for up to a few minutes. The console restarts by
+   itself when it has worked. If it goes back to the menu instead, nothing was
+   changed: open system/noggy/result.txt to see why.
+
+UNDO
+Run "Undo NoGGy" in Ports.
+
+IF THE CONSOLE WON'T START
+Put the SD card in a computer, open the drive called KNULLI, open its "boot"
+folder and delete the file called "overlay" (no ending). That puts the official
+system back. Your games are not on that drive.
+
+GOOD TO KNOW
+- The emulators we dropped are hidden, not erased. Their games stay on the card.
+- An official Knulli update removes these changes, so update checks are turned
+  off. You can turn them back on in the menu.
+- PlayStation save states made before installing may not load. Normal in-game
+  saves are not affected.

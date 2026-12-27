@@ -1,0 +1,26 @@
+#!/bin/bash
+# Puts the official Knulli system back.
+. "${ROOT:-}/userdata/system/noggy/common.sh" || exit 1
+echo "NoGGy undo, $(date)" > "$RESULT"
+
+if [ -f "$OVL" ] && is_noggy "$OVL"; then
+    boot_rw || fail "could not write to the system partition."
+    if [ -f "$SAVED" ]; then
+        mv -f "$SAVED" "$OVL" || fail "could not restore the earlier saved changes."
+    else
+        rm -f "$OVL" || fail "could not remove the changes file."
+    fi
+else
+    say "The NoGGy system files are not installed, so only the settings were checked."
+fi
+
+if [ -f "$STATE" ]; then
+    theme="$(sed -n 's/^theme=//p' "$STATE")"
+    updates="$(sed -n 's/^updates=//p' "$STATE")"
+    # Leave the theme alone if a different one was picked since.
+    [ "$(get_theme)" = "es-theme-noggy-xp" ] && set_theme "${theme:-es-theme-art-book-next}"
+    knulli-settings-set updates.enabled "${updates:-1}"
+    rm -f "$STATE"
+fi
+say "OK: official Knulli is back. Restarting."
+restart
