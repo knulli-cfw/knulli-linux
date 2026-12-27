@@ -1,8 +1,16 @@
-# NoGGy 0.3.1
+# NoGGy 0.4
 
 Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
-**Not yet confirmed working on a real console.** Versions 0.1 to 0.3 stopped before changing anything, because the installer looked for the official system in the wrong place. 0.3.1 fixes that. If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+0.3.1 installed and ran on a real console. **The new parts of 0.4 have not been tried on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+
+New in 0.4:
+- CPU at 2000 MHz in Dreamcast, Naomi, Atomiswave, N64, PSP and Saturn games. The chip's own table has this speed; Knulli normally stops at 1608 MHz
+- GPU BOOST: the graphics chip holds its normal top speed (700 MHz) in Dreamcast, Naomi, Atomiswave, N64 and PSP games. Knulli's own `gpu_boost` service can't work on this chip
+- Both can be changed per system or per game in the menus
+- Wi-Fi power saving is off, for a connection that answers faster
+- Knulli's anonymous usage report is off (Undo turns it back on)
+- NoGGy Report shows the real speeds and heat one minute into the last game
 
 New in 0.3:
 - The installer shows its progress and says clearly whether it worked
@@ -13,7 +21,7 @@ New in 0.3:
 From 0.2:
 - Dreamcast, Naomi and Atomiswave use standalone Flycast, set up for speed over looks: late pictures are skipped so sound and controls don't wait, slower emulated CPU, lower resolution, no shadows
 - Those options are in the menus, so you can change them
-- CPU boost to 1800 MHz in Dreamcast and N64 games, on consoles whose chip has that speed (2000 MHz optional)
+- CPU boost in Dreamcast and N64 games
 
 From 0.1:
 - Newer PlayStation emulator, with working frame skip and drawing on a second CPU core
