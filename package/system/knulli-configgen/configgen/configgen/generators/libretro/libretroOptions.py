@@ -2775,7 +2775,8 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         frameskip = str(system.config['frameskip_pcsx']) if system.isOptSet('frameskip_pcsx') else '0'
         if frameskip == 'auto':
             coreSettings.save('pcsx_rearmed_frameskip_type', '"auto"')
-            coreSettings.save('pcsx_rearmed_frameskip_interval', '"3"')
+            # never two in a row; more would also delay the sound by up to 192 ms
+            coreSettings.save('pcsx_rearmed_frameskip_interval', '"1"')
         elif frameskip != '0':
             coreSettings.save('pcsx_rearmed_frameskip_type', '"fixed_interval"')
             coreSettings.save('pcsx_rearmed_frameskip_interval', '"' + frameskip + '"')

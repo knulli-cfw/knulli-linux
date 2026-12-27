@@ -41,15 +41,24 @@ SPEED AND WI-FI
   when you don't need it to save battery.
 - The anonymous usage report Knulli sends at each start is off.
 
+PLAYSTATION, PSP AND N64
+- Set up for speed at normal resolution. Pictures are only dropped when the
+  console falls behind, so easy games look the same as before.
+- No border or screen filter in PlayStation and N64 games. To get them back,
+  set DECORATION SET and SHADER SET in the menu.
+- If you picked your own settings for a system or a game, those still win.
+- PlayStation game still slow? Try THREADED SOUND in its settings. It can make the
+  sound glitch in some games, so it is off.
+
 DREAMCAST
 - In Flycast's own settings, "Delete Game Config" clears old settings saved
   for one game.
 - Still choppy? Lower DREAMCAST CPU SPEED to 120 or 100, or RENDER RESOLUTION
   to 0.5x. Game runs in slow motion or acts oddly? Raise it to 160 or 200.
 - Missing shadows are on purpose: turn SHADOWS on to get them back.
-- CPU BOOST lets the processor run at 2000 MHz in Dreamcast, N64, PSP and Saturn
-  games, if your console's chip has that speed. It uses more battery and gets
-  warmer.
+- CPU BOOST lets the processor run at 2000 MHz in Dreamcast, N64, PSP, Saturn
+  and PlayStation games, if your console's chip has that speed. It uses more
+  battery and gets warmer.
   If games crash, pick 1800 MHz in the game's settings.
 
 GOOD TO KNOW

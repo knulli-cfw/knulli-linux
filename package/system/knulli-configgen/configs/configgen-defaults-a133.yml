@@ -96,6 +96,13 @@ n64:
     parallel-n64-gfxplugin-accuracy: medium
     # mupen64plus-next: skip looking up texture packs
     mupen64plus-txHiresEnable: "False"
+    # standalone Glide64mk2: drop a picture only when it is late
+    mupen64plus_frameskip: automatic
+    # fewer gaps in the sound when a scene is heavy
+    audio_latency: "128"
+    # nothing extra drawn over or around the game
+    shaderset: none
+    bezel: none
 n64dd:
   emulator: libretro
   core:     parallel_n64
@@ -105,6 +112,13 @@ n64dd:
     parallel-n64-gfxplugin-accuracy: medium
     # mupen64plus-next: skip looking up texture packs
     mupen64plus-txHiresEnable: "False"
+    # standalone Glide64mk2: drop a picture only when it is late
+    mupen64plus_frameskip: automatic
+    # fewer gaps in the sound when a scene is heavy
+    audio_latency: "128"
+    # nothing extra drawn over or around the game
+    shaderset: none
+    bezel: none
 cdi:
   emulator: libretro
   core:     same_cdi
@@ -164,6 +178,11 @@ psx:
   options:
     # extra CPU work on every memory access
     swanstation_pgxp: "false"
+    # drop a picture only when the sound is about to break up
+    frameskip_pcsx: auto
+    # nothing extra drawn over or around the game
+    shaderset: none
+    bezel: none
 psp:
   emulator: ppsspp
   core:     ppsspp
@@ -172,3 +191,9 @@ psp:
     anisotropic_filtering: "0"
     # 1 = low quality, PPSSPP's own default for mobile devices
     ppsspp.Graphics.DepthRasterMode: "1"
+    # don't re-check textures that haven't been changing
+    ppsspp.Graphics.TextureBackoffCache: "True"
+    # curved surfaces with fewer triangles (0 = low)
+    ppsspp.Graphics.SplineBezierQuality: "0"
+    # 23 ms of sound at a time instead of 6, so short stalls aren't heard
+    ppsspp.Sound.AudioBufferSize: "1024"
