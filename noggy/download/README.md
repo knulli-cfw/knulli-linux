@@ -2,7 +2,7 @@
 
 Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over NoGGy 0.1, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
-0.1 has been installed and run on a real console. **The 0.2 changes haven't been tried on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+The old 0.1 is in the repository history if you need it. 0.1 has been installed and run on a real console. **The 0.2 changes haven't been tried on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
 
 New in 0.2:
 - Dreamcast, Naomi and Atomiswave use standalone Flycast, set up for speed over looks: late pictures are skipped so sound and controls don't wait, slower emulated CPU, lower resolution, no shadows

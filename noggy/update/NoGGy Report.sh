@@ -1,0 +1,24 @@
+#!/bin/bash
+# Writes system/noggy/report.txt: what this console is running. Changes nothing.
+# Only the settings named below are copied, so no Wi-Fi or account passwords.
+ROOT="${ROOT:-}"; DATA="$ROOT/userdata"; OUT="$DATA/system/noggy/report.txt"
+CPU="$ROOT/sys/devices/system/cpu/cpufreq"
+mkdir -p "$(dirname "$OUT")"
+{
+    echo "NoGGy report, $(date)"
+    echo "Knulli: $(cat "$ROOT/usr/share/knulli/knulli.version" 2>/dev/null)"
+    echo "NoGGy: $(cat "$ROOT/usr/share/knulli/noggy.version" 2>/dev/null || echo not installed)"
+    echo "Board: $(cat "$ROOT/boot/boot/knulli.board" 2>/dev/null)"
+    echo; echo "== Processor"
+    for p in "$CPU"/policy*; do
+        echo "speeds offered: $(cat "$p/scaling_available_frequencies" 2>/dev/null)"
+        echo "limit now: $(cat "$p/scaling_max_freq" 2>/dev/null)   mode: $(cat "$p/scaling_governor" 2>/dev/null)"
+    done
+    for t in "$ROOT"/sys/class/thermal/thermal_zone*; do echo "$(cat "$t/type" 2>/dev/null): $(cat "$t/temp" 2>/dev/null)"; done
+    grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+    echo; echo "== Emulator settings picked in the menus"
+    grep -E '^(global|dreamcast|naomi|naomi2|atomiswave|n64|psx|psp)(\[.*\])?\.(emulator|core|powermode|cpuboost|video|ratio|shaderset|audio_latency|flycast_|reicast_|parallel-n64-|pcsx_rearmed_)[A-Za-z0-9_-]*=|^system\.cpu\.' "$DATA/system/knulli.conf" 2>/dev/null
+    echo; echo "== Flycast settings"
+    awk '/^\[/{ok=!/^\[(achievements|network)\]/} ok' "$DATA/system/configs/flycast/emu.cfg" 2>/dev/null
+} > "$OUT"
+sync

@@ -20,7 +20,7 @@ menus "$W/official" "$W/m0"; menus "$T" "$W/m1"
 
 P=$W/pkg; K=$P/system/noggy; F=$K/files
 mkdir -p "$P/roms/ports" "$P/themes" "$K/configgen" "$F/usr/lib/libretro" "$F/usr/share/emulationstation" "$F/usr/share/knulli/configgen" "$F/usr/share/knulli/sysconfigs"
-cp "$HERE/Install NoGGy.sh" "$HERE/Undo NoGGy.sh" "$P/roms/ports/"
+cp "$HERE/Install NoGGy.sh" "$HERE/Undo NoGGy.sh" "$HERE/NoGGy Report.sh" "$P/roms/ports/"
 cp "$HERE/common.sh" "$K/"; cp "$HERE/READ ME FIRST.txt" "$P/"
 cp -r "$T/package/themes/es-theme-noggy-xp/theme" "$P/themes/es-theme-noggy-xp"
 for c in pcsx_rearmed flycast-xtreme; do

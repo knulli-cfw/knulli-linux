@@ -15,6 +15,11 @@ INSTALL
    itself when it has worked. If it goes back to the menu instead, nothing was
    changed: open system/noggy/result.txt to see why.
 
+SOMETHING NOT RIGHT?
+Run "NoGGy Report" in Ports. It changes nothing. It writes the file
+system/noggy/report.txt with your processor speeds and emulator settings, and
+no passwords.
+
 UNDO
 Run "Undo NoGGy" in Ports.
 
