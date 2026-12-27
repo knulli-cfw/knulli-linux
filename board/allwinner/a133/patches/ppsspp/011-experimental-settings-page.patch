@@ -1,0 +1,333 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5ee334e..eab7184 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2038,6 +2038,8 @@ add_library(${CoreLibName} ${CoreLinkType}
+ 	${CommonJIT}
+ 	Core/Config.cpp
+ 	Core/Config.h
++	Core/GameChoices.cpp
++	Core/GameChoices.h
+ 	Core/ConfigSettings.cpp
+ 	Core/ConfigSettings.h
+ 	Core/ConfigValues.h
+diff --git a/Core/GameChoices.cpp b/Core/GameChoices.cpp
+new file mode 100644
+index 0000000..f336432
+--- /dev/null
++++ b/Core/GameChoices.cpp
+@@ -0,0 +1,75 @@
++#include "Common/Data/Format/IniFile.h"
++#include "Common/File/Path.h"
++#include "Common/Log.h"
++#include "Core/Config.h"
++#include "Core/ConfigValues.h"
++#include "Core/GameChoices.h"
++#include "Core/System.h"
++
++GameChoices g_gameChoices;
++
++static Path ChoicesFile() {
++	return GetSysDirectory(DIRECTORY_SYSTEM) / "experimental.ini";
++}
++
++void GameChoices::Load(const std::string &gameID) {
++	// Only the first time: after that, g_Config has our own values in it.
++	if (!haveConsole_) {
++		consoleCore_ = g_Config.iCpuCore;
++		consoleSpeed_ = g_Config.iLockedCPUSpeed;
++		consoleAutoMin_ = g_Config.iAutoCPUSpeedMin;
++		haveConsole_ = true;
++	}
++
++	gameID_ = gameID;
++	engine = ENGINE_CONSOLE;
++	clock = CLOCK_CONSOLE;
++	IniFile file;
++	if (!gameID.empty() && file.Load(ChoicesFile())) {
++		file.Get(gameID.c_str(), "Engine", &engine, ENGINE_CONSOLE);
++		file.Get(gameID.c_str(), "Clock", &clock, CLOCK_CONSOLE);
++	}
++	if (engine < 0 || engine >= ENGINE_COUNT)
++		engine = ENGINE_CONSOLE;
++	if (clock < 0 || clock >= CLOCK_COUNT)
++		clock = CLOCK_CONSOLE;
++	Apply();
++}
++
++void GameChoices::Save() const {
++	if (gameID_.empty())
++		return;
++	IniFile file;
++	// Keeps the other games. It's fine if there's no file yet.
++	file.Load(ChoicesFile());
++	Section *section = file.GetOrCreateSection(gameID_.c_str());
++	section->Set("Engine", engine);
++	section->Set("Clock", clock);
++	if (!file.Save(ChoicesFile()))
++		ERROR_LOG(Log::System, "Could not save the choices for %s", gameID_.c_str());
++}
++
++void GameChoices::Apply() const {
++	switch (engine) {
++	case ENGINE_STANDARD: g_Config.iCpuCore = (int)CPUCore::JIT; break;
++	case ENGINE_NEW: g_Config.iCpuCore = (int)CPUCore::JIT_IR; break;
++	default: g_Config.iCpuCore = consoleCore_; break;
++	}
++	switch (clock) {
++	case CLOCK_NORMAL: g_Config.iLockedCPUSpeed = 0; g_Config.iAutoCPUSpeedMin = 0; break;
++	case CLOCK_ADAPTIVE: g_Config.iLockedCPUSpeed = 0; g_Config.iAutoCPUSpeedMin = 150; break;
++	case CLOCK_190: g_Config.iLockedCPUSpeed = 190; g_Config.iAutoCPUSpeedMin = 0; break;
++	case CLOCK_166: g_Config.iLockedCPUSpeed = 166; g_Config.iAutoCPUSpeedMin = 0; break;
++	default: g_Config.iLockedCPUSpeed = consoleSpeed_; g_Config.iAutoCPUSpeedMin = consoleAutoMin_; break;
++	}
++}
++
++GameChoices::Engine GameChoices::ConsoleEngine() const {
++	return consoleCore_ == (int)CPUCore::JIT_IR ? ENGINE_NEW : ENGINE_STANDARD;
++}
++
++GameChoices::Clock GameChoices::ConsoleClock() const {
++	if (consoleAutoMin_ > 0)
++		return CLOCK_ADAPTIVE;
++	return consoleSpeed_ == 190 ? CLOCK_190 : consoleSpeed_ == 166 ? CLOCK_166 : CLOCK_NORMAL;
++}
+diff --git a/Core/GameChoices.h b/Core/GameChoices.h
+new file mode 100644
+index 0000000..e608764
+--- /dev/null
++++ b/Core/GameChoices.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include <string>
++
++// The experimental speed settings picked in the in-game menu, remembered for each game.
++// 0 always means "not picked here", so whatever the console's own menu asked for is used.
++struct GameChoices {
++	enum Engine { ENGINE_CONSOLE, ENGINE_STANDARD, ENGINE_NEW, ENGINE_COUNT };
++	enum Clock { CLOCK_CONSOLE, CLOCK_NORMAL, CLOCK_ADAPTIVE, CLOCK_190, CLOCK_166, CLOCK_COUNT };
++
++	int engine = ENGINE_CONSOLE;
++	int clock = CLOCK_CONSOLE;
++
++	// Call while booting, before the CPU is set up.
++	void Load(const std::string &gameID);
++	void Save() const;
++	// Copies the choices into g_Config. The clock is picked up at the next frame, the engine needs REQUEST_CLEAR_JIT or a restart.
++	void Apply() const;
++
++	// What the console's own menu asked for.
++	Engine ConsoleEngine() const;
++	Clock ConsoleClock() const;
++
++private:
++	std::string gameID_;
++	bool haveConsole_ = false;
++	int consoleCore_ = 0;
++	int consoleSpeed_ = 0;
++	int consoleAutoMin_ = 0;
++};
++
++extern GameChoices g_gameChoices;
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index f4b12e8..3141726 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -48,6 +48,7 @@
+ #include "Core/HLE/sceDisplay.h"
+ #include "Core/HLE/sceKernel.h"
+ #include "Core/HLE/sceNet.h"
++#include "Core/HLE/scePower.h"
+ #include "Core/HLE/sceKernelThread.h"
+ #include "Core/HLE/sceKernelInterrupt.h"
+ #include "Core/HW/Display.h"
+@@ -799,6 +800,8 @@ void __DisplayFlip(int cyclesLate) {
+ 		}
+ 	}
+ 
++	// Picks up a clock chosen in the menu.
++	__PowerUpdateLockedClock();
+ 	UpdateAutoClock(throttle, wantedSkip, resumedFromPause, numVBlanksSinceFlip, frameSpareTime);
+ 
+ 	// Returning here with coreState == CORE_NEXTFRAME causes a buffer flip to happen (next frame).
+diff --git a/Core/HLE/scePower.cpp b/Core/HLE/scePower.cpp
+index b94de03..d404b19 100644
+--- a/Core/HLE/scePower.cpp
++++ b/Core/HLE/scePower.cpp
+@@ -67,6 +67,9 @@ static int RealpllFreq = 222000000;
+ static int RealbusFreq = 111000000;
+ static int pllFreq = 222000000;
+ static int busFreq = 111000000;
++// The last CPU clock the game itself asked for, also while another one is locked.
++static int gameCpuMhz = 222;
++static int appliedLockedMhz = 0;
+ 
+ int GetLockedCPUSpeedMhz() {
+ 	return PSP_CoreParameter().compat.flags().RequireDefaultCPUClock ? 0 : g_Config.iLockedCPUSpeed;
+@@ -128,6 +131,8 @@ void __PowerInit() {
+ 
+ 	volatileWaitingThreads.clear();
+ 
++	gameCpuMhz = 222;
++	appliedLockedMhz = GetLockedCPUSpeedMhz();
+ 	if (GetLockedCPUSpeedMhz() > 0) {
+ 		pllFreq = PowerPllMhzToHz(GetLockedCPUSpeedMhz());
+ 		busFreq = PowerBusMhzToHz(pllFreq / 2000000);
+@@ -140,6 +145,22 @@ void __PowerInit() {
+ 	RealbusFreq = PowerBusMhzToHz(111);
+ }
+ 
++void __PowerUpdateLockedClock() {
++	const int lockedMhz = GetLockedCPUSpeedMhz();
++	if (lockedMhz == appliedLockedMhz)
++		return;
++	appliedLockedMhz = lockedMhz;
++	if (lockedMhz > 0) {
++		pllFreq = PowerPllMhzToHz(lockedMhz);
++		busFreq = PowerBusMhzToHz(pllFreq / 2000000);
++		CoreTiming::SetClockFrequencyHz(PowerCpuMhzToHz(lockedMhz, pllFreq));
++	} else {
++		pllFreq = RealpllFreq;
++		busFreq = RealbusFreq;
++		CoreTiming::SetClockFrequencyHz(PowerCpuMhzToHz(gameCpuMhz, pllFreq));
++	}
++}
++
+ void __PowerDoState(PointerWrap &p) {
+ 	auto s = p.Section("scePower",1,2);
+ 	if (!s)
+@@ -157,6 +178,7 @@ void __PowerDoState(PointerWrap &p) {
+ 		RealpllFreq = PowerPllMhzToHz(222);
+ 		RealbusFreq = PowerBusMhzToHz(111);
+ 	}
++	appliedLockedMhz = GetLockedCPUSpeedMhz();
+ 	if (GetLockedCPUSpeedMhz() > 0) {
+ 		pllFreq = PowerPllMhzToHz(GetLockedCPUSpeedMhz());
+ 		busFreq = PowerBusMhzToHz(pllFreq / 2000000);
+@@ -443,6 +465,7 @@ static u32 scePowerSetClockFrequency(u32 pllfreq, u32 cpufreq, u32 busfreq) {
+ 		return hleLogWarning(Log::sceMisc, SCE_KERNEL_ERROR_INVALID_VALUE, "invalid bus frequency");
+ 	}
+ 	// TODO: More restrictions.
++	gameCpuMhz = cpufreq;
+ 	if (GetLockedCPUSpeedMhz() > 0) {
+ 		INFO_LOG(Log::HLE, "scePowerSetClockFrequency(%i,%i,%i): locked by user config at %i, %i, %i", pllfreq, cpufreq, busfreq, GetLockedCPUSpeedMhz(), GetLockedCPUSpeedMhz(), busFreq);
+ 	} else {
+@@ -480,6 +503,7 @@ static u32 scePowerSetCpuClockFrequency(u32 cpufreq) {
+ 	if (cpufreq == 0 || cpufreq > 333) {
+ 		return hleLogWarning(Log::sceMisc, SCE_KERNEL_ERROR_INVALID_VALUE, "invalid frequency");
+ 	}
++	gameCpuMhz = cpufreq;
+ 	if (GetLockedCPUSpeedMhz() > 0) {
+ 		return hleLogDebug(Log::sceMisc, 0, "locked by user config at %i", GetLockedCPUSpeedMhz());
+ 	}
+diff --git a/Core/HLE/scePower.h b/Core/HLE/scePower.h
+index 2b38415..6b0c1dd 100644
+--- a/Core/HLE/scePower.h
++++ b/Core/HLE/scePower.h
+@@ -21,6 +21,8 @@ class PointerWrap;
+ 
+ void __PowerInit();
+ void __PowerDoState(PointerWrap &p);
++// Call on the CPU thread. Does nothing unless the "Change CPU Clock" setting changed since the last call.
++void __PowerUpdateLockedClock();
+ 
+ void Register_scePower();
+ void Register_sceSuspendForUser();
+diff --git a/Core/System.cpp b/Core/System.cpp
+index 18e4da1..6dbbdf5 100644
+--- a/Core/System.cpp
++++ b/Core/System.cpp
+@@ -56,6 +56,7 @@
+ #include "Core/HLE/sceKernel.h"
+ #include "Core/HW/Display.h"
+ #include "Core/Config.h"
++#include "Core/GameChoices.h"
+ #include "Core/Core.h"
+ #include "Core/CoreTiming.h"
+ #include "Core/CoreParameter.h"
+@@ -341,6 +342,10 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
+ 	const std::string id = g_paramSFO.GetValueString("DISC_ID");
+ 	const std::string windowTitle = id.empty() ? gameTitle : id + " : " + gameTitle;
+ 	INFO_LOG(Log::Loader, "%s", windowTitle.c_str());
++
++	g_gameChoices.Load(id);
++	if (g_gameChoices.engine != GameChoices::ENGINE_CONSOLE)
++		g_CoreParameter.cpuCore = (CPUCore)g_Config.iCpuCore;
+ 	System_SetWindowTitle(windowTitle);
+ 
+ 	auto sc = GetI18NCategory(I18NCat::SCREEN);
+diff --git a/UI/GameSettingsScreen.cpp b/UI/GameSettingsScreen.cpp
+index ea2d0fe..1a4cdbc 100644
+--- a/UI/GameSettingsScreen.cpp
++++ b/UI/GameSettingsScreen.cpp
+@@ -66,6 +66,7 @@
+ #include "Common/TimeUtil.h"
+ #include "Common/StringUtils.h"
+ #include "Core/Config.h"
++#include "Core/GameChoices.h"
+ #include "Core/ConfigValues.h"
+ #include "Core/KeyMap.h"
+ #include "Core/TiltEventProcessor.h"
+@@ -217,6 +218,12 @@ void GameSettingsScreen::CreateTabs() {
+ 	using namespace UI;
+ 	auto ms = GetI18NCategory(I18NCat::MAINSETTINGS);
+ 
++	if (PSP_IsInited()) {
++		AddTab("GameSettingsExperimental", "Experimental", [this](UI::LinearLayout *parent) {
++			CreateExperimentalSettings(parent);
++		});
++	}
++
+ 	AddTab("GameSettingsGraphics", ms->T("Graphics"), [this](UI::LinearLayout *parent) {
+ 		CreateGraphicsSettings(parent);
+ 	});
+@@ -252,6 +259,36 @@ void GameSettingsScreen::CreateTabs() {
+ }
+ 
+ // Graphics
++void GameSettingsScreen::CreateExperimentalSettings(UI::ViewGroup *settings) {
++	using namespace UI;
++
++	// The first entry says what the console's menu picked. Static, as the choices keep pointers to these.
++	static const char *engines[] = { "", "Off", "On" };
++	static const char *clocks[] = { "", "Normal", "Slow down when lagging", "190 MHz", "166 MHz" };
++	static std::string consoleEngine, consoleClock;
++	consoleEngine = StringFromFormat("Same as console menu (%s)", engines[g_gameChoices.ConsoleEngine()]);
++	consoleClock = StringFromFormat("Same as console menu (%s)", clocks[g_gameChoices.ConsoleClock()]);
++	engines[0] = consoleEngine.c_str();
++	clocks[0] = consoleClock.c_str();
++
++	auto changed = [](UI::EventParams &) {
++		g_gameChoices.Apply();
++		g_gameChoices.Save();
++		return UI::EVENT_DONE;
++	};
++
++	settings->Add(new ItemHeader("Speed, for this game only"));
++	settings->Add(new PopupMultiChoice(&g_gameChoices.clock, "PSP clock", clocks, 0, ARRAY_SIZE(clocks), I18NCat::NONE, screenManager()))->OnChoice.Add(changed);
++	settings->Add(new TextView("Changes at once. A slower PSP is less work, but some games then run slower too.", FLAG_WRAP_TEXT, true, new LinearLayoutParams(Margins(12, 5))));
++	settings->Add(new PopupMultiChoice(&g_gameChoices.engine, "Faster 3D maths (new CPU engine)", engines, 0, ARRAY_SIZE(engines), I18NCat::NONE, screenManager()))->OnChoice.Add([changed](UI::EventParams &e) {
++		changed(e);
++		// Drops the code compiled so far and switches over. Does nothing more if it's the same engine.
++		System_PostUIMessage(UIMessage::REQUEST_CLEAR_JIT);
++		return UI::EVENT_DONE;
++	});
++	settings->Add(new TextView("Changes at once, with a short stutter. Helps games that are held back by their own 3D sums.", FLAG_WRAP_TEXT, true, new LinearLayoutParams(Margins(12, 5))));
++}
++
+ void GameSettingsScreen::CreateGraphicsSettings(UI::ViewGroup *graphicsSettings) {
+ 	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+ 	auto vr = GetI18NCategory(I18NCat::VR);
+diff --git a/UI/GameSettingsScreen.h b/UI/GameSettingsScreen.h
+index 8dfdf87..f88e58c 100644
+--- a/UI/GameSettingsScreen.h
++++ b/UI/GameSettingsScreen.h
+@@ -49,6 +49,7 @@ class GameSettingsScreen : public TabbedUIDialogScreenWithGameBackground {
+ private:
+ 	void PreCreateViews() override;
+ 
++	void CreateExperimentalSettings(UI::ViewGroup *settings);
+ 	void CreateGraphicsSettings(UI::ViewGroup *graphicsSettings);
+ 	void CreateControlsSettings(UI::ViewGroup *tools);
+ 	void CreateAudioSettings(UI::ViewGroup *audioSettings);

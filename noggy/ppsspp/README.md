@@ -3,7 +3,7 @@
 Builds PPSSPP v1.19.3 for the TrimUI Smart Pro. Needs docker with ARM64 emulation (qemu binfmt), and takes 20 minutes or more.
 
 ```
-mkdir extra && cp ../../board/allwinner/a133/patches/ppsspp/0{03,04,05,06,07,08,09,10}-*.patch extra/
+mkdir extra && cp ../../board/allwinner/a133/patches/ppsspp/0{03,04,05,06,07,08,09,10,11}-*.patch extra/
 ./build.sh -p extra -o out
 ```
 
