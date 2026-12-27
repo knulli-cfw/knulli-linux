@@ -10,6 +10,7 @@ are already saved in theme/art and theme/icons, so a normal build skips this.
 import concurrent.futures, html, io, os, subprocess, sys
 import yaml
 from PIL import Image
+import consoles
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ART = os.path.join(HERE, "theme", "art")
@@ -388,6 +389,7 @@ def icons():
         todo[theme] = svg(192, 192, f(c, label), common(c))
     for k, body in SPECIAL.items():
         todo[k] = svg(192, 192, body, common("#3d86c6") + FOLDER_DEFS)
+    todo.update(consoles.drawings())  # the real shape, for the systems that have one
     return todo
 
 
