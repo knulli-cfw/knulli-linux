@@ -23,7 +23,7 @@ shared:
       archs_include: [a133]
       group: POWER OPTIONS
       prompt: CPU BOOST
-      description: Raise the CPU limit in-game. Uses more battery and runs warmer. 2000 MHz can crash some consoles. No effect if your chip doesn't offer the speed.
+      description: Raise the CPU limit in-game. Uses more battery and runs warmer. If games crash, pick 1800 MHz. No effect if your chip doesn't offer the speed.
       choices:
         "Off":      0
         "1800 MHz": 1800000

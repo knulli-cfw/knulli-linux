@@ -47,10 +47,10 @@ DREAMCAST
 - Still choppy? Lower DREAMCAST CPU SPEED to 120 or 100, or RENDER RESOLUTION
   to 0.5x. Game runs in slow motion or acts oddly? Raise it to 160 or 200.
 - Missing shadows are on purpose: turn SHADOWS on to get them back.
-- CPU BOOST lets the processor run at 1800 MHz in Dreamcast, N64, PSP and Saturn
+- CPU BOOST lets the processor run at 2000 MHz in Dreamcast, N64, PSP and Saturn
   games, if your console's chip has that speed. It uses more battery and gets
   warmer.
-  2000 MHz is there to try, but set it back if games crash.
+  If games crash, pick 1800 MHz in the game's settings.
 
 GOOD TO KNOW
 - The emulators we dropped are hidden, not erased. Their games stay on the card.
