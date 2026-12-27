@@ -23,6 +23,8 @@ atomiswave:
   core:     flycastvl
   options:
     reicast_alpha_sorting: per-strip
+    # wait for a late frame instead of dropping it
+    reicast_synchronous_rendering: enabled
     reicast_delay_frame_swapping: disabled
     reicast_gdrom_fast_loading: enabled
 dreamcast:
@@ -30,6 +32,8 @@ dreamcast:
   core:     flycastvl
   options:
     reicast_alpha_sorting: per-strip
+    # wait for a late frame instead of dropping it
+    reicast_synchronous_rendering: enabled
     reicast_delay_frame_swapping: disabled
     reicast_gdrom_fast_loading: enabled
 naomi:
@@ -37,6 +41,8 @@ naomi:
   core:     flycastvl
   options:
     reicast_alpha_sorting: per-strip
+    # wait for a late frame instead of dropping it
+    reicast_synchronous_rendering: enabled
     reicast_delay_frame_swapping: disabled
     reicast_gdrom_fast_loading: enabled
 n64:
