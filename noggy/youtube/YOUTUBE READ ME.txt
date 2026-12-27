@@ -1,0 +1,26 @@
+YouTube for the TrimUI Smart Pro (Knulli)
+=========================================
+
+INSTALL
+1. Unzip this on your computer.
+2. Drag the "roms" and "system" folders into your console's shared folder and
+   say yes to merging.
+3. Restart the console, make sure Wi-Fi is on, then open Ports > YouTube.
+   The first start downloads about 40 MB more, so give it a few minutes.
+
+BUTTONS
+Menu:   D-pad move, A choose, B back, X new search or delete, Start search,
+        Y picture quality (360p, 480p, 720p)
+Video:  A pause, left/right 10 seconds, up/down 1 minute, L1/R1 5 minutes,
+        X show progress, B back to the list
+
+GOOD TO KNOW
+- No sign-in, so no subscriptions or age-restricted videos.
+- If 480p stutters, press Y until it says 360p.
+- YouTube changes often. The app updates its downloader by itself every few
+  days; restart the app if videos stop loading.
+- This is an unofficial player, not made or approved by YouTube.
+- If something fails, look in system/noggy-youtube/log.txt.
+
+REMOVE
+Delete roms/ports/YouTube.sh and the folder system/noggy-youtube.
