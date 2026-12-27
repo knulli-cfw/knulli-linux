@@ -2221,6 +2221,11 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         # Fast disc loading (otherwise the core picks a default for the platform)
         if system.isOptSet('reicast_gdrom_fast_loading'):
             coreSettings.save('reicast_gdrom_fast_loading', '"' + system.config['reicast_gdrom_fast_loading'] + '"')
+        # Shadows. Always written, as the cores share one options file but have different defaults
+        if system.isOptSet('reicast_volume_modifier_enable'):
+            coreSettings.save('reicast_volume_modifier_enable', '"' + system.config['reicast_volume_modifier_enable'] + '"')
+        else:
+            coreSettings.save('reicast_volume_modifier_enable', '"enabled"')
         # Emulated CPU clock in MHz (not available in flycastvl)
         if system.config['core'] == 'flycast':
             coreSettings.save('reicast_sh4clock', '"' + (system.config['reicast_sh4clock'] if system.isOptSet('reicast_sh4clock') else '200') + '"')

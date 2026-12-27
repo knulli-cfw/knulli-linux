@@ -19,32 +19,74 @@ flash:
   emulator: lightspark
   core:     lightspark
 atomiswave:
-  emulator: libretro
-  core:     flycastvl
+  # standalone: the older libretro cores lose text on this GPU
+  emulator: flycast
+  core:     flycast
   options:
-    reicast_alpha_sorting: per-strip
-    # wait for a late frame instead of dropping it
-    reicast_synchronous_rendering: enabled
+    # Speed first: a picture that is late is dropped, so sound and controls don't wait for it
+    flycast_sh4clock: "140"
+    flycast_autoskip: "2"
+    flycast_delay_swap: "no"
+    flycast_shadows: "no"
+    flycast_fast_loading: "yes"
+    flycast_audio_buffer: "4410"
+    flycast_renderer: "0"
+    flycast_sorting: "2"
+    flycast_render_resolution: "360"
+    # the same for the libretro cores
+    reicast_sh4clock: "140"
+    reicast_synchronous_rendering: disabled
     reicast_delay_frame_swapping: disabled
+    reicast_alpha_sorting: per-strip
+    reicast_volume_modifier_enable: disabled
     reicast_gdrom_fast_loading: enabled
+    audio_latency: "128"
 dreamcast:
-  emulator: libretro
-  core:     flycastvl
+  # standalone: the older libretro cores lose text on this GPU
+  emulator: flycast
+  core:     flycast
   options:
-    reicast_alpha_sorting: per-strip
-    # wait for a late frame instead of dropping it
-    reicast_synchronous_rendering: enabled
+    # Speed first: a picture that is late is dropped, so sound and controls don't wait for it
+    flycast_sh4clock: "140"
+    flycast_autoskip: "2"
+    flycast_delay_swap: "no"
+    flycast_shadows: "no"
+    flycast_fast_loading: "yes"
+    flycast_audio_buffer: "4410"
+    flycast_renderer: "0"
+    flycast_sorting: "2"
+    flycast_render_resolution: "360"
+    # the same for the libretro cores
+    reicast_sh4clock: "140"
+    reicast_synchronous_rendering: disabled
     reicast_delay_frame_swapping: disabled
+    reicast_alpha_sorting: per-strip
+    reicast_volume_modifier_enable: disabled
     reicast_gdrom_fast_loading: enabled
+    audio_latency: "128"
 naomi:
-  emulator: libretro
-  core:     flycastvl
+  # standalone: the older libretro cores lose text on this GPU
+  emulator: flycast
+  core:     flycast
   options:
-    reicast_alpha_sorting: per-strip
-    # wait for a late frame instead of dropping it
-    reicast_synchronous_rendering: enabled
+    # Speed first: a picture that is late is dropped, so sound and controls don't wait for it
+    flycast_sh4clock: "140"
+    flycast_autoskip: "2"
+    flycast_delay_swap: "no"
+    flycast_shadows: "no"
+    flycast_fast_loading: "yes"
+    flycast_audio_buffer: "4410"
+    flycast_renderer: "0"
+    flycast_sorting: "2"
+    flycast_render_resolution: "360"
+    # the same for the libretro cores
+    reicast_sh4clock: "140"
+    reicast_synchronous_rendering: disabled
     reicast_delay_frame_swapping: disabled
+    reicast_alpha_sorting: per-strip
+    reicast_volume_modifier_enable: disabled
     reicast_gdrom_fast_loading: enabled
+    audio_latency: "128"
 n64:
   emulator: libretro
   core:     parallel_n64
@@ -67,11 +109,51 @@ cdi:
   emulator: libretro
   core:     same_cdi
 systemsp:
-  emulator: libretro
-  core:     flycast-xtreme
+  # standalone: the older libretro cores lose text on this GPU
+  emulator: flycast
+  core:     flycast
+  options:
+    # Speed first: a picture that is late is dropped, so sound and controls don't wait for it
+    flycast_sh4clock: "140"
+    flycast_autoskip: "2"
+    flycast_delay_swap: "no"
+    flycast_shadows: "no"
+    flycast_fast_loading: "yes"
+    flycast_audio_buffer: "4410"
+    flycast_renderer: "0"
+    flycast_sorting: "2"
+    flycast_render_resolution: "360"
+    # the same for the libretro cores
+    reicast_sh4clock: "140"
+    reicast_synchronous_rendering: disabled
+    reicast_delay_frame_swapping: disabled
+    reicast_alpha_sorting: per-strip
+    reicast_volume_modifier_enable: disabled
+    reicast_gdrom_fast_loading: enabled
+    audio_latency: "128"
 naomi2:
-  emulator: libretro
-  core:     flycast-xtreme
+  # standalone: the older libretro cores lose text on this GPU
+  emulator: flycast
+  core:     flycast
+  options:
+    # Speed first: a picture that is late is dropped, so sound and controls don't wait for it
+    flycast_sh4clock: "140"
+    flycast_autoskip: "2"
+    flycast_delay_swap: "no"
+    flycast_shadows: "no"
+    flycast_fast_loading: "yes"
+    flycast_audio_buffer: "4410"
+    flycast_renderer: "0"
+    flycast_sorting: "2"
+    flycast_render_resolution: "360"
+    # the same for the libretro cores
+    reicast_sh4clock: "140"
+    reicast_synchronous_rendering: disabled
+    reicast_delay_frame_swapping: disabled
+    reicast_alpha_sorting: per-strip
+    reicast_volume_modifier_enable: disabled
+    reicast_gdrom_fast_loading: enabled
+    audio_latency: "128"
 c128:
   emulator: libretro
   core:     vice_x128

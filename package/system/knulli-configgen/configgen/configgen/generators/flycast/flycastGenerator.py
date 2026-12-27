@@ -124,6 +124,18 @@ class FlycastGenerator(Generator):
         else:
             Config.set("config", "rend.PerStripSorting", "no")
 
+        # speed options: left alone unless set in the menus or in the board defaults
+        for option, key in (
+            ("flycast_sh4clock",      "Sh4Clock"),
+            ("flycast_autoskip",      "pvr.AutoSkipFrame"),
+            ("flycast_shadows",       "rend.ModifierVolumes"),
+            ("flycast_delay_swap",    "rend.DelayFrameSwapping"),
+            ("flycast_fast_loading",  "FastGDRomLoad"),
+            ("flycast_audio_buffer",  "aica.BufferSize"),
+        ):
+            if system.isOptSet(option):
+                Config.set("config", key, str(system.config[option]))
+
         # [Dreamcast specifics]
         # language
         if system.isOptSet("flycast_language"):
@@ -132,7 +144,7 @@ class FlycastGenerator(Generator):
             Config.set("config", "Dreamcast.Language", "1")
         # region
         if system.isOptSet("flycast_region"):
-            Config.set("config", "Dreamcast.Region", str(system.config["flycast_language"]))
+            Config.set("config", "Dreamcast.Region", str(system.config["flycast_region"]))
         else:
             Config.set("config", "Dreamcast.Region", "1")
         # save / load states

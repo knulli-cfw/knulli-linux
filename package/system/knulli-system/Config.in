@@ -809,13 +809,13 @@ config BR2_PACKAGE_BATOCERA_SEGADC
 	bool "knulli.linux dreamcast/naomi/atomiswave emulators/cores"
 
 	# Dreamcast / Naomi / Atomiswave emulation
-	select BR2_PACKAGE_FLYCAST		if !BR2_PACKAGE_KNULLI_SLIM_EMULATORS && (!BR2_riscv					&& \
+	select BR2_PACKAGE_FLYCAST		if !BR2_riscv					&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_BCM2835		&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_BCM2836		&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_BCM2837		&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_RK3326		&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_X86		&& \
-						   !BR2_PACKAGE_BATOCERA_TARGET_H3)
+						   !BR2_PACKAGE_BATOCERA_TARGET_H3
 
 	select BR2_PACKAGE_LIBRETRO_FLYCAST	if !BR2_PACKAGE_KNULLI_SLIM_EMULATORS && (!BR2_riscv					&& \
 						   !BR2_PACKAGE_BATOCERA_TARGET_BCM2835		&& \

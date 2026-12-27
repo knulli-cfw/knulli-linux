@@ -35,7 +35,7 @@ python3 -m compileall -q -s "$S" -p / --invalidation-mode checked-hash "$S/$PY" 
 chown -R root:root "$S"
 find "$S" -type d -exec chmod 755 {} +
 find "$S" -type f -exec chmod 644 {} +
-chmod 755 "$S"/usr/lib/libretro/*.so
+chmod 755 "$S"/usr/lib/libretro/*.so "$S"/usr/share/knulli/configgen/scripts/*.sh
 
 # 5. Build the new overlay beside the old one, keeping anything already saved in it.
 boot_rw || fail "could not write to the system partition."

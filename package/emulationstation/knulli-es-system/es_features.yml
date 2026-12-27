@@ -19,6 +19,15 @@ shared:
         "High Performance": highperformance
         "Balanced":         balanced
         "Power Saver":      powersaver
+    cpuboost:
+      archs_include: [a133]
+      group: POWER OPTIONS
+      prompt: CPU BOOST
+      description: Raise the CPU limit in-game. Uses more battery and runs warmer. 2000 MHz can crash some consoles. No effect if your chip doesn't offer the speed.
+      choices:
+        "Off":      0
+        "1800 MHz": 1800000
+        "2000 MHz": 2000000
     tdp:
       archs_include: [x86_64, x86-64-v3]
       group: POWER OPTIONS
@@ -566,7 +575,7 @@ global:
   shared: [powermode, batterymode, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, rewind, toggle_fast_forward, runahead, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
 
 libretro:
-  shared: [powermode, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, srm_dump_ingame, toggle_fast_forward, runahead, preemptiveframes, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, audio_volume, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
+  shared: [powermode, cpuboost, tdp, videomode, ratio, vsync, gpusync, shaderset, smooth, integerscale, integeroverscale, integerscaleaxis, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, ai_service_enabled, ai_target_lang, ai_service_url, ai_service_pause, srm_dump_ingame, toggle_fast_forward, runahead, preemptiveframes, secondinstance, video_frame_delay_auto, vrr_runloop_enable, video_threaded, rumble_gain, audio_volume, hotkey_up, hotkey_down, hotkey_left, hotkey_right, hotkey_y, hotkey_x, hotkey_b, hotkey_a, hotkey_l1, hotkey_r1, hotkey_l2, hotkey_r2]
   cfeatures:
     gfxbackend:
       archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]
@@ -2149,10 +2158,17 @@ libretro:
                 choices:
                     "Off": disabled
                     "On":  enabled
+            reicast_volume_modifier_enable:
+                prompt:      SHADOWS
+                description: Turn off to improve performance.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_internal_resolution:
                 prompt:      RENDERING RESOLUTION
                 description: Enhancement. Increase the rendering resolution. Makes 3D objects clearer.
                 choices:
+                    "0.5x (320x240)":    320x240
                     "1x (640x480)":      640x480
                     "1.25x (800x600)":   800x600
                     "1.5x (960x720)":    960x720
@@ -2331,10 +2347,17 @@ libretro:
                 choices:
                     "Off": disabled
                     "On":  enabled
+            reicast_volume_modifier_enable:
+                prompt:      SHADOWS
+                description: Turn off to improve performance.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_internal_resolution:
                 prompt:      RENDERING RESOLUTION
                 description: Enhancement. Increase the rendering resolution. Makes 3D objects clearer.
                 choices:
+                    "0.5x (320x240)":    320x240
                     "1x (640x480)":      640x480
                     "1.25x (800x600)":   800x600
                     "1.5x (960x720)":    960x720
@@ -8574,7 +8597,7 @@ duckstation:
                 "16x SSAA":           "16-ssaa"
                 "32x SSAA":           "32-ssaa"
 flycast:
-  shared: [powermode, tdp, videomode, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo]
+  shared: [powermode, cpuboost, tdp, videomode, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo]
   features: [cheevos]
   cfeatures:
     flycast_ratio:
@@ -8588,6 +8611,7 @@ flycast:
       description: Enhancement. Increase the rendering resolution. Makes 3D objects clearer.
       choices:
         "0.5x (320x240)":   240
+        "0.75x (480x360)":  360
         "1x (640x480)":     480
         "1.5x (960x720)":   720
         "2x (1280x960)":    960
@@ -8624,6 +8648,50 @@ flycast:
         "Per Strip":              2
         "Per Triangle (Default)": 1
         "Per Pixel":              3
+    flycast_sh4clock:
+      prompt:      DREAMCAST CPU SPEED
+      description: Lower speeds can help slow devices, but may cause slowdown or glitches in some games.
+      choices:
+        "100 MHz": 100
+        "120 MHz": 120
+        "140 MHz": 140
+        "160 MHz": 160
+        "200 MHz (Original)": 200
+    flycast_autoskip:
+      prompt:      AUTOMATIC FRAMESKIP
+      description: Skip pictures when the graphics can't keep up, so sound and controls stay on time.
+      choices:
+        "Off":     0
+        "Normal":  1
+        "Maximum": 2
+    flycast_shadows:
+      prompt:      SHADOWS
+      description: Turn off to improve performance.
+      choices:
+        "Off": no
+        "On":  yes
+    flycast_delay_swap:
+      group: ADVANCED OPTIONS
+      prompt:      DELAY FRAME SWAPPING
+      description: Can avoid flashing screens, but controls respond later.
+      choices:
+        "Off": no
+        "On":  yes
+    flycast_fast_loading:
+      prompt:      FAST DISC LOADING
+      description: Shorten loading times. Turn off if a game hangs while loading.
+      choices:
+        "Off": no
+        "On":  yes
+    flycast_audio_buffer:
+      group: ADVANCED OPTIONS
+      prompt:      AUDIO LATENCY
+      description: In milliseconds. Can reduce crackling/cutting out.
+      choices:
+        "64":  2822
+        "100": 4410
+        "128": 5644
+        "192": 8467
 
   systems:
     dreamcast:
@@ -9681,7 +9749,7 @@ aethersx2:
                 "On":  "true"
 
 ppsspp:
-  shared: [powermode, tdp, videomode, ratio, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, rewind]
+  shared: [powermode, cpuboost, tdp, videomode, ratio, bezel, bezel_stretch, hud, hud_corner, bezel.tattoo, bezel.tattoo_corner, bezel.tattoo_file, bezel.resize_tattoo, rewind]
   cfeatures:
         gfxbackend:
             archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]

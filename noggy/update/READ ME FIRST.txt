@@ -23,6 +23,22 @@ Put the SD card in a computer, open the drive called KNULLI, open its "boot"
 folder and delete the file called "overlay" (no ending). That puts the official
 system back. Your games are not on that drive.
 
+ALREADY HAVE AN OLDER NOGGY?
+Install over the top in the same way. No need to undo first.
+
+DREAMCAST
+- Highlight Dreamcast, open its advanced settings and set the emulator to AUTO.
+  Do the same for any game you picked an emulator for. A choice you made
+  earlier is kept, and would win over the new default.
+- In Flycast's own settings, "Delete Game Config" clears old settings saved
+  for one game.
+- Still choppy? Lower DREAMCAST CPU SPEED to 120 or 100, or RENDER RESOLUTION
+  to 0.5x. Game runs in slow motion or acts oddly? Raise it to 160 or 200.
+- Missing shadows are on purpose: turn SHADOWS on to get them back.
+- CPU BOOST lets the processor run at 1800 MHz in Dreamcast and N64 games, if
+  your console's chip has that speed. It uses more battery and gets warmer.
+  2000 MHz is there to try, but set it back if games crash.
+
 GOOD TO KNOW
 - The emulators we dropped are hidden, not erased. Their games stay on the card.
 - An official Knulli update removes these changes, so update checks are turned
