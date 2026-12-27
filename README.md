@@ -1,33 +1,84 @@
-[![Activity](https://img.shields.io/github/commit-activity/m/knulli-cfw/distribution)](https://github.com/knulli-cfw/distribution)
-[![PR](https://img.shields.io/github/issues-pr-closed/knulli-cfw/distribution)](https://github.com/knulli-cfw/distribution)
-[![Stars](https://img.shields.io/github/stars/knulli-cfw?style=social)](https://github.com/knulli-cfw/distribution)
-[![Forks](https://img.shields.io/github/forks/knulli-cfw/distribution?style=social)](https://github.com/knulli-cfw/distribution)
-[![Website](https://img.shields.io/website?down_color=red&down_message=down&up_color=green&up_message=up&url=https%3A%2F%2Fwww.knulli.org)](https://knulli.org)
-[![Discord Server](https://img.shields.io/discord/357518249883205632.svg)](https://discord.gg/HXPS3DAeeB)
+# NoGGy for the TrimUI Smart Pro
 
-## :video_game::penguin: Knulli CFW :video_game::penguin:
-Knulli CFW is a fork of the open-source and completely free retro-gaming distribution batocera that can be copied to an SD card with the aim of improving many of the emulation handhelds on the market that usually ship with incomplete and often non GPL compliant software. It supports [many emulators and game engines](https://www.batocera.org/compatibility.php) out of the box. 
+A faster, simpler version of [Knulli](https://knulli.org) for the original **TrimUI Smart Pro**, with a retro desktop look. It goes on top of the official Knulli release, using drag and drop, and can be undone from the console.
 
-## Get information on the project
+![The desktop, a game list, the main menu and the cover view](noggy/images/theme.png)
 
- - :globe_with_meridians: Browse our [website](https://knulli.org) for general information (Downloads coming soon)
- - :memo: Documentation is available on our [wiki](https://knulli.org) and frequently updated
- - :speech_balloon: Discuss any topic with the community on our [Discord Server](https://discord.gg/HXPS3DAeeB)
+## Download
 
-## Do you need help with KNULLI?
+**[NoGGy 0.7 for the TrimUI Smart Pro](https://github.com/noggy35-eng/knulli-linux-NoGGy/raw/knulli-main/noggy/download/NoGGy-0.7-smart-pro.zip)** ([what's new in each version](noggy/download/README.md))
 
- - :sos: The most effective way is to join our [Discord Server](https://discord.gg/HXPS3DAeeB) and go to the \#questions channel
+This is a hobby project and a test version. Earlier versions run on a real Smart Pro, but **0.7 hasn't been tried on one yet**. Back up your saves first.
 
-## How can you help Knulli?
+## What's different
 
- - :wrench: If you want to help with development, [we accept PRs](https://makeapullrequest.com/) -- anyone is welcome, we embrace the [Bazaar development principles](https://en.wikipedia.org/wiki/The_Cathedral_and_the_Bazaar)
+**Faster games**
+- The processor runs at up to 2000 MHz in the heavy systems. Knulli normally stops at 1608 MHz.
+- The graphics chip holds its normal top speed in 3D games.
+- **PSP:** its own build of PPSSPP, tuned for this processor. Two new options, PSP ENGINE and PSP CLOCK, are there for games that still run slowly.
+- **Dreamcast, Naomi and Atomiswave:** Flycast, set up for speed over looks.
+- **PlayStation:** a newer PCSX ReARMed that draws on a second processor core.
+- **Nintendo 64:** tuned for steadier sound and speed.
 
-## Directory navigation
+**Simpler**
+- 79 systems in the menus instead of 184, most with one good emulator each.
+- The others are hidden, not erased, and your games stay on the card.
 
- - `board` Platform-specific build configuration. This is where to include special patches/configuration files needed to have particular components work on a particular platform. It is instead encouraged to apply patches at the location of the package itself, but this may not always be possible.
- - `buildroot` Buildroot, the tool used to create the final compiled images. For newcomers, you can safely ignore this folder. Compilation instructions can be found [on the wiki](https://wiki.batocera.org/compile_knulli.linux).
- - `configs` Build flags, which define what components will be built with your image depending on your chose architecture. If you're trying to port Batocera to a new architecture (device, platform, new bit mode, etc.) this is the file you'll need to edit. More information on [the build configuration section on the buildroot compiling page](https://wiki.batocera.org/knulli.linux_buildroot_modifications#define_your_configuration).
- - `package` The "meat and potatoes" of Batocera. This is where the majority of emulator data, config generators, core packages, system utilities, etc. all go into. This is the friendliest place to start dev-work for new devs, as most of it is handled by Python and Makefile.
- - `scripts` Various miscellanous scripts that handle aspects external to Batocera, such as the report data sent to the [compatibility page](https://batocera.org/compatibility.php) or info about the Bezel Project.
+**A new look**
+- A blue-and-green desktop theme with a taskbar, windows and a drawing of the console for 51 systems.
+- Also available [by itself](https://github.com/noggy35-eng/es-theme-noggy-retro-desktop), for any Knulli console.
 
-A cheatsheet of notable files/folders can be found [on the wiki](https://wiki.batocera.org/notable_files).
+**Extras**
+- An installer that checks everything first and says clearly whether it worked.
+- NoGGy Report, which shows how fast and how warm the console really ran.
+- An optional [YouTube player](noggy/download/README.md#youtube-add-on) for Ports. Not tested on a real console yet.
+- Wi-Fi power saving and Knulli's anonymous usage report are turned off.
+
+## How it runs so far
+
+On a real Smart Pro, with versions before 0.7:
+
+| Game | Result |
+|---|---|
+| Colin McRae Rally 2.0 (Dreamcast) | Smooth |
+| 18 Wheeler (Dreamcast) | Much better, with its own setting built in |
+| California Speed (Nintendo 64) | Good |
+| GTA: Liberty City Stories (PSP) | Much smoother, still slows down in heavy traffic. That's what 0.7 works on |
+
+## Install
+
+You need a TrimUI Smart Pro with the **official Knulli release of 2026/05/11**. The installer checks this and changes nothing if yours is different.
+
+1. Unzip the download on your computer.
+2. Drag the `roms`, `system` and `themes` folders into the console's shared folder, and say yes to merging.
+3. Restart the console and run **Ports > Install NoGGy**.
+
+The first install sets every emulator back to NoGGy's settings. Games and saves aren't touched.
+
+**To go back:** run **Ports > Undo NoGGy**, which also restores your old settings.
+
+**If the console won't start:** put the SD card in a computer, open the drive called KNULLI and delete the file `overlay` in its `boot` folder.
+
+## For developers
+
+This is a fork of [knulli-cfw/distribution](https://github.com/knulli-cfw/distribution). The changes are mostly in these places:
+
+| Folder | What's in it |
+|---|---|
+| `noggy/update` | The installer, undo and report, and the script that builds the download |
+| `noggy/ppsspp` | How the PSP emulator is built and tested |
+| `noggy/youtube` | The YouTube player |
+| `board/allwinner/a133` | Emulator patches and speed settings for this chip |
+| `package/themes/es-theme-noggy-xp` | The theme |
+
+Everything else works as described in Knulli's own [documentation](https://knulli.org).
+
+## Credits
+
+- [Knulli](https://knulli.org) and [Batocera](https://batocera.org), which this is built on
+- [PPSSPP](https://github.com/hrydgard/ppsspp), [Flycast](https://github.com/flyinghead/flycast) and its [Xtreme version](https://github.com/metallic77/flycast), [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) and the teams behind all the other emulators
+- Made with help from [Claude Code](https://claude.com/claude-code)
+
+NoGGy is a free fan project. It isn't made by or connected to Knulli, TrimUI, Microsoft or any console maker, so please don't ask the Knulli team for help with it. No games or BIOS files are included.
+
+Licences are the same as Knulli's: see [COPYING](COPYING) and the licence of each package. The theme has [its own licence](https://github.com/noggy35-eng/es-theme-noggy-retro-desktop/blob/main/LICENSE).
