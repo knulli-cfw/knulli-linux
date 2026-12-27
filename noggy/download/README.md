@@ -1,8 +1,8 @@
-# NoGGy 0.3
+# NoGGy 0.3.1
 
 Test build for the **TrimUI Smart Pro**. It goes on top of the official Knulli release of 2026/05/11, or over an older NoGGy, using drag and drop. Unzip it and start with `READ ME FIRST.txt`.
 
-0.1 has been installed and run on a real console. **The 0.3 install screen and emulator list haven't been tried on one yet.** If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
+**Not yet confirmed working on a real console.** Versions 0.1 to 0.3 stopped before changing anything, because the installer looked for the official system in the wrong place. 0.3.1 fixes that. If it won't start, put the SD card in a computer and delete `boot/overlay` on the KNULLI drive.
 
 New in 0.3:
 - The installer shows its progress and says clearly whether it worked

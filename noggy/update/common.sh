@@ -9,26 +9,31 @@ CHOICES="$KIT/previous-choices"
 BOOT="$ROOT/boot"
 OVL="$BOOT/boot/overlay"
 SAVED="$BOOT/boot/overlay.before-noggy"
-BASE="$ROOT/overlay/base"
 MARK="usr/share/knulli/noggy.version"
 ES="$DATA/system/configs/emulationstation/es_settings.cfg"
 WORK="$(mktemp -d /tmp/noggy.XXXXXX)"
+BASE="$WORK/base"
 . "$KIT/screen.sh"
 
 say()  { echo "$*" | tee -a "$RESULT"; }
 fail() { say "FAILED: $*"; say "Nothing was changed. The console will not restart."; exit 1; }
 
 cleanup() {
+    mountpoint -q "$BASE" 2>/dev/null && umount "$BASE"
     mountpoint -q "$WORK/new" 2>/dev/null && umount "$WORK/new"
     mountpoint -q "$WORK/old" 2>/dev/null && umount "$WORK/old"
     rm -f "$OVL.new" 2>/dev/null
     sync
     [ -n "$BOOT_RW" ] && mount -o remount,ro "$BOOT" && BOOT_RW=
-    rmdir "$WORK/new" "$WORK/old" 2>/dev/null
+    rmdir "$BASE" "$WORK/new" "$WORK/old" 2>/dev/null
     rm -rf "$WORK/stage"; rmdir "$WORK" 2>/dev/null
 }
 # The card is tidied up before the ending is shown, so switching off then is safe.
 trap 'cleanup; screen_end back' EXIT
+
+# Opens the official system file, read-only. /overlay/base can't be used for this:
+# on the A133 boards it is an empty folder once the console has started.
+open_base() { mkdir -p "$BASE" && mount -t squashfs -o ro,loop "$BOOT/boot/knulli" "$BASE"; }
 
 boot_rw() { mount -o remount,rw "$BOOT" || return 1; BOOT_RW=1; }
 

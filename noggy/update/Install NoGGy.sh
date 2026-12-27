@@ -8,6 +8,7 @@ screen_start "Installing NoGGy $(cat "$KIT/files/$MARK" 2>/dev/null)" "$RESULT"
 # 1. Is this the right console and the right Knulli version?
 read -r BOARD < "$BOOT/boot/knulli.board"
 [ "$BOARD" = "trimui-smart-pro" ] || fail "this is for the TrimUI Smart Pro, but this console says '$BOARD'."
+open_base || fail "could not open the official system file."
 VERSION="$(cat "$BASE/usr/share/knulli/knulli.version" 2>/dev/null)"
 say "Knulli version: $VERSION"
 case "$VERSION" in *2026/05/11*) ;; *) say "Note: this kit was made for the release of 2026/05/11. Checking the files anyway." ;; esac
@@ -18,12 +19,17 @@ say "[1/6] Right console."
 (cd "$KIT" && sha256sum -c files.sha256 >/dev/null 2>&1) || fail "some files are missing or damaged. Copy the folders across again."
 PY="$(cd "$BASE" && ls -d usr/lib/python3*/site-packages/configgen 2>/dev/null | head -1)"
 [ -n "$PY" ] || fail "could not find Knulli's settings scripts."
+DIFF="$KIT/differences"; rm -rf "$DIFF"
 while read -r sum file; do
-    [ "$(sha256sum < "$BASE/${file/@CONFIGGEN@/$PY}" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] || fail "this Knulli differs from the official release ($file)."
+    real="${file/@CONFIGGEN@/$PY}"
+    [ "$(sha256sum < "$BASE/$real" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] && continue
+    say "Different: $file"
+    mkdir -p "$DIFF" && cp "$BASE/$real" "$DIFF/" 2>/dev/null
 done < "$KIT/official.sha256"
 while read -r sum file; do
     [ "$(sha256sum < "$BASE/$file" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] || say "Note: $file is not the version we expected."
 done < "$KIT/expected.sha256"
+[ ! -d "$DIFF" ] || fail "this Knulli differs from the official release. Copies are in system/noggy/differences."
 
 say "[2/6] All files arrived and match."
 
