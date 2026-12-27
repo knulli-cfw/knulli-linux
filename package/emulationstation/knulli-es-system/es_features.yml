@@ -2027,6 +2027,12 @@ libretro:
                     "140 MHz": 140
                     "160 MHz": 160
                     "200 MHz (Original)": 200
+            reicast_gdrom_fast_loading:
+                prompt:      FAST DISC LOADING
+                description: Shorten loading times. Turn off if a game hangs while loading.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_delay_frame_swapping:
                 group: ADVANCED OPTIONS
                 prompt:      DELAY FRAME SWAPPING
@@ -2196,6 +2202,12 @@ libretro:
                 choices:
                     "Fast":     per-strip
                     "Accurate": per-triangle
+            reicast_gdrom_fast_loading:
+                prompt:      FAST DISC LOADING
+                description: Shorten loading times. Turn off if a game hangs while loading.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_delay_frame_swapping:
                 group: ADVANCED OPTIONS
                 prompt:      DELAY FRAME SWAPPING
@@ -2362,6 +2374,12 @@ libretro:
                     "140 MHz": 140
                     "160 MHz": 160
                     "200 MHz (Original)": 200
+            reicast_gdrom_fast_loading:
+                prompt:      FAST DISC LOADING
+                description: Shorten loading times. Turn off if a game hangs while loading.
+                choices:
+                    "Off": disabled
+                    "On":  enabled
             reicast_delay_frame_swapping:
                 group: ADVANCED OPTIONS
                 prompt:      DELAY FRAME SWAPPING
@@ -4655,6 +4673,13 @@ libretro:
                     "HLE (Fastest)":       hle
                     "ParaLLEl (Best LLE)": parallel
                     "CXD4 (LLE Fallback)": cxd4
+            mupen64plus-txHiresEnable:
+                group: ADVANCED OPTIONS
+                prompt:      LOAD CUSTOM TEXTURES
+                description: Use high resolution texture packs. Turn off to improve performance.
+                choices:
+                    "Off":        "False"
+                    "On":         "True"
             mupen64plus-cpuCore:
                 group: ADVANCED OPTIONS
                 prompt:      CPU CORE
@@ -5393,6 +5418,12 @@ libretro:
                 choices:
                     "Auto (Default)":   auto
                     "Off":              disabled
+                    "On":               enabled
+            pcsx_rearmed_spu_thread:
+                prompt:      THREADED SOUND
+                description: Emulate sound on another CPU core. Improves performance but may cause audio glitches in some games.
+                choices:
+                    "Off (Default)":    disabled
                     "On":               enabled
             neon_enhancement:
                 prompt:      ENHANCED RENDERING RESOLUTION
@@ -9699,8 +9730,8 @@ ppsspp:
                 "On":  1
         vsyncinterval:
             group: ADVANCED OPTIONS
-            prompt:      VSYNC INTERVAL
-            description: Enable for more fluidity, disable if screen tearing.
+            prompt:      VSYNC
+            description: Enable to stop screen tearing. Disable for best performance.
             choices:
                 "Disable":              0
                 "Enable":               1

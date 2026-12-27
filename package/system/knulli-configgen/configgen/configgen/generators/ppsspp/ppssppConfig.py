@@ -86,11 +86,12 @@ def createPPSSPPConfig(iniConfig, system):
         else:
             iniConfig.set("Graphics", "AutoFrameSkip", "True")
 
-    # VSync Interval
-    if system.isOptSet('vsyncinterval') and system.getOptBoolean('vsyncinterval') == False:
-        iniConfig.set("Graphics", "VSyncInterval", "False")
+    # VSync. PPSSPP reads "VSync"; the old "VSyncInterval" name is ignored, so it was always off.
+    iniConfig.remove_option("Graphics", "VSyncInterval")
+    if system.isOptSet('vsyncinterval') and system.getOptBoolean('vsyncinterval') == True:
+        iniConfig.set("Graphics", "VSync", "True")
     else:
-        iniConfig.set("Graphics", "VSyncInterval", "True")
+        iniConfig.set("Graphics", "VSync", "False")
 
     # Texture Scaling Level
     if system.isOptSet('texture_scaling_level'):

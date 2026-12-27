@@ -178,7 +178,7 @@ def setMupenConfig(iniConfig: CaseSensitiveConfigParser, system: Emulator, contr
     # Frameskip -> ONLY for GLIDE64MK2
     iniConfig.set("Video-Glide64mk2", "autoframeskip", "0")
     if system.isOptSet("mupen64plus_frameskip") and system.config["mupen64plus_frameskip"] != 0:
-        if system.config["mupen64plus_frameskip"] == "=automatic":
+        if system.config["mupen64plus_frameskip"] == "automatic":
             # If true, skip up to maxframeskip frames to maintain clock schedule; if false, skip exactly maxframeskip frames
             iniConfig.set("Video-Glide64mk2", "autoframeskip", "1")
             iniConfig.set("Video-Glide64mk2", "maxframeskip",  "5")

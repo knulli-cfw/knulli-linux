@@ -24,28 +24,39 @@ atomiswave:
   options:
     reicast_alpha_sorting: per-strip
     reicast_delay_frame_swapping: disabled
+    reicast_gdrom_fast_loading: enabled
 dreamcast:
   emulator: libretro
   core:     flycastvl
   options:
     reicast_alpha_sorting: per-strip
     reicast_delay_frame_swapping: disabled
+    reicast_gdrom_fast_loading: enabled
 naomi:
   emulator: libretro
   core:     flycastvl
   options:
     reicast_alpha_sorting: per-strip
     reicast_delay_frame_swapping: disabled
+    reicast_gdrom_fast_loading: enabled
 n64:
   emulator: libretro
   core:     parallel_n64
   options:
     parallel-n64-gfxplugin: gln64
+    # only used by glide64: skips its slow software depth buffer
+    parallel-n64-gfxplugin-accuracy: medium
+    # mupen64plus-next: skip looking up texture packs
+    mupen64plus-txHiresEnable: "False"
 n64dd:
   emulator: libretro
   core:     parallel_n64
   options:
     parallel-n64-gfxplugin: gln64
+    # only used by glide64: skips its slow software depth buffer
+    parallel-n64-gfxplugin-accuracy: medium
+    # mupen64plus-next: skip looking up texture packs
+    mupen64plus-txHiresEnable: "False"
 cdi:
   emulator: libretro
   core:     same_cdi
@@ -67,3 +78,17 @@ cplus4:
 pet:
   emulator: libretro
   core:     vice_xpet
+psx:
+  emulator: libretro
+  core:     pcsx_rearmed
+  options:
+    # extra CPU work on every memory access
+    swanstation_pgxp: "false"
+psp:
+  emulator: ppsspp
+  core:     ppsspp
+  options:
+    # was 8x, which is expensive on the GE8300
+    anisotropic_filtering: "0"
+    # 1 = low quality, PPSSPP's own default for mobile devices
+    ppsspp.Graphics.DepthRasterMode: "1"

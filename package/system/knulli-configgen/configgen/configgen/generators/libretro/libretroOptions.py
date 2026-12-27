@@ -1081,7 +1081,10 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         coreSettings.save('mupen64plus-ThreadedRenderer', '"True"')
         # Use High-Res Textures Pack
         # .htc files must be placed in 'Mupen64plus/cache'
-        coreSettings.save('mupen64plus-txHiresEnable', '"True"')
+        if system.isOptSet('mupen64plus-txHiresEnable'):
+            coreSettings.save('mupen64plus-txHiresEnable', '"True"' if system.getOptBoolean('mupen64plus-txHiresEnable') else '"False"')
+        else:
+            coreSettings.save('mupen64plus-txHiresEnable', '"True"')
         # Video 4:3 Resolution
         if system.isOptSet('mupen64plus-43screensize') and system.config['mupen64plus-43screensize'] != '320x240':
             coreSettings.save('mupen64plus-43screensize', '"' + system.config['mupen64plus-43screensize'] + '"')
@@ -1264,7 +1267,7 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         if system.isOptSet('parallel-n64-framerate'):
             coreSettings.save('parallel-n64-framerate', '"' + system.config['parallel-n64-framerate'] + '"')
         else:
-            coreSettings.save('parallel-n64-framerate', '"automatic"')
+            coreSettings.save('parallel-n64-framerate', '"original"')
 
         # Check if any controller packs are set to auto rumble
         auto_rumble_pak = None
@@ -2215,6 +2218,9 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
             coreSettings.save('reicast_delay_frame_swapping', '"' + system.config['reicast_delay_frame_swapping'] + '"')
         else:
             coreSettings.save('reicast_delay_frame_swapping', '"enabled"' if system.config['core'] == 'flycast' else '"disabled"')
+        # Fast disc loading (otherwise the core picks a default for the platform)
+        if system.isOptSet('reicast_gdrom_fast_loading'):
+            coreSettings.save('reicast_gdrom_fast_loading', '"' + system.config['reicast_gdrom_fast_loading'] + '"')
         # Emulated CPU clock in MHz (not available in flycastvl)
         if system.config['core'] == 'flycast':
             coreSettings.save('reicast_sh4clock', '"' + (system.config['reicast_sh4clock'] if system.isOptSet('reicast_sh4clock') else '200') + '"')
@@ -2775,6 +2781,11 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
             coreSettings.save('pcsx_rearmed_gpu_thread_rendering', '"' + system.config['pcsx_rearmed_gpu_thread_rendering'] + '"')
         else:
             coreSettings.save('pcsx_rearmed_gpu_thread_rendering', '"auto"')
+        # Threaded sound: emulate the sound chip on another CPU core
+        if system.isOptSet('pcsx_rearmed_spu_thread'):
+            coreSettings.save('pcsx_rearmed_spu_thread', '"' + system.config['pcsx_rearmed_spu_thread'] + '"')
+        else:
+            coreSettings.save('pcsx_rearmed_spu_thread', '"disabled"')
         # Enhanced resolution at the cost of lower performance
         if system.isOptSet('neon_enhancement') and system.config['neon_enhancement'] != 'disabled':
             if system.config['neon_enhancement'] == 'enabled':
@@ -2788,7 +2799,9 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
             coreSettings.save('pcsx_rearmed_neon_enhancement_no_main', '"disabled"')
         # Multitap
         if system.isOptSet('pcsx_rearmed_multitap'):
-            coreSettings.save('pcsx_rearmed_multitap', '"' + system.config['pcsx_rearmed_multitap'] + '"')
+            # the menu values predate the core's current names
+            multitap = {'port 1 only': 'port 1', 'port 2 only': 'port 2', 'both': 'ports 1 and 2'}.get(system.config['pcsx_rearmed_multitap'], system.config['pcsx_rearmed_multitap'])
+            coreSettings.save('pcsx_rearmed_multitap', '"' + multitap + '"')
         else:
             coreSettings.save('pcsx_rearmed_multitap', '"disabled"')
         # Additional game fixes
