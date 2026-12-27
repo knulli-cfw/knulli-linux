@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 5ee334e..eab7184 100644
+index 4cb1106..75a0c01 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2038,6 +2038,8 @@ add_library(${CoreLibName} ${CoreLinkType}
+@@ -2036,6 +2036,8 @@ add_library(${CoreLibName} ${CoreLinkType}
  	${CommonJIT}
  	Core/Config.cpp
  	Core/Config.h
@@ -13,7 +13,7 @@ index 5ee334e..eab7184 100644
  	Core/ConfigValues.h
 diff --git a/Core/GameChoices.cpp b/Core/GameChoices.cpp
 new file mode 100644
-index 0000000..f336432
+index 0000000..22037c5
 --- /dev/null
 +++ b/Core/GameChoices.cpp
 @@ -0,0 +1,75 @@
@@ -32,27 +32,37 @@ index 0000000..f336432
 +}
 +
 +void GameChoices::Load(const std::string &gameID) {
-+	// Only the first time: after that, g_Config has our own values in it.
-+	if (!haveConsole_) {
-+		consoleCore_ = g_Config.iCpuCore;
-+		consoleSpeed_ = g_Config.iLockedCPUSpeed;
-+		consoleAutoMin_ = g_Config.iAutoCPUSpeedMin;
-+		haveConsole_ = true;
++	// Not if the last game wasn't closed properly: g_Config still has our own values in it then.
++	if (!haveDefaults_) {
++		defaultCore_ = g_Config.iCpuCore;
++		defaultAutoMin_ = g_Config.iAutoCPUSpeedMin;
++		haveDefaults_ = true;
 +	}
 +
 +	gameID_ = gameID;
-+	engine = ENGINE_CONSOLE;
-+	clock = CLOCK_CONSOLE;
++	newEngine = DEFAULT;
++	autoClock = DEFAULT;
 +	IniFile file;
 +	if (!gameID.empty() && file.Load(ChoicesFile())) {
-+		file.Get(gameID.c_str(), "Engine", &engine, ENGINE_CONSOLE);
-+		file.Get(gameID.c_str(), "Clock", &clock, CLOCK_CONSOLE);
++		file.Get(gameID.c_str(), "NewEngine", &newEngine, DEFAULT);
++		file.Get(gameID.c_str(), "AutoClock", &autoClock, DEFAULT);
 +	}
-+	if (engine < 0 || engine >= ENGINE_COUNT)
-+		engine = ENGINE_CONSOLE;
-+	if (clock < 0 || clock >= CLOCK_COUNT)
-+		clock = CLOCK_CONSOLE;
++	if (newEngine < DEFAULT || newEngine > ON)
++		newEngine = DEFAULT;
++	if (autoClock < DEFAULT || autoClock > ON)
++		autoClock = DEFAULT;
 +	Apply();
++}
++
++void GameChoices::Unload() {
++	if (!haveDefaults_)
++		return;
++	newEngine = DEFAULT;
++	autoClock = DEFAULT;
++	Apply();
++	gameID_.clear();
++	// Read again for the next game, they may be changed in between.
++	haveDefaults_ = false;
 +}
 +
 +void GameChoices::Save() const {
@@ -62,71 +72,60 @@ index 0000000..f336432
 +	// Keeps the other games. It's fine if there's no file yet.
 +	file.Load(ChoicesFile());
 +	Section *section = file.GetOrCreateSection(gameID_.c_str());
-+	section->Set("Engine", engine);
-+	section->Set("Clock", clock);
++	section->Set("NewEngine", newEngine);
++	section->Set("AutoClock", autoClock);
 +	if (!file.Save(ChoicesFile()))
 +		ERROR_LOG(Log::System, "Could not save the choices for %s", gameID_.c_str());
 +}
 +
 +void GameChoices::Apply() const {
-+	switch (engine) {
-+	case ENGINE_STANDARD: g_Config.iCpuCore = (int)CPUCore::JIT; break;
-+	case ENGINE_NEW: g_Config.iCpuCore = (int)CPUCore::JIT_IR; break;
-+	default: g_Config.iCpuCore = consoleCore_; break;
-+	}
-+	switch (clock) {
-+	case CLOCK_NORMAL: g_Config.iLockedCPUSpeed = 0; g_Config.iAutoCPUSpeedMin = 0; break;
-+	case CLOCK_ADAPTIVE: g_Config.iLockedCPUSpeed = 0; g_Config.iAutoCPUSpeedMin = 150; break;
-+	case CLOCK_190: g_Config.iLockedCPUSpeed = 190; g_Config.iAutoCPUSpeedMin = 0; break;
-+	case CLOCK_166: g_Config.iLockedCPUSpeed = 166; g_Config.iAutoCPUSpeedMin = 0; break;
-+	default: g_Config.iLockedCPUSpeed = consoleSpeed_; g_Config.iAutoCPUSpeedMin = consoleAutoMin_; break;
-+	}
++	if (newEngine == DEFAULT)
++		g_Config.iCpuCore = defaultCore_;
++	else
++		g_Config.iCpuCore = (int)(newEngine == ON ? CPUCore::JIT_IR : CPUCore::JIT);
++	if (autoClock == DEFAULT)
++		g_Config.iAutoCPUSpeedMin = defaultAutoMin_;
++	else
++		g_Config.iAutoCPUSpeedMin = autoClock == ON ? 150 : 0;
 +}
 +
-+GameChoices::Engine GameChoices::ConsoleEngine() const {
-+	return consoleCore_ == (int)CPUCore::JIT_IR ? ENGINE_NEW : ENGINE_STANDARD;
-+}
-+
-+GameChoices::Clock GameChoices::ConsoleClock() const {
-+	if (consoleAutoMin_ > 0)
-+		return CLOCK_ADAPTIVE;
-+	return consoleSpeed_ == 190 ? CLOCK_190 : consoleSpeed_ == 166 ? CLOCK_166 : CLOCK_NORMAL;
++GameChoices::Choice GameChoices::DefaultNewEngine() const {
++	return defaultCore_ == (int)CPUCore::JIT_IR ? ON : OFF;
 +}
 diff --git a/Core/GameChoices.h b/Core/GameChoices.h
 new file mode 100644
-index 0000000..e608764
+index 0000000..dfddcbb
 --- /dev/null
 +++ b/Core/GameChoices.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,31 @@
 +#pragma once
 +
 +#include <string>
 +
-+// The experimental speed settings picked in the in-game menu, remembered for each game.
-+// 0 always means "not picked here", so whatever the console's own menu asked for is used.
++// The experimental speed settings picked while a game runs, remembered for each game.
 +struct GameChoices {
-+	enum Engine { ENGINE_CONSOLE, ENGINE_STANDARD, ENGINE_NEW, ENGINE_COUNT };
-+	enum Clock { CLOCK_CONSOLE, CLOCK_NORMAL, CLOCK_ADAPTIVE, CLOCK_190, CLOCK_166, CLOCK_COUNT };
++	// DEFAULT: not picked for this game, so whatever ppsspp.ini says is used.
++	enum Choice { DEFAULT, OFF, ON };
 +
-+	int engine = ENGINE_CONSOLE;
-+	int clock = CLOCK_CONSOLE;
++	int autoClock = DEFAULT;
++	int newEngine = DEFAULT;
 +
 +	// Call while booting, before the CPU is set up.
 +	void Load(const std::string &gameID);
 +	void Save() const;
++	// Call when the game is closed. Puts the other values back, so that this game's choices don't end up in ppsspp.ini.
++	void Unload();
 +	// Copies the choices into g_Config. The clock is picked up at the next frame, the engine needs REQUEST_CLEAR_JIT or a restart.
 +	void Apply() const;
 +
-+	// What the console's own menu asked for.
-+	Engine ConsoleEngine() const;
-+	Clock ConsoleClock() const;
++	Choice DefaultAutoClock() const { return defaultAutoMin_ > 0 ? ON : OFF; }
++	Choice DefaultNewEngine() const;
 +
 +private:
 +	std::string gameID_;
-+	bool haveConsole_ = false;
-+	int consoleCore_ = 0;
-+	int consoleSpeed_ = 0;
-+	int consoleAutoMin_ = 0;
++	bool haveDefaults_ = false;
++	int defaultCore_ = 0;
++	int defaultAutoMin_ = 0;
 +};
 +
 +extern GameChoices g_gameChoices;
@@ -235,7 +234,7 @@ index 2b38415..6b0c1dd 100644
  void Register_scePower();
  void Register_sceSuspendForUser();
 diff --git a/Core/System.cpp b/Core/System.cpp
-index 18e4da1..6dbbdf5 100644
+index 627c4c6..d1c432a 100644
 --- a/Core/System.cpp
 +++ b/Core/System.cpp
 @@ -56,6 +56,7 @@
@@ -252,13 +251,21 @@ index 18e4da1..6dbbdf5 100644
  	INFO_LOG(Log::Loader, "%s", windowTitle.c_str());
 +
 +	g_gameChoices.Load(id);
-+	if (g_gameChoices.engine != GameChoices::ENGINE_CONSOLE)
++	if (g_gameChoices.newEngine != GameChoices::DEFAULT)
 +		g_CoreParameter.cpuCore = (CPUCore)g_Config.iCpuCore;
  	System_SetWindowTitle(windowTitle);
  
  	auto sc = GetI18NCategory(I18NCat::SCREEN);
+@@ -725,6 +730,7 @@ void PSP_Shutdown(bool success) {
+ 	GPU_Shutdown();
+ 	g_paramSFO.Clear();
+ 	System_SetWindowTitle("");
++	g_gameChoices.Unload();
+ 
+ 	currentMIPS = nullptr;
+ 
 diff --git a/UI/GameSettingsScreen.cpp b/UI/GameSettingsScreen.cpp
-index ea2d0fe..1a4cdbc 100644
+index ea2d0fe..840dfd5 100644
 --- a/UI/GameSettingsScreen.cpp
 +++ b/UI/GameSettingsScreen.cpp
 @@ -66,6 +66,7 @@
@@ -269,65 +276,33 @@ index ea2d0fe..1a4cdbc 100644
  #include "Core/ConfigValues.h"
  #include "Core/KeyMap.h"
  #include "Core/TiltEventProcessor.h"
-@@ -217,6 +218,12 @@ void GameSettingsScreen::CreateTabs() {
- 	using namespace UI;
- 	auto ms = GetI18NCategory(I18NCat::MAINSETTINGS);
- 
+@@ -1294,6 +1295,29 @@ void GameSettingsScreen::CreateSystemSettings(UI::ViewGroup *systemSettings) {
+ 		return UI::EVENT_CONTINUE;
+ 	});
+ 	lockedMhz->SetZeroLabel(sy->T("Auto"));
 +	if (PSP_IsInited()) {
-+		AddTab("GameSettingsExperimental", "Experimental", [this](UI::LinearLayout *parent) {
-+			CreateExperimentalSettings(parent);
++		// Kept per game. The first entry says what's used otherwise. Static, as the choices keep pointers to these.
++		static const char *autoClock[] = { "", "Off", "On" };
++		static const char *newEngine[] = { "", "Off", "On" };
++		static std::string defaultClock, defaultEngine;
++		defaultClock = StringFromFormat("Default (%s)", autoClock[g_gameChoices.DefaultAutoClock()]);
++		defaultEngine = StringFromFormat("Default (%s)", newEngine[g_gameChoices.DefaultNewEngine()]);
++		autoClock[0] = defaultClock.c_str();
++		newEngine[0] = defaultEngine.c_str();
++
++		systemSettings->Add(new PopupMultiChoice(&g_gameChoices.autoClock, "Slow PSP clock when lagging (experimental)", autoClock, 0, ARRAY_SIZE(autoClock), I18NCat::NONE, screenManager()))->OnChoice.Add([](UI::EventParams &e) {
++			g_gameChoices.Apply();
++			g_gameChoices.Save();
++			return UI::EVENT_DONE;
++		});
++		systemSettings->Add(new PopupMultiChoice(&g_gameChoices.newEngine, "Faster 3D maths, new engine (experimental)", newEngine, 0, ARRAY_SIZE(newEngine), I18NCat::NONE, screenManager()))->OnChoice.Add([](UI::EventParams &e) {
++			g_gameChoices.Apply();
++			g_gameChoices.Save();
++			// Drops the code compiled so far and switches over. Does nothing more if it's the same engine.
++			System_PostUIMessage(UIMessage::REQUEST_CLEAR_JIT);
++			return UI::EVENT_DONE;
 +		});
 +	}
-+
- 	AddTab("GameSettingsGraphics", ms->T("Graphics"), [this](UI::LinearLayout *parent) {
- 		CreateGraphicsSettings(parent);
- 	});
-@@ -252,6 +259,36 @@ void GameSettingsScreen::CreateTabs() {
- }
- 
- // Graphics
-+void GameSettingsScreen::CreateExperimentalSettings(UI::ViewGroup *settings) {
-+	using namespace UI;
-+
-+	// The first entry says what the console's menu picked. Static, as the choices keep pointers to these.
-+	static const char *engines[] = { "", "Off", "On" };
-+	static const char *clocks[] = { "", "Normal", "Slow down when lagging", "190 MHz", "166 MHz" };
-+	static std::string consoleEngine, consoleClock;
-+	consoleEngine = StringFromFormat("Same as console menu (%s)", engines[g_gameChoices.ConsoleEngine()]);
-+	consoleClock = StringFromFormat("Same as console menu (%s)", clocks[g_gameChoices.ConsoleClock()]);
-+	engines[0] = consoleEngine.c_str();
-+	clocks[0] = consoleClock.c_str();
-+
-+	auto changed = [](UI::EventParams &) {
-+		g_gameChoices.Apply();
-+		g_gameChoices.Save();
-+		return UI::EVENT_DONE;
-+	};
-+
-+	settings->Add(new ItemHeader("Speed, for this game only"));
-+	settings->Add(new PopupMultiChoice(&g_gameChoices.clock, "PSP clock", clocks, 0, ARRAY_SIZE(clocks), I18NCat::NONE, screenManager()))->OnChoice.Add(changed);
-+	settings->Add(new TextView("Changes at once. A slower PSP is less work, but some games then run slower too.", FLAG_WRAP_TEXT, true, new LinearLayoutParams(Margins(12, 5))));
-+	settings->Add(new PopupMultiChoice(&g_gameChoices.engine, "Faster 3D maths (new CPU engine)", engines, 0, ARRAY_SIZE(engines), I18NCat::NONE, screenManager()))->OnChoice.Add([changed](UI::EventParams &e) {
-+		changed(e);
-+		// Drops the code compiled so far and switches over. Does nothing more if it's the same engine.
-+		System_PostUIMessage(UIMessage::REQUEST_CLEAR_JIT);
-+		return UI::EVENT_DONE;
-+	});
-+	settings->Add(new TextView("Changes at once, with a short stutter. Helps games that are held back by their own 3D sums.", FLAG_WRAP_TEXT, true, new LinearLayoutParams(Margins(12, 5))));
-+}
-+
- void GameSettingsScreen::CreateGraphicsSettings(UI::ViewGroup *graphicsSettings) {
- 	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
- 	auto vr = GetI18NCategory(I18NCat::VR);
-diff --git a/UI/GameSettingsScreen.h b/UI/GameSettingsScreen.h
-index 8dfdf87..f88e58c 100644
---- a/UI/GameSettingsScreen.h
-+++ b/UI/GameSettingsScreen.h
-@@ -49,6 +49,7 @@ class GameSettingsScreen : public TabbedUIDialogScreenWithGameBackground {
- private:
- 	void PreCreateViews() override;
- 
-+	void CreateExperimentalSettings(UI::ViewGroup *settings);
- 	void CreateGraphicsSettings(UI::ViewGroup *graphicsSettings);
- 	void CreateControlsSettings(UI::ViewGroup *tools);
- 	void CreateAudioSettings(UI::ViewGroup *audioSettings);
+ 	PopupSliderChoice *rewindInterval = systemSettings->Add(new PopupSliderChoice(&g_Config.iRewindSnapshotInterval, 0, 60, 0, sy->T("Rewind Snapshot Interval"), screenManager(), di->T("seconds, 0:off")));
+ 	rewindInterval->SetFormat(di->T("%d seconds"));
+ 	rewindInterval->SetZeroLabel(sy->T("Off"));

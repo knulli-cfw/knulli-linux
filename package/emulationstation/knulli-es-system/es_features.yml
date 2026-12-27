@@ -9779,9 +9779,10 @@ ppsspp:
             archs_include: [a133]
             group: ADVANCED OPTIONS
             prompt: PPSSPP BUILD
-            description: Optimised is built for this console's processor. Original is the one that came with Knulli, in case a game has problems.
+            description: Optimised is built for this console's processor. Newest is a later PPSSPP built the same way, still being tested. Save states made in it won't load in the others. Original is the one that came with Knulli.
             choices:
                 "Optimised": noggy
+                "Newest (test)": newest
                 "Original":  original
         gfxbackend:
             archs_include: [x86, x86_64, bcm2711, bcm2712, a3gen2]

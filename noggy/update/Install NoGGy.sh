@@ -39,8 +39,9 @@ for so in "$KIT"/files/usr/lib/libretro/*.so; do
 done
 
 # This one stays on the card. If it can't run, PSP games use the original.
-rm -f "$KIT/emulators/unusable"
+rm -f "$KIT/emulators/unusable" "$KIT/emulators/ppsspp-newest/unusable"
 [ "$("$KIT/emulators/PPSSPP" --version 2>&1 | tail -1)" = v1.19.3 ] || { touch "$KIT/emulators/unusable"; say "Note: the faster PSP emulator can't run here, so PSP games use the original one."; }
+[ "$("$KIT/emulators/ppsspp-newest/PPSSPP" --version 2>&1 | tail -1)" = v1.20.4 ] || { touch "$KIT/emulators/ppsspp-newest/unusable"; say "Note: the newest PSP emulator can't run here, so it is not used."; }
 
 say "[3/6] The new emulators can run here."
 

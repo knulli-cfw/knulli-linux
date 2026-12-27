@@ -59,12 +59,18 @@ PLAYSTATION, PSP AND N64
 
 PSP
 - NoGGy has its own faster build of the PSP emulator, PPSSPP. The original is
-  still there: set PSP EMULATOR VERSION to Original if a game has problems.
+  still there: set PPSSPP BUILD to Original if a game has problems.
+- PPSSPP BUILD: Newest (test) is PPSSPP 1.20.4, built the same way. Try it and
+  compare. Normal in-game saves work in all of them, but a save state made in
+  Newest won't load in the other two, so use in-game saves while you compare.
 - Game still in slow motion? Try these one at a time in the game's settings:
-  1. PSP ENGINE: New. Can be faster in 3D games. It may stutter more the first
-     time a place loads.
-  2. PSP CLOCK: Adaptive. Slows the PSP itself down a little, only while the
-     game can't keep up. Some games then keep full speed with fewer pictures.
+  1. FASTER 3D MATHS: On. Helps games held back by their own 3D sums. It may
+     stutter more the first time a place loads.
+  2. PSP CLOCK: Slow down when lagging. Slows the PSP itself down a little, only
+     while the game can't keep up. Some games then keep full speed with fewer
+     pictures, others run slower.
+  In the Newest build both are also in PPSSPP's own menu, under Settings,
+  System, Emulation. There they change while you play, for that game only.
 - While you play, system/noggy/psp-speed.txt records which part of the console is
   working hardest. It starts again with each PSP game.
 

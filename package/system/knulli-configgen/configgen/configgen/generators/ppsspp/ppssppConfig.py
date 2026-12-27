@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 from ...batoceraPaths import ensure_parents_and_open
 from ...utils.configparser import CaseSensitiveConfigParser
-from .ppssppPaths import PPSSPP_NOGGY, PPSSPP_NOGGY_BUILTIN, PPSSPP_PSP_SYSTEM_DIR
+from .ppssppPaths import PPSSPP_NEWEST, PPSSPP_NOGGY, PPSSPP_NOGGY_BUILTIN, PPSSPP_PSP_SYSTEM_DIR
 
 if TYPE_CHECKING:
     from ...Emulator import Emulator
@@ -20,14 +20,16 @@ ppssppControls: Final = PPSSPP_PSP_SYSTEM_DIR / 'controls.ini'
 ppssppRetroach: Final = PPSSPP_PSP_SYSTEM_DIR / 'ppsspp_retroachievements.dat'
 
 def getBinary(system: Emulator) -> str:
-    # The installer leaves this note if our build can't run on this console.
-    unusable = PPSSPP_NOGGY.with_name('unusable').exists()
-    if system.config.get('psp_version') != 'original' and os.access(PPSSPP_NOGGY, os.X_OK) and not unusable:
-        return str(PPSSPP_NOGGY)
+    version = system.config.get('psp_version')
+    builds = {'original': (), 'newest': (PPSSPP_NEWEST, PPSSPP_NOGGY)}.get(version, (PPSSPP_NOGGY,))
+    for build in builds:
+        # The installer leaves the note "unusable" next to a build that can't run on this console.
+        if os.access(build, os.X_OK) and not build.with_name('unusable').exists():
+            return str(build)
     return '/usr/bin/PPSSPP'
 
 def hasNoggyPatches(system: Emulator) -> bool:
-    return getBinary(system) == str(PPSSPP_NOGGY) or PPSSPP_NOGGY_BUILTIN.exists()
+    return getBinary(system) in (str(PPSSPP_NOGGY), str(PPSSPP_NEWEST)) or PPSSPP_NOGGY_BUILTIN.exists()
 
 def writePPSSPPConfig(system: Emulator):
     iniConfig = CaseSensitiveConfigParser(interpolation=None)
@@ -97,12 +99,12 @@ def createPPSSPPConfig(iniConfig, system):
         else:
             iniConfig.set("Graphics", "AutoFrameSkip", "True")
 
-    # VSync. PPSSPP reads "VSync"; the old "VSyncInterval" name is ignored, so it was always off.
+    # VSync. PPSSPP 1.19 reads "VSync", 1.20 reads "VerticalSync" (and has it on unless told otherwise).
+    # The old "VSyncInterval" name is ignored by both, so it was always off.
     iniConfig.remove_option("Graphics", "VSyncInterval")
-    if system.isOptSet('vsyncinterval') and system.getOptBoolean('vsyncinterval') == True:
-        iniConfig.set("Graphics", "VSync", "True")
-    else:
-        iniConfig.set("Graphics", "VSync", "False")
+    vsync = "True" if system.isOptSet('vsyncinterval') and system.getOptBoolean('vsyncinterval') == True else "False"
+    iniConfig.set("Graphics", "VSync", vsync)
+    iniConfig.set("Graphics", "VerticalSync", vsync)
 
     # Texture Scaling Level
     if system.isOptSet('texture_scaling_level'):

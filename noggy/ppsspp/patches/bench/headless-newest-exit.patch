@@ -1,0 +1,23 @@
+--- a/headless/SDLHeadlessHost.cpp	2026-12-27 23:01:52.390330763 +0000
++++ b/headless/SDLHeadlessHost.cpp	2026-12-27 23:01:52.394261141 +0000
+@@ -35,6 +35,8 @@
+ #include "Common/File/VFS/DirectoryReader.h"
+ #include "Common/GraphicsContext.h"
+ #include "Common/TimeUtil.h"
++#include <cstdio>
++#include <cstdlib>
+ #include "Common/Thread/ThreadUtil.h"
+ #include "Core/Config.h"
+ #include "Core/System.h"
+@@ -205,6 +207,11 @@
+ }
+ 
+ void SDLHeadlessHost::ShutdownGraphics() {
++	// Benchmark only: the render thread is never told to stop in 1.20.4, so waiting for it would hang.
++	if (getenv("PPSSPP_BENCH")) {
++		fflush(stdout);
++		exit(0);
++	}
+ 	while (threadState_ != RenderThreadState::STOPPED && threadState_ != RenderThreadState::START_FAILED)
+ 		sleep_ms(1, "sdl-stop-poll");
+ 

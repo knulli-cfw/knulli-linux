@@ -2,7 +2,8 @@
 # Builds the drag-and-drop update.
 #   make-package.sh <release tree> <official release commit> <core folder> <version> <output.zip>
 # <release tree>: a checkout of the official release with our commits applied on top.
-# <core folder>: pcsx_rearmed_libretro.so, flycast-xtreme_libretro.so and PPSSPP, built for ARM64.
+# <core folder>: pcsx_rearmed_libretro.so, flycast-xtreme_libretro.so, PPSSPP and ppsspp-newest/ (PPSSPP and its
+#   assets), built for ARM64.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$(realpath "$1"); REL=$2; CORES=$(realpath "$3"); VER=$4; OUT=$(realpath -m "$5")
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -27,8 +28,11 @@ for c in pcsx_rearmed flycast-xtreme; do
     [ "$(od -An -tx1 -j18 -N1 "$CORES/${c}_libretro.so" | tr -d ' ')" = b7 ] || { echo "$c is not an ARM64 build"; exit 1; }
     cp "$CORES/${c}_libretro.so" "$F/usr/lib/libretro/"
 done
-[ "$(od -An -tx1 -j18 -N1 "$CORES/PPSSPP" | tr -d ' ')" = b7 ] || { echo "PPSSPP is not an ARM64 build"; exit 1; }
-install -D -m 755 "$CORES/PPSSPP" "$K/emulators/PPSSPP"; cp "$HERE/threads.sh" "$K/"
+for f in PPSSPP ppsspp-newest/PPSSPP; do
+    [ "$(od -An -tx1 -j18 -N1 "$CORES/$f" | tr -d ' ')" = b7 ] || { echo "$f is not an ARM64 build"; exit 1; }
+    install -D -m 755 "$CORES/$f" "$K/emulators/$f"
+done
+cp -r "$CORES/ppsspp-newest/assets" "$K/emulators/ppsspp-newest/"; cp "$HERE/threads.sh" "$K/"
 cp "$W/m1/es_systems.cfg" "$W/m1/es_features.cfg" "$F/usr/share/emulationstation/"
 cp "$T/$CG/configs/configgen-defaults-a133.yml" "$F/usr/share/knulli/configgen/configgen-defaults-arch.yml"
 cp "$T/package/system/knulli-system/sysconfigs/a133/knulli.conf" "$F/usr/share/knulli/sysconfigs/"
