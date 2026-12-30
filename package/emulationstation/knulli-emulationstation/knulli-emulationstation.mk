@@ -11,7 +11,7 @@ KNULLI_EMULATIONSTATION_LICENSE = MIT
 KNULLI_EMULATIONSTATION_GIT_SUBMODULES = YES
 KNULLI_EMULATIONSTATION_LICENSE = MIT, Apache-2.0
 KNULLI_EMULATIONSTATION_DEPENDENCIES = sdl2 sdl2_mixer vlc libfreeimage freetype alsa-lib
-KNULLI_EMULATIONSTATION_DEPENDENCIES += libcurl rapidjson knulli-es-system host-gettext
+KNULLI_EMULATIONSTATION_DEPENDENCIES += libcurl rapidjson knulli-es-system host-gettext libfribidi
 # install in staging for debugging (gdb)
 KNULLI_EMULATIONSTATION_INSTALL_STAGING = YES
 
