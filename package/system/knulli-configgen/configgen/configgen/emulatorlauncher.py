@@ -93,6 +93,7 @@ def start_rom(args: argparse.Namespace, maxnbplayers: int, rom: str, romConfigur
     if args.core is not None:
         system.config["core"] = args.core
         system.config["core-forced"] = True
+    system.applyCoreDefaults()
     debugDisplay = system.config.copy()
     if "retroachievements.password" in debugDisplay:
         debugDisplay["retroachievements.password"] = "***"
@@ -260,6 +261,9 @@ def start_rom(args: argparse.Namespace, maxnbplayers: int, rom: str, romConfigur
                     system.config.get('retroarch.video_driver'),
                     system.config.get('gfxbackend'),
                 )
+                # PPSSPP defaults to Vulkan when nothing is set
+                if system.config['emulator'] == 'ppsspp' and not system.isOptSet('gfxbackend'):
+                    usesVulkan = True
                 # fbcon=rotate: on the kernel command line is the starting
                 # point, but a single image now serves every device on a SoC
                 # and u-boot fills that in, so a panel whose mount does not

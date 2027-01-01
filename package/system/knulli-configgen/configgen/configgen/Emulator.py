@@ -54,6 +54,7 @@ class Emulator():
         Emulator.updateConfiguration(self.config, systemSettings)
         Emulator.updateConfiguration(self.config, folderSettings)
         Emulator.updateConfiguration(self.config, gameSettings)
+        self.userOptions = {*globalSettings, *systemSettings, *folderSettings, *gameSettings}
         self.updateFromESSettings()
         eslog.debug("uimode: {}".format(self.config['uimode']))
 
@@ -168,6 +169,14 @@ class Emulator():
         if "options" in dict_all:
             Emulator.dict_merge(dict_result, dict_all["options"])
         return dict_result
+
+    # "<core>.<option>" defaults apply to that core only, unless the user set the option
+    def applyCoreDefaults(self):
+        prefix = "{}.".format(self.config["core"])
+        for key in [k for k in self.config if k.startswith(prefix)]:
+            option = key[len(prefix):]
+            if option not in self.userOptions:
+                self.config[option] = self.config[key]
 
     def isOptSet(self, key):
         if key in self.config:

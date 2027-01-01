@@ -19,19 +19,20 @@ flash:
   emulator: lightspark
   core:     lightspark
 atomiswave:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 dreamcast:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 naomi:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 n64:
   emulator: libretro
   core:     parallel_n64
   options:
     parallel-n64-gfxplugin: gln64
+    arq_n64.gfxbackend: vulkan
 n64dd:
   emulator: libretro
   core:     parallel_n64
@@ -43,3 +44,9 @@ cdi:
 3ds:
   emulator: libretro
   core:     azahar
+psp:
+  options:
+    gfxbackend: vulkan
+saturn:
+  options:
+    arq_sat_mode: Fastest

@@ -21,6 +21,7 @@ from ...batoceraPaths import (
 )
 from ...settings.unixSettings import UnixSettings
 from ...utils import videoMode as videoMode
+from ...utils.dualPanel import DUAL_PANEL_BIN, getStackedLayout
 from ..Generator import Generator
 from . import libretroConfig, libretroControllers, libretroRetroarchCustom
 from .libretroPaths import (
@@ -30,6 +31,7 @@ from .libretroPaths import (
     RETROARCH_CUSTOM,
     RETROARCH_SHARE,
 )
+from .libretroPeel3ds import getPeel3dsEnvironment
 
 if TYPE_CHECKING:
     from ...Emulator import Emulator
@@ -409,6 +411,12 @@ class LibretroGenerator(Generator):
             # retroarch need the file be named with .entry at the end to load the state
             # a link would work, but on fat32, we need to copy
             commandArray.extend(["-e", system.config['state_slot']])
+
+        if system.config['core'] == 'peel3ds':
+            commandEnv.update(getPeel3dsEnvironment(system))
+
+        if getStackedLayout(system):
+            commandArray[:0] = [DUAL_PANEL_BIN, '--span']
 
         return Command.Command(array=commandArray, env=commandEnv)
 

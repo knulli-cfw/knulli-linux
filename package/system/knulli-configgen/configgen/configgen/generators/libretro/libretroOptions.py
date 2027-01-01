@@ -9,6 +9,7 @@ from ...batoceraPaths import BIOS, ES_GAMES_METADATA, ROMS, ensure_parents_and_o
 from ...utils import metadata as metadataUtils
 from ...utils.configparser import CaseSensitiveConfigParser
 from .libretroPaths import RETROARCH_CONFIG
+from .libretroPeel3ds import getPeel3dsAccurateMul
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1075,6 +1076,9 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
             f = n3ds_config.open("w")
             f.write("video_driver = \"glcore\"\n")
             f.close()
+
+    if (system.config['core'] == 'peel3ds'):
+        coreSettings.save('citra_shaders_accurate_mul', '"' + getPeel3dsAccurateMul(system) + '"')
 
     # Nintendo 64
     if (system.config['core'] == 'mupen64plus-next'):
@@ -2362,7 +2366,19 @@ def generateCoreSettings(coreSettings: UnixSettings, system: Emulator, rom: Path
         else:
             coreSettings.save('picodrive_ramcart', '"disabled"')
 
+    # Amiga model for the system; auto follows the disk
+    if (system.config['core'] == 'arq_m68k'):
+        arqAmigaModels = {'amiga1200': 'a1200', 'amigacd32': 'cd32', 'amigacdtv': 'cdtv'}
+        coreSettings.save('arq_m68k_model', '"' + arqAmigaModels.get(system.name, 'auto') + '"')
+
     # Sega Saturn
+    if (system.config['core'] == 'arq_sat'):
+        # Emulation mode ("Fastest" is the core's Turbo)
+        if system.isOptSet('arq_sat_mode'):
+            coreSettings.save('arq_sat_mode', '"' + system.config['arq_sat_mode'] + '"')
+        else:
+            coreSettings.save('arq_sat_mode', '"Fast"')
+
     if (system.config['core'] == 'yabasanshiro'):
         # Video Resolution
         if system.isOptSet('resolution_mode'):

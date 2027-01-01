@@ -12,6 +12,12 @@ n64:
 psp:
   options:
     ppsspp.General.InternalScreenRotation: 0 # for people upgrading
+    ppsspp.Graphics.LimitHeavyGames: True # 30 fps for God of War and co
+    ppsspp.Sound.ExtraAudioBuffering: True # crackles with the default buffers
+    ppsspp.Sound.AudioBufferSize: 1024
+3ds:
+  emulator: azahar-rf
+  core:     azahar-rf
 nds:
   emulator: advanced_drastic
   core:     advanced_drastic
@@ -19,14 +25,14 @@ fmtowns:
   emulator: libretro
   core:     mame
 atomiswave:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 dreamcast:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 naomi:
-  emulator: libretro
-  core:     flycastvl
+  emulator: flycast
+  core:     flycast
 flash:
   emulator: lightspark
   core:     lightspark

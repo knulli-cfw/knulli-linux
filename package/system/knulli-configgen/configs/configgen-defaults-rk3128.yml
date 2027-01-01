@@ -29,6 +29,12 @@ megadrive:
 snes:
   emulator: libretro
   core:     snes9x
+nds:
+  emulator: libretro
+  core:     melonds
+saturn:
+  emulator: libretro
+  core:     beetle-saturn
 c64:
   emulator: vice
   core:     x64
