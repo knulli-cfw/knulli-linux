@@ -16,6 +16,7 @@ _GENERATOR_MAP: Final[dict[str, tuple[str, str]]] = {
     'dolphin_triforce': ('dolphin_triforce.dolphinTriforceGenerator', 'DolphinTriforceGenerator'),
     'ppsspp': ('ppsspp.ppssppGenerator', 'PPSSPPGenerator'),
     'azahar-rf': ('azahar.azaharGenerator', 'AzaharRfGenerator'),
+    'armsx2': ('armsx2.armsx2Generator', 'Armsx2Generator'),
     'yabasanshiro': ('yabasanshiro.yabasanshiroGenerator', 'YabasanshiroGenerator'),
     'hypseus-singe': ('hypseus_singe.hypseusSingeGenerator', 'HypseusSingeGenerator'),
     'sdlpop': ('sdlpop.sdlpopGenerator', 'SdlPopGenerator'),

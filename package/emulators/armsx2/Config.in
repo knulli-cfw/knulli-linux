@@ -1,0 +1,29 @@
+config BR2_PACKAGE_ARMSX2
+    bool "armsx2"
+    depends on BR2_aarch64
+    depends on BR2_PACKAGE_BATOCERA_VULKAN
+    depends on BR2_PACKAGE_LLVM_ARCH_SUPPORTS # host-clang
+    select BR2_PACKAGE_DBUS
+    select BR2_PACKAGE_ECM               if BR2_PACKAGE_BATOCERA_WAYLAND
+    select BR2_PACKAGE_FONTCONFIG
+    select BR2_PACKAGE_FREETYPE
+    select BR2_PACKAGE_JPEG
+    select BR2_PACKAGE_LIBCURL
+    select BR2_PACKAGE_LIBPCAP
+    select BR2_PACKAGE_LIBPNG
+    select BR2_PACKAGE_LZ4
+    select BR2_PACKAGE_PLUTOSVG
+    select BR2_PACKAGE_SDL3
+    select BR2_PACKAGE_SDL3_WAYLAND      if BR2_PACKAGE_BATOCERA_WAYLAND
+    select BR2_PACKAGE_SHADERC
+    select BR2_PACKAGE_VULKAN_HEADERS
+    select BR2_PACKAGE_VULKAN_LOADER
+    select BR2_PACKAGE_WEBP
+    select BR2_PACKAGE_WEBP_DEMUX
+    select BR2_PACKAGE_ZLIB
+    select BR2_PACKAGE_ZSTD
+    help
+      ARMSX2, a PCSX2 fork with ARM64 recompilers (PS2).
+      SDL3 frontend, Vulkan only.
+
+      https://github.com/ARMSX2/ARMSX2
