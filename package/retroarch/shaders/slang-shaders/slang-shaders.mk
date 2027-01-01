@@ -29,11 +29,11 @@ define SLANG_SHADERS_BATOCERA_SHADERS_SLANG
 	    cp -f pixel-art-scaling/sharp-bilinear-simple.slangp ./interpolation/ && \
 		cp -f pixel-art-scaling/shaders/sharp-bilinear-simple.slang ./interpolation/shaders/
     cd $(TARGET_DIR)/usr/share/knulli/shaders/ && \
-	    cp -f edge-smoothing/scalehq/2xScaleHQ.slangp ./scalehq/ && \
+	    sed 's|\.\./\.\./interpolation|../interpolation|' edge-smoothing/scalehq/2xScaleHQ.slangp > ./scalehq/2xScaleHQ.slangp && \
 		cp -f ./edge-smoothing/scalehq/shaders/2xScaleHQ.slang ./scalehq/shaders/
 endef
 
-ifeq ($(BR2_PACKAGE_BATOCERA_SHADERS),y)
+ifeq ($(BR2_PACKAGE_KNULLI_SHADERS),y)
     SLANG_SHADERS_POST_INSTALL_TARGET_HOOKS = SLANG_SHADERS_BATOCERA_SHADERS_SLANG
 endif
 
