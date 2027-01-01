@@ -261,6 +261,14 @@ if ! grep -q "^OS_NAME=" "$OS_RELEASE_PATH"; then
     # If OS_NAME is not found, append it
     echo "OS_NAME=\"knulli\"" >> "$OS_RELEASE_PATH"
 fi
+# knulli-system only writes the version when it is rebuilt: stamp every image
+VERSION_FILE="${TARGET_DIR}/usr/share/knulli/knulli.version"
+VERSION_NAME=$(cut -d' ' -f1 "${VERSION_FILE}")
+case "${VERSION_NAME}" in
+    *dev*-*) VERSION_NAME="${VERSION_NAME%-*}-$(git -C "${BR2_EXTERNAL_KNULLI_PATH}" rev-parse --short HEAD)" || exit 1 ;;
+esac
+echo "${VERSION_NAME} $(date "+%Y/%m/%d %H:%M")" > "${VERSION_FILE}" || exit 1
+
 SUFFIXVERSION=$(cat "${TARGET_DIR}/usr/share/knulli/knulli.version" | sed -e s+'^\([0-9\.]*\).*$'+'\1'+) # xx.yy version
 SUFFIXDATE=$(date +%Y%m%d)
 
