@@ -60,6 +60,7 @@ class KnulliUpgrader:
         self.boot = Path("/boot")
         self.cores_mount = "/usr/lib/libretro"   # S07mount-cores mountpoint
         self.mounts_file = "/proc/mounts"
+        self.share_mounted = None
         self.living_sig = self.boot / "boot/firmware.sig"
         self.update_dir = Path("/userdata/system/upgrade")
         self.update_server = "https://updates.knulli.org"
@@ -263,11 +264,16 @@ class KnulliUpgrader:
 
                 # Get expected output size from rootfs_update info
                 expected_size = rootfs_update.get("size", 0)
-                output_file = "/boot/boot/knulli.update"
+                staged, reason = self.plan_staging(
+                    expected_size or os.path.getsize("/boot/boot/knulli") + self.SPACE_MARGIN)
+                if staged is None:
+                    print(f"ERROR: {reason}")
+                    return False
+                output_file = str(staged)
 
                 # Start xdelta3 process without capturing output so GUI can see progress
                 process = subprocess.Popen([
-                    "xdelta3", "-d", "-s", "/boot/boot/knulli",
+                    "xdelta3", "-d", "-f", "-s", "/boot/boot/knulli",
                     str(patch_file), output_file
                 ])
 
@@ -294,7 +300,9 @@ class KnulliUpgrader:
 
                 if process.returncode != 0:
                     print(f"ERROR: Failed to apply patch (exit code: {process.returncode})")
+                    staged.unlink(missing_ok=True)
                     return False
+                self.commit_staging(staged)
 
                 # Clean up patch file
                 patch_file.unlink()
@@ -313,14 +321,23 @@ class KnulliUpgrader:
                     print("ERROR: Rootfs checksum verification failed")
                     return False
 
-                # Copy to final location
-                shutil.copy2(rootfs_file, "/boot/boot/knulli.update")
+                staged, reason = self.plan_staging(os.path.getsize(rootfs_file))
+                if staged is None:
+                    print(f"ERROR: {reason}")
+                    return False
+                try:
+                    shutil.copyfile(rootfs_file, staged)
+                except OSError:
+                    staged.unlink(missing_ok=True)
+                    raise
+                self.commit_staging(staged)
                 rootfs_file.unlink()
 
             print("Rootfs update applied successfully")
             return True
 
         finally:
+            self.close_share()
             # Always remount /boot as read-only
             subprocess.run(["mount", "-o", "ro,remount", "/boot"], check=False)
 
@@ -469,8 +486,9 @@ class KnulliUpgrader:
     # OTA flow.  The archive is a *_boot.tar.gz FAT snapshot (top-level FAT
     # paths + install/ raw sources + boot/knulli.update, the staged full
     # rootfs).  Applying it = md5-gated raw writes + FAT content
-    # replacement; the initramfs swaps boot/knulli.update -> boot/knulli at
-    # the next boot, so the running rootfs is never touched.
+    # replacement; the initramfs swaps boot/knulli.update (or the copy on the
+    # share partition, when /boot has no room for two) -> boot/knulli at the
+    # next boot, so the running rootfs is never touched.
     #
     # Output protocol (knulli-installui parses the same lines it reads from
     # the installer):
@@ -483,6 +501,9 @@ class KnulliUpgrader:
 
     UPDATE_MEMBER = "boot/knulli.update"             # initramfs swaps at reboot
     SIG_MEMBER = "boot/firmware.sig"                 # version record — LAST
+    EXTLINUX_MEMBER = "extlinux/extlinux.conf"
+    SHARE_STAGED = ".knulli.update"                  # read by the initramfs
+    SPACE_MARGIN = 32 * 1024 * 1024
     SKIP_MEMBERS = ("knulli-boot.conf", "config.txt")  # user settings
 
     def up_phase(self, name):
@@ -520,6 +541,97 @@ class KnulliUpgrader:
             if mnt == str(self.boot):
                 return re.sub(r"p?[0-9]+$", "", dev)
         return None
+
+    def share_partition(self):
+        """The share partition next to /boot: same disk, partition 2 (as in
+        the initramfs)."""
+        for dev, mnt in self._mounts():
+            if mnt == str(self.boot) and dev.endswith("1"):
+                return dev[:-1] + "2"
+        return None
+
+    def open_share(self):
+        """Mountpoint of the ext4 share partition, mounted here if needed
+        (None when there is none: the initramfs only reads ext4)."""
+        dev = self.share_partition()
+        if not dev:
+            return None
+        try:
+            with open(self.mounts_file) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 3 and parts[0] == dev:
+                        return Path(parts[1]) if parts[2] == "ext4" else None
+        except OSError:
+            return None
+        mnt = Path(tempfile.mkdtemp(prefix="knulli-share-"))
+        rc = subprocess.run(["mount", "-t", "ext4", "-o", "noatime",
+                             dev, str(mnt)], capture_output=True, text=True)
+        if rc.returncode != 0:
+            mnt.rmdir()
+            return None
+        self.share_mounted = mnt
+        return mnt
+
+    def close_share(self):
+        if self.share_mounted:
+            subprocess.run(["umount", str(self.share_mounted)], check=False)
+            try:
+                self.share_mounted.rmdir()
+            except OSError:
+                pass
+            self.share_mounted = None
+
+    @staticmethod
+    def _size(path):
+        try:
+            return os.stat(path).st_size
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _free(path):
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize
+
+    def plan_staging(self, size, grow=0):
+        """Where the new rootfs fits: next to the current one on /boot, or on
+        the share partition.  `grow` is what the other files add to /boot.
+        Returns (path, None) or (None, reason)."""
+        bdir = self.boot / "boot"
+        room = (self._free(bdir) - grow - self.SPACE_MARGIN +
+                self._size(bdir / "knulli.update.part"))
+        if room >= size:
+            return bdir / "knulli.update.part", None
+        if room < 0:
+            return None, (f"boot partition too small: "
+                          f"{-room // 1000000 + 1} MB missing")
+        share = self.open_share()
+        if share is None:
+            return None, (f"boot partition too small: "
+                          f"{(size - room) // 1000000 + 1} MB missing")
+        staged = share / self.SHARE_STAGED
+        missing = (size + self.SPACE_MARGIN - self._free(share) -
+                   self._size(staged))
+        if missing > 0:
+            return None, (f"not enough space: free up "
+                          f"{missing // 1000000 + 1} MB of games or saves")
+        return staged, None
+
+    def commit_staging(self, path):
+        """Hand a completely written rootfs to the initramfs (/boot is rw)."""
+        bdir = self.boot / "boot"
+        marker = bdir / "knulli.staged"
+        os.sync()
+        if path.parent == bdir:
+            marker.unlink(missing_ok=True)
+            os.replace(path, bdir / "knulli.update")
+        else:
+            (bdir / "knulli.update").unlink(missing_ok=True)
+            part = bdir / "knulli.staged.part"
+            part.write_text(f"{path.stat().st_size}\n")
+            os.replace(part, marker)
+        os.sync()
 
     def _region_md5(self, dev, lba, sectors):
         """md5 of `sectors` 512-byte sectors at LBA `lba` (None on error)."""
@@ -651,7 +763,8 @@ class KnulliUpgrader:
             return 1
 
         tmpdir = Path(tempfile.mkdtemp(prefix="knulli-upgrade-"))
-        upd_part = self.boot / "boot" / "knulli.update.part"
+        staged = None
+        committed = False
         try:
             with tf:
                 # getmembers() decompresses the whole archive to enumerate
@@ -703,6 +816,27 @@ class KnulliUpgrader:
                     print("NOTE: --force given — applying regardless of the "
                           "version comparison")
                 self.up_progress(8, "version check done")
+
+                # ---- space, before anything is written ----------------
+                self.up_phase("Checking free space")
+                files = [(m, n) for n, m in by_name.items()
+                         if n not in self.SKIP_MEMBERS and
+                         n != self.SIG_MEMBER and
+                         not n.startswith("install/")]
+                if not files:
+                    self.up_fail("archive carries no files to extract")
+                    return 1
+                upd_m = by_name.get(self.UPDATE_MEMBER)
+                grow = sum(max(0, m.size - self._size(self.boot / n))
+                           for m, n in files if n != self.UPDATE_MEMBER)
+                staged, reason = self.plan_staging(
+                    upd_m.size if upd_m else 0, grow)
+                if staged is None:
+                    self.up_fail(reason)
+                    return 1
+                self.up_pass("enough free space"
+                             if staged.parent == self.boot / "boot" else
+                             "enough free space on the share partition")
 
                 # ---- raw areas (md5-gated) ----------------------------
                 self.up_phase("Updating boot areas")
@@ -806,61 +940,64 @@ class KnulliUpgrader:
                 # part of the update)
                 self.up_progress(30, "extracting update archive...")
 
+                internal = (self.boot / "install-done").exists()
                 try:
-                    extract_members = []
-                    total = 0
-                    sig_content = None
-                    for m in members:
-                        name = posixpath.normpath(m.name)
-                        if name in self.SKIP_MEMBERS:
-                            continue
-                        if name.startswith("install/"):
-                            # the installer's own staging (boot0, boot package,
-                            # auto/declined markers) is consumed from the tar
-                            # for the raw writes above — it must NOT land on
-                            # the target FAT: an `auto` marker there would make
-                            # a later eMMC-booted session offer an install
-                            # (against the boot media) on any boot where
-                            # install-done is missing.
-                            continue
-                        if name == self.SIG_MEMBER:
-                            with tf.extractfile(m) as sf:
-                                sig_content = sf.read()
-                            continue
-                        extract_members.append((m, name))
-                        total += m.size
-                    if total <= 0:
-                        self.up_fail("archive carries no files to extract")
-                        return 1
+                    # rootfs first: most likely to fail, and nothing of the
+                    # running version is touched yet.  extlinux.conf last.
+                    order = {self.UPDATE_MEMBER: 0, self.EXTLINUX_MEMBER: 2}
+                    files.sort(key=lambda f: (order.get(f[1], 1),
+                                              f[0].offset))
+                    total = max(1, sum(m.size for m, _ in files))
+                    with tf.extractfile(sig_m) as sf:
+                        sig_content = sf.read()
 
                     done, last_pct = 0, -1
-                    for m, name in extract_members:
-                        is_update = name == self.UPDATE_MEMBER
-                        # knulli.update goes to a staging name first and is
-                        # renamed into place only after the full write —
-                        # initramfs swaps ANY knulli.update it finds, so a
-                        # torn write here could brick the next boot.
-                        dest = upd_part if is_update else self.boot / name
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        with tf.extractfile(m) as sf, open(dest, "wb") as out:
-                            while True:
-                                buf = sf.read(8 * 1024 * 1024)
-                                if not buf:
-                                    break
-                                out.write(buf)
-                                done += len(buf)
-                                pct = 30 + min(55, int(done * 55 / total))
-                                if pct != last_pct:
-                                    last_pct = pct
-                                    self.up_progress(pct, f"extracting {name}")
-                        if is_update:
-                            if dest.stat().st_size != m.size:
-                                raise IOError(
-                                    f"{name} staged size "
-                                    f"{dest.stat().st_size} != {m.size}")
-                            os.replace(dest, self.boot / "boot" / "knulli.update")
-                            self.up_pass("rootfs staged (knulli.update) — "
-                                         "swapped at next boot")
+                    for m, name in files:
+                        final = self.boot / name
+                        if name == self.UPDATE_MEMBER:
+                            dest = staged
+                        else:
+                            final.parent.mkdir(parents=True, exist_ok=True)
+                            dest = final.with_name(final.name + ".part")
+                            dest.unlink(missing_ok=True)
+                            # no room for both copies: overwrite
+                            if self._free(self.boot) < m.size + self.SPACE_MARGIN // 2:
+                                dest = final
+                        try:
+                            with tf.extractfile(m) as sf, open(dest, "wb") as out:
+                                while True:
+                                    buf = sf.read(8 * 1024 * 1024)
+                                    if not buf:
+                                        break
+                                    # internal installs boot via KNULLIINT
+                                    if internal and name == self.EXTLINUX_MEMBER:
+                                        buf = buf.replace(b"label=KNULLI ",
+                                                          b"label=KNULLIINT ")
+                                        if b"label=KNULLIINT" not in buf:
+                                            raise IOError("extlinux label rewrite failed")
+                                    out.write(buf)
+                                    done += len(buf)
+                                    pct = 30 + min(55, int(done * 55 / total))
+                                    if pct != last_pct:
+                                        last_pct = pct
+                                        self.up_progress(pct, f"extracting {name}")
+                                out.flush()
+                                os.fsync(out.fileno())
+                            if name == self.UPDATE_MEMBER:
+                                if self._size(dest) != m.size:
+                                    raise IOError(f"{name} staged size "
+                                                  f"{self._size(dest)} != {m.size}")
+                            elif dest != final:
+                                os.replace(dest, final)
+                        except Exception:
+                            if dest not in (final, staged):
+                                dest.unlink(missing_ok=True)
+                            raise
+
+                    if upd_m is not None:
+                        self.commit_staging(staged)
+                        self.up_pass("rootfs staged — swapped at next boot")
+                    committed = True
 
                     # Commit the version record LAST: a run that failed
                     # above leaves the old sig in place, so re-running the
@@ -869,29 +1006,12 @@ class KnulliUpgrader:
                         f.write(sig_content)
                     self.up_pass(f"version record updated: {arc_ver}")
 
-                    # Internal installs boot via label=KNULLIINT: re-apply
-                    # the installer's extlinux rewrite (the archive carries
-                    # the card's label=KNULLI).  On failure the staged
-                    # knulli.update is removed so the next boot keeps the
-                    # old, working rootfs.
-                    elf = self.boot / "extlinux/extlinux.conf"
-                    if (self.boot / "install-done").exists() and elf.exists():
-                        text = elf.read_text()
-                        new = text.replace("label=KNULLI ", "label=KNULLIINT ")
-                        if new != text:
-                            elf.write_text(new)
-                        if "label=KNULLIINT" in new and "label=KNULLI " not in new:
-                            self.up_pass("extlinux root label rewritten "
-                                         "to KNULLIINT")
-                        else:
-                            (self.boot / "boot" / "knulli.update").unlink(
-                                missing_ok=True)
-                            self.up_fail("extlinux label rewrite failed — "
-                                         "staging reverted")
-                            return 1
-
                     self.up_progress(90, "finalize")
                     os.sync()
+                    self.up_progress(97, "synced")
+                finally:
+                    if not committed:
+                        staged.unlink(missing_ok=True)
                     if cores_was_mounted:
                         rc = subprocess.run(
                             ["mount", "-o", "ro",
@@ -902,19 +1022,13 @@ class KnulliUpgrader:
                             print(f"WARNING: cores remount failed "
                                   f"({rc.stderr.strip()}) — cores will be "
                                   "back after reboot")
-                    self.up_progress(97, "synced")
-                finally:
                     subprocess.run(["mount", "-o", "ro,remount",
                                     str(self.boot)], check=False)
-                    try:
-                        if upd_part.exists():
-                            upd_part.unlink()
-                    except OSError:
-                        pass
         except Exception as e:
             self.up_fail(f"update failed: {e}")
             return 1
         finally:
+            self.close_share()
             shutil.rmtree(tmpdir, ignore_errors=True)
 
         # Consume the archive BEFORE returning (the UI's completion screen —
