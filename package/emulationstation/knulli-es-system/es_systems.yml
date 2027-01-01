@@ -135,6 +135,7 @@ amiga500:
       puae:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE] }
       puae2021: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE2021] }
       uae4arm:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_UAE4ARM] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [uae, dms, dmz, adz, exe, raw, scp] }
   comment_en:  |
     For more info: https://wiki.batocera.org/systems:amiga500
   comment_fr:  |
@@ -164,6 +165,7 @@ amiga1200:
       puae:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE] }
       puae2021: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE2021] }
       uae4arm:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_UAE4ARM] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [uae, dms, dmz, adz, exe, raw, scp] }
   comment_en:  |
     For more info: https://wiki.batocera.org/systems:amiga500
   comment_fr:  |
@@ -188,6 +190,7 @@ amigacd32:
       puae:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE] }
       puae2021: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE2021] }
       uae4arm:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_UAE4ARM] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [bin] }
 
 amigacdtv:
   name:       Amiga CDTV
@@ -206,6 +209,7 @@ amigacdtv:
       puae:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE] }
       puae2021: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PUAE2021] }
       uae4arm:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_UAE4ARM] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [bin] }
 
 nes:
   name:       Nintendo Entertainment System
@@ -401,6 +405,7 @@ nds:
       desmume:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_DESMUME] }
       melonds:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MELONDS] }
       melondsds:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MELONDS_DS] }
+      arq_nds: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_NDS], incompatible_extensions: [bin] }
     advanced_drastic:
       advanced_drastic: { requireAnyOf: [BR2_PACKAGE_ADVANCED_DRASTIC], incompatible_extensions: [7z] }
     dsperate:
@@ -428,6 +433,7 @@ virtualboy:
   emulators:
     libretro:
       vb: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_VB] }
+      arq_vb: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_VB] }
 
 lcdgames:
   name:       LCD Games
@@ -467,6 +473,7 @@ dreamcast:
       flycast:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST] }
       flycastvl:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCASTVL] }
       flycast-xtreme: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST_XTREME] }
+      arq_dc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_DC] }
     flycast:
       flycast:        { requireAnyOf: [BR2_PACKAGE_FLYCAST]          }
     redream:
@@ -490,6 +497,7 @@ naomi:
       flycast:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST]  }
       flycastvl:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCASTVL] }
       flycast-xtreme:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST_XTREME] }
+      arq_dc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_DC], incompatible_extensions: [lst, bin, dat, 7z] }
     flycast:
       flycast:  { requireAnyOf: [BR2_PACKAGE_FLYCAST]           }
 
@@ -505,6 +513,7 @@ atomiswave:
       flycast:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST] }
       flycastvl:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCASTVL] }
       flycast-xtreme:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST_XTREME] }
+      arq_dc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_DC], incompatible_extensions: [lst, bin, dat, 7z] }
     flycast:
       flycast: { requireAnyOf: [BR2_PACKAGE_FLYCAST]          }
 
@@ -751,6 +760,7 @@ pcengine:
     libretro:
       pce:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PCE] }
       pce_fast: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PCE_FAST] }
+      arq_pce: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCE], incompatible_extensions: [bin] }
 
 pcenginecd:
   name:       PC Engine CD
@@ -763,6 +773,7 @@ pcenginecd:
     libretro:
       pce:      { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PCE] }
       pce_fast: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PCE_FAST] }
+      arq_pce: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCE], incompatible_extensions: [img] }
 
 supergrafx:
   name:       Supergrafx
@@ -773,6 +784,7 @@ supergrafx:
   emulators:
     libretro:
       mednafen_supergrafx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_SUPERGRAFX] }
+      arq_pce: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCE] }
 
 pcfx:
   name:       PC-FX
@@ -783,6 +795,7 @@ pcfx:
   emulators:
     libretro:
       pcfx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_PCFX] }
+      arq_pce: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCE], incompatible_extensions: [toc] }
 
 scummvm:
   name:       ScummVM
@@ -1253,6 +1266,7 @@ ngp:
   emulators:
     libretro:
       mednafen_ngp: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_NGP] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
 
 ngpc:
   name:       Neo-Geo Pocket Color
@@ -1263,6 +1277,7 @@ ngpc:
   emulators:
     libretro:
       mednafen_ngp: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_NGP] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
 
 wswan:
   name:       WonderSwan
@@ -1275,6 +1290,7 @@ wswan:
   emulators:
     libretro:
       mednafen_wswan: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_WSWAN] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
 
 wswanc:
   name:       WonderSwan Color
@@ -1287,6 +1303,7 @@ wswanc:
   emulators:
     libretro:
       mednafen_wswan: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BEETLE_WSWAN] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
 
 prboom:
   name:       PrBoom
@@ -1481,6 +1498,7 @@ channelf:
   emulators:
     libretro:
       freechaf: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FREECHAF] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
 
 cannonball:
   name:       Cannonball
@@ -1535,6 +1553,7 @@ vectrex:
   emulators:
     libretro:
       vecx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_VECX] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -1614,6 +1633,7 @@ atarist:
     libretro:
       hatarib: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_HATARIB] }
       hatari: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_HATARI], incompatible_extensions: [ hd, gemdos ] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [stx, hd, gemdos, dim] }
   comment_en: |
     To enable GEMDOS support,
     Create a directory within the roms folder that has a .gemdos extension.
@@ -1631,6 +1651,7 @@ amstradcpc:
   emulators:
     libretro:
       cap32: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_CAP32] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [voc] }
   comment_en: |
     To enable gamepad support, go in RetroArch menu with "Hotkey + B", then switch this option:
     "Quick Menu/Core Input Options/User 1 Device type: Retropad" with "Amstrad Joystick"
@@ -1667,6 +1688,7 @@ msx1:
     libretro:
       bluemsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BLUEMSX], incompatible_extensions: [ogv, openmsx] }
       fmsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FMSX], incompatible_extensions: [ogv, openmsx] }
+      arq_msx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MSX], incompatible_extensions: [ogv, openmsx] }
     openmsx:
       openmsx: { requireAnyOf: [BR2_PACKAGE_OPENMSX], incompatible_extensions: [m3u] }
   comment_en: |
@@ -1766,6 +1788,7 @@ msx2:
     libretro:
       bluemsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BLUEMSX], incompatible_extensions: [openmsx] }
       fmsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FMSX], incompatible_extensions: [openmsx] }
+      arq_msx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MSX], incompatible_extensions: [ogv, openmsx] }
     openmsx:
       openmsx: { requireAnyOf: [BR2_PACKAGE_OPENMSX], incompatible_extensions: [m3u] }
   comment_en: |
@@ -1864,6 +1887,7 @@ msx2+:
     libretro:
       bluemsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BLUEMSX], incompatible_extensions: [openmsx] }
       fmsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FMSX], incompatible_extensions: [openmsx] }
+      arq_msx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MSX], incompatible_extensions: [openmsx] }
     openmsx:
       openmsx: { requireAnyOf: [BR2_PACKAGE_OPENMSX], incompatible_extensions: [m3u] }
   comment_en: |
@@ -1961,6 +1985,7 @@ msxturbor:
   emulators:
     libretro:
       bluemsx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_BLUEMSX], incompatible_extensions: [openmsx] }
+      arq_msx: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MSX], incompatible_extensions: [openmsx] }
     openmsx:
       openmsx: { requireAnyOf: [BR2_PACKAGE_OPENMSX] }
 
@@ -2050,6 +2075,7 @@ o2em:
   emulators:
     libretro:
       o2em: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_O2EM] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
 
 videopacplus:
   name:       Videopac+ G7400
@@ -2062,6 +2088,7 @@ videopacplus:
   emulators:
     libretro:
       o2em: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_O2EM] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
 
 zx81:
   name:       ZX81
@@ -2072,6 +2099,7 @@ zx81:
   emulators:
     libretro:
       '81': { requireAnyOf: [BR2_PACKAGE_LIBRETRO_81] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80] }
   comment_en: |
     To enable your gamepad support, go in retroarch menu with "Hotkey+B", then switch this option:
     "Settings/Input/Input User 1 Binds/User 1 Device type: Retropad" with "Cursor Joystick"
@@ -2108,6 +2136,7 @@ zxspectrum:
   emulators:
     libretro:
       fuse: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FUSE] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [rzx] }
   comment_en: |
     ## Input Devices ##
 
@@ -2185,6 +2214,7 @@ apple2:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
       applewin: { requireAnyOf: [BR2_PACKAGE_APPLEWIN] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS], incompatible_extensions: [mfi, dfi, rti, edd, wav, chd, hdv] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
     gsplus:
@@ -2221,6 +2251,7 @@ jaguar:
   emulators:
     libretro:
       virtualjaguar: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_VIRTUALJAGUAR], incompatible_extensions: [zip, 7z] }
+      arq_jag: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_JAG] }
     bigpemu:
       bigpemu: { requireAnyOf: [BR2_PACKAGE_BIGPEMU] }
 
@@ -2236,6 +2267,7 @@ jaguarcd:
   emulators:
     libretro:
       virtualjaguar: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_VIRTUALJAGUAR] }
+      arq_jag: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_JAG], incompatible_extensions: [cdi, bigpimg] }
     bigpemu:
       bigpemu: { requireAnyOf: [BR2_PACKAGE_BIGPEMU] }
 
@@ -2340,6 +2372,8 @@ ps2:
       play: { requireAnyOf: [BR2_PACKAGE_PLAY], incompatible_extensions: [m3u] }
     aethersx2:
       aethersx2: { requireAnyOf: [BR2_PACKAGE_AETHERSX2], incompatible_extensions: [m3u] }
+    armsx2:
+      armsx2: { requireAnyOf: [BR2_PACKAGE_ARMSX2], incompatible_extensions: [m3u] }
   comment_en: |
     For more info: https://wiki.batocera.org/systems:ps2
   comment_fr: |
@@ -2396,6 +2430,7 @@ intellivision:
   emulators:
     libretro:
       freeintv: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FREEINTV] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
 
 x68000:
   name:       Sharp X68000
@@ -2406,6 +2441,7 @@ x68000:
   emulators:
     libretro:
       px68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PX68K] }
+      arq_m68k: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_M68K], incompatible_extensions: [img, 88d, dup, cmd] }
 
 x1:
   name:       Sharp X1
@@ -2416,6 +2452,7 @@ x1:
   emulators:
     libretro:
       x1: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_XMIL] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [dx1, 2hd, tfd, 88d, hdm, xdf, dup, cmd] }
 
 3ds:
   name: 3DS
@@ -2487,6 +2524,7 @@ pokemini:
   emulators:
     libretro:
       pokemini: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_POKEMINI] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
 
 gx4000:
   name:       GX4000
@@ -2497,6 +2535,7 @@ gx4000:
   emulators:
     libretro:
       cap32: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_CAP32] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80] }
 
 daphne:
   name: Daphne
@@ -2638,6 +2677,7 @@ pc88:
   emulators:
     libretro:
       quasi88:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_PC88] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [u88] }
 
 pc98:
   name:       PC-9800
@@ -3007,6 +3047,8 @@ model3:
   extensions: [zip]
   platform: model3, arcade
   emulators:
+    libretro:
+      arq_mdl: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MDL] }
     supermodel:
       supermodel:        { requireAnyOf: [BR2_PACKAGE_SUPERMODEL] }
       supermodel-legacy: { requireAnyOf: [BR2_PACKAGE_SUPERMODEL_LEGACY] }
@@ -3235,6 +3277,7 @@ supervision:
   emulators:
     libretro:
       potator: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_WATARA] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS] }
 
 gong:
   name:       Pong
@@ -3334,6 +3377,8 @@ model2:
   extensions: [zip]
   platform: model2, arcade
   emulators:
+    libretro:
+      arq_mdl: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MDL] }
     model2emu:
       model2emu: { requireAnyOf: [BR2_PACKAGE_MODEL2EMU] }
   comment_en: |
@@ -3466,6 +3511,7 @@ scv:
   emulators:
     libretro:
       emuscv: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_EMUSCV] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
 
 apple2gs:
   name:      Apple IIGS
@@ -3476,6 +3522,7 @@ apple2gs:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS], incompatible_extensions: [mfi, dfi, rti, edd, hfe, mfm, td0, imd, d77, d88, 1dd, cqm, cqui, ima, img, ufi, 360, ipf, dc42] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
     gsplus:
@@ -3526,6 +3573,7 @@ advision:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3542,6 +3590,7 @@ plugnplay:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_plug: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PLUG] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -3567,6 +3616,7 @@ pv1000:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -3579,6 +3629,7 @@ pc80:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [d77, 1dd] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3611,6 +3662,7 @@ gamate:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3628,6 +3680,7 @@ crvision:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3726,6 +3779,7 @@ gamecom:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT], incompatible_extensions: [bin] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3815,6 +3869,7 @@ electron:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS], incompatible_extensions: [wav, csw, mfi, dfi, hfe, mfm, td0, imd, d77, d88, 1dd, cqm, cqi, bbc, img, ads] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3852,6 +3907,7 @@ bbc:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_mos: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_MOS], incompatible_extensions: [mfi, dfi, hfe, mfm, td0, imd, d77, d88, 1dd, cqm, cqi, ima, img, ufi, 360, ipf, bbc, ads, wav, tap] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3906,6 +3962,7 @@ arcadia:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -3930,6 +3987,7 @@ gmaster:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_pckt: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_PCKT] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -3947,6 +4005,7 @@ astrocde:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
   comment_en: |
@@ -4123,6 +4182,7 @@ vc4000:
   emulators:
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_clsc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_CLSC] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -4225,6 +4285,7 @@ j2me:
     libretro:
       squirreljme:  { requireAnyOf: [BR2_PACKAGE_LIBRETRO_SQUIRRELJME] }
       freej2me:     { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FREEJ2ME] }
+      arq_j2me: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_J2ME] }
 
 zc210:
   name:       Zelda Classic
@@ -4335,6 +4396,7 @@ samcoupe:
       samcoupe:  { requireAnyOf: [BR2_PACKAGE_SIMCOUPE] }
     libretro:
       mame: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_MAME] }
+      arq_z80: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_Z80], incompatible_extensions: [cpm, sad, sdf, td0, sbt] }
     mame:
       mame: { requireAnyOf: [BR2_PACKAGE_MAME] }
 
@@ -4450,6 +4512,7 @@ naomi2:
     libretro:
       flycast: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST] }
       flycast-xtreme:    { requireAnyOf: [BR2_PACKAGE_LIBRETRO_FLYCAST_XTREME] }
+      arq_dc: { requireAnyOf: [BR2_PACKAGE_LIBRETRO_ARQ_DC], incompatible_extensions: [7z] }
     flycast:
       flycast: { requireAnyOf: [BR2_PACKAGE_FLYCAST]          }
   comment_en: |
