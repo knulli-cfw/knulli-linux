@@ -103,6 +103,14 @@ SDLJoyAxisMap = {
     "5" : JOYSTICK_AXIS_RTRIGGER
 }
 
+# PPSSPP gets the sticks from SDL's gamepad API, already in this order and direction
+stickAxisMap = {
+    'joystick1left' : JOYSTICK_AXIS_X,
+    'joystick1up' :   JOYSTICK_AXIS_Y,
+    'joystick2left' : JOYSTICK_AXIS_Z,
+    'joystick2up' :   JOYSTICK_AXIS_RZ
+}
+
 ppssppMapping =  { 'a' :             {'button': 'Circle'},
                    'b' :             {'button': 'Cross'},
                    'x' :             {'button': 'Triangle'},
@@ -156,9 +164,12 @@ def generateControllerConfig(controller: Controller):
 
         elif input.type == 'axis':
             # Get the axis code
-            nkAxisId = SDLJoyAxisMap[input.id]
+            if input.name in stickAxisMap:
+                nkAxisId, direction = stickAxisMap[input.name], -1
+            else:
+                nkAxisId, direction = SDLJoyAxisMap[input.id], int(input.value)
             # Apply the magic axis formula
-            pspcode = axisToCode(nkAxisId, int(input.value))
+            pspcode = axisToCode(nkAxisId, direction)
             val = f"{DEVICE_ID_PAD_0 + padnum}-{pspcode}"
             val = optionValue(Config, section, var, val)
             eslog.debug(f"Adding {var} to {val}")
@@ -176,7 +187,7 @@ def generateControllerConfig(controller: Controller):
             elif input.name == 'joystick2left':
                 var = ppssppMapping['joystick2right'][input.type]
 
-            pspcode = axisToCode(nkAxisId, -int(input.value))
+            pspcode = axisToCode(nkAxisId, -direction)
             val = f"{DEVICE_ID_PAD_0 + padnum}-{pspcode}"
             val = optionValue(Config, section, var, val)
             Config.set(section, var, val)

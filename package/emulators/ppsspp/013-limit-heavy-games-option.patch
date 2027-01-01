@@ -1,0 +1,43 @@
+From: acmeplus
+Date: 2026-12-28
+Subject: [PATCH] only limit heavy games to 30 fps when LimitHeavyGames is set
+
+The build is shared with boards that run them at 60.
+---
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index 7f7e6db..642977f 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -987,6 +987,7 @@ static constexpr ConfigSetting graphicsSettings[] = {
+ 	ConfigSetting("VendorBugChecksEnabled", SETTING(g_Config, bVendorBugChecksEnabled), true, CfgFlag::DONT_SAVE)
+ 		.Label(I18NCat::DEVELOPER, "Enable driver bug workarounds"),
+ 	ConfigSetting("GeThread", SETTING(g_Config, bGeThread), true, CfgFlag::PER_GAME),
++	ConfigSetting("LimitHeavyGames", SETTING(g_Config, bLimitHeavyGames), false, CfgFlag::PER_GAME),
+ 	ConfigSetting("SkipBufferEffects", SETTING(g_Config, bSkipBufferEffects), false, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::GRAPHICS, "Skip Buffer Effects").OnChanged(&OnSkipBufferEffectsChanged),
+ 	ConfigSetting("DepthRasterMode", SETTING(g_Config, iDepthRasterMode), &DefaultDepthRaster, CfgFlag::PER_GAME | CfgFlag::REPORT)
+diff --git a/Core/Config.h b/Core/Config.h
+index 2e74e53..b78b925 100644
+--- a/Core/Config.h
++++ b/Core/Config.h
+@@ -344,6 +344,7 @@ struct Config : public ConfigBlock {
+ 	// Speedhacks (more will be moved here):
+ 	bool bSkipBufferEffects;
+ 	bool bGeThread;  // Run display lists on their own thread. Vulkan only.
++	bool bLimitHeavyGames;  // 30 fps for the games in compat.ini's LimitFlipsTo30, for slow devices.
+ 	int iDepthRasterMode;
+ 
+ 	int iTexFiltering; // 1 = auto , 2 = nearest , 3 = linear , 4 = auto max quality
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index c351b31..060f5a8 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -1258,7 +1258,7 @@ static bool LimitFlipsTo30() {
+ 	switch ((FrameRateLimit30)g_Config.iLimitFrameRateTo30) {
+ 	case FrameRateLimit30::ALWAYS: return true;
+ 	case FrameRateLimit30::OFF: return false;
+-	default: return flags.LimitFlipsTo30;
++	default: return flags.LimitFlipsTo30 && g_Config.bLimitHeavyGames;
+ 	}
+ }
+ 

@@ -1,0 +1,3675 @@
+From: jokubasver
+Date: 2026-12-24
+Subject: [PATCH] speed changes for the RK3326: GE thread, JIT, vertex and sound code, PPSSPP_PROFILE
+
+From patch/ppsspp.patch in https://github.com/lcdyk0517/3326_cores_builds (931f88b), as split out in
+https://github.com/Ganimoth/ppsspp (83b8857). Left out: ArkOS paths, the audio change for second instances.
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2ee56b9..dd787b2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1167,6 +1167,20 @@ endif()
+ add_subdirectory(GPU)
+ add_subdirectory(Core)
+ 
++# Clang profile (from llvm-profdata) and LTO, for the emulator itself. Not for ext/: glslang fails to parse its own
++# built-ins when it's built with the profile (the ShaderGenerators test catches it).
++set(PPSSPP_PROFILE "" CACHE FILEPATH "Clang profile to optimize for, also enables ThinLTO")
++if(PPSSPP_PROFILE)
++	foreach(_target Common GPU Core)
++		target_compile_options(${_target} PRIVATE
++			$<$<COMPILE_LANGUAGE:CXX>:-flto=thin>
++			$<$<COMPILE_LANGUAGE:CXX>:-fprofile-instr-use=${PPSSPP_PROFILE}>
++			$<$<COMPILE_LANGUAGE:CXX>:-Wno-profile-instr-out-of-date>
++			$<$<COMPILE_LANGUAGE:CXX>:-Wno-profile-instr-unprofiled>)
++	endforeach()
++	add_link_options(-flto=thin)
++endif()
++
+ if(ANDROID AND NOT LIBRETRO)
+ 	add_subdirectory(ext/oboe-build)
+ 	add_library(ppsspp_jni SHARED ${AndroidJniSource})
+@@ -1431,6 +1445,7 @@ if(UNITTEST)
+ 		unittest/TestX64Emitter.cpp
+ 		unittest/TestBoundingBox.cpp
+ 		unittest/TestDepthRaster.cpp
++		unittest/TestSoftwareTransform.cpp
+ 		unittest/TestVertexJit.cpp
+ 		unittest/TestVertexJit.h
+ 		unittest/TestVFS.cpp
+diff --git a/Common/Arm64Emitter.cpp b/Common/Arm64Emitter.cpp
+index 1ecb5ef..2b9e11b 100644
+--- a/Common/Arm64Emitter.cpp
++++ b/Common/Arm64Emitter.cpp
+@@ -3393,6 +3393,26 @@ void ARM64FloatEmitter::UMULL2(u8 src_size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg R
+ {
+ 	Write32(EncodeUMULLByElement(true, src_size, Rd, Rn, Rm, index));
+ }
++void ARM64FloatEmitter::MUL(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm)
++{
++	_assert_msg_(size < 64, "MUL: no 64-bit lanes");
++	EmitThreeSame(0, EncodeSize(size), 0x13, Rd, Rn, Rm);
++}
++void ARM64FloatEmitter::MLA(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm)
++{
++	_assert_msg_(size < 64, "MLA: no 64-bit lanes");
++	EmitThreeSame(0, EncodeSize(size), 0x12, Rd, Rn, Rm);
++}
++void ARM64FloatEmitter::MUL(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index)
++{
++	_assert_msg_(size == 32 && index < 4, "MUL by element: only 32-bit lanes for now");
++	EmitVectorxElement(0, 2, index & 1, 0x8, (index >> 1) & 1, Rd, Rn, Rm);
++}
++void ARM64FloatEmitter::SQDMULH(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index)
++{
++	_assert_msg_(size == 32 && index < 4, "SQDMULH by element: only 32-bit lanes for now");
++	EmitVectorxElement(0, 2, index & 1, 0xC, (index >> 1) & 1, Rd, Rn, Rm);
++}
+ void ARM64FloatEmitter::ADDV(u8 size, ARM64Reg Rd, ARM64Reg Rn)
+ {
+ 	_assert_msg_(size < 64 && (size < 32 || IsQuad(Rn)), "%s: bad size", __FUNCTION__);
+diff --git a/Common/Arm64Emitter.h b/Common/Arm64Emitter.h
+index f7772b3..7994d5a 100644
+--- a/Common/Arm64Emitter.h
++++ b/Common/Arm64Emitter.h
+@@ -987,6 +987,10 @@ class ARM64FloatEmitter
+ 	// By element: the low (or for UMULL2, high) 32-bit lanes of Rn times lane index of Rm.
+ 	void UMULL(u8 src_size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index);
+ 	void UMULL2(u8 src_size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index);
++	void MUL(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm);
++	void MLA(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm);
++	void MUL(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index);
++	void SQDMULH(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm, u8 index);
+ 	// Sum of all lanes, into a scalar of the lane size.
+ 	void ADDV(u8 size, ARM64Reg Rd, ARM64Reg Rn);
+ 	void SMIN(u8 size, ARM64Reg Rd, ARM64Reg Rn, ARM64Reg Rm);
+diff --git a/Common/GPU/Vulkan/VulkanQueueRunner.cpp b/Common/GPU/Vulkan/VulkanQueueRunner.cpp
+index e398549..8232580 100644
+--- a/Common/GPU/Vulkan/VulkanQueueRunner.cpp
++++ b/Common/GPU/Vulkan/VulkanQueueRunner.cpp
+@@ -1,3 +1,4 @@
++#include <cstring>
+ #include <unordered_map>
+ 
+ #include "Common/Data/Convert/SmallDataConvert.h"
+@@ -1251,6 +1252,48 @@ void VulkanQueueRunner::PerformRenderPass(const VKRStep &step, VkCommandBuffer c
+ 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+ 
+ 	bool pipelineOK = false;
++	bool descriptorValid = false;
++	VkDescriptorSet lastDescriptorSet = VK_NULL_HANDLE;
++	VkPipelineLayout lastDescriptorLayout = VK_NULL_HANDLE;
++	uint32_t lastUboOffsets[3]{};
++	uint32_t lastNumUboOffsets = 0;
++	auto bindDescriptorSet = [&](VkDescriptorSet set, uint32_t count, const uint32_t *offsets) {
++		if (!descriptorValid || pipelineLayout != lastDescriptorLayout || set != lastDescriptorSet ||
++			count != lastNumUboOffsets || std::memcmp(offsets, lastUboOffsets, count * sizeof(uint32_t)) != 0) {
++			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, count, offsets);
++			lastDescriptorSet = set;
++			lastDescriptorLayout = pipelineLayout;
++			lastNumUboOffsets = count;
++			std::memcpy(lastUboOffsets, offsets, count * sizeof(uint32_t));
++			descriptorValid = true;
++		}
++	};
++
++	VkBuffer lastVertexBuffers[2]{};
++	VkDeviceSize lastVertexOffsets[2]{};
++	uint32_t lastVertexBufferCount = 0;
++	auto bindVertexBuffers = [&](uint32_t count, const VkBuffer *buffers, const VkDeviceSize *offsets) {
++		if (count != lastVertexBufferCount ||
++			std::memcmp(buffers, lastVertexBuffers, count * sizeof(VkBuffer)) != 0 ||
++			std::memcmp(offsets, lastVertexOffsets, count * sizeof(VkDeviceSize)) != 0) {
++			vkCmdBindVertexBuffers(cmd, 0, count, buffers, offsets);
++			std::memcpy(lastVertexBuffers, buffers, count * sizeof(VkBuffer));
++			std::memcpy(lastVertexOffsets, offsets, count * sizeof(VkDeviceSize));
++			lastVertexBufferCount = count;
++		}
++	};
++
++	bool indexBufferValid = false;
++	VkBuffer lastIndexBuffer = VK_NULL_HANDLE;
++	VkDeviceSize lastIndexOffset = 0;
++	auto bindIndexBuffer = [&](VkBuffer buffer, VkDeviceSize offset) {
++		if (!indexBufferValid || buffer != lastIndexBuffer || offset != lastIndexOffset) {
++			vkCmdBindIndexBuffer(cmd, buffer, offset, VK_INDEX_TYPE_UINT16);
++			lastIndexBuffer = buffer;
++			lastIndexOffset = offset;
++			indexBufferValid = true;
++		}
++	};
+ 
+ 	int lastStencilWriteMask = -1;
+ 	int lastStencilCompareMask = -1;
+@@ -1310,6 +1353,7 @@ void VulkanQueueRunner::PerformRenderPass(const VKRStep &step, VkCommandBuffer c
+ 
+ 				if (pipeline != VK_NULL_HANDLE) {
+ 					vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++					descriptorValid = false;
+ 					descSets = &c.graphics_pipeline.pipelineLayout->frameData[curFrame].descSets_;
+ 					pipelineLayout = c.graphics_pipeline.pipelineLayout->pipelineLayout;
+ 					_dbg_assert_(pipelineLayout != VK_NULL_HANDLE);
+@@ -1392,11 +1436,11 @@ void VulkanQueueRunner::PerformRenderPass(const VKRStep &step, VkCommandBuffer c
+ 				_dbg_assert_(c.drawIndexed.descSetIndex < descSets->size());
+ 				VkDescriptorSet set = (*descSets)[c.drawIndexed.descSetIndex].set;
+ 				_dbg_assert_(set != VK_NULL_HANDLE);
+-				vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, c.drawIndexed.numUboOffsets, c.drawIndexed.uboOffsets);
+-				vkCmdBindIndexBuffer(cmd, c.drawIndexed.ibuffer, c.drawIndexed.ioffset, VK_INDEX_TYPE_UINT16);
++				bindDescriptorSet(set, c.drawIndexed.numUboOffsets, c.drawIndexed.uboOffsets);
++				bindIndexBuffer(c.drawIndexed.ibuffer, c.drawIndexed.ioffset);
+ 				const VkBuffer vbuffers[2] = { c.drawIndexed.vbuffer, c.drawIndexed.vbuffer1 };
+ 				const VkDeviceSize voffsets[2] = { c.drawIndexed.voffset, c.drawIndexed.voffset1 };
+-				vkCmdBindVertexBuffers(cmd, 0, c.drawIndexed.vbuffer1 ? 2 : 1, vbuffers, voffsets);
++				bindVertexBuffers(c.drawIndexed.vbuffer1 ? 2 : 1, vbuffers, voffsets);
+ 				vkCmdDrawIndexed(cmd, c.drawIndexed.count, c.drawIndexed.instances, 0, 0, 0);
+ 			}
+ 			break;
+@@ -1406,11 +1450,11 @@ void VulkanQueueRunner::PerformRenderPass(const VKRStep &step, VkCommandBuffer c
+ 				_dbg_assert_(c.draw.descSetIndex < descSets->size());
+ 				VkDescriptorSet set = (*descSets)[c.draw.descSetIndex].set;
+ 				_dbg_assert_(set != VK_NULL_HANDLE);
+-				vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, c.draw.numUboOffsets, c.draw.uboOffsets);
++				bindDescriptorSet(set, c.draw.numUboOffsets, c.draw.uboOffsets);
+ 				if (c.draw.vbuffer) {
+ 					const VkBuffer vbuffers[2] = { c.draw.vbuffer, c.draw.vbuffer1 };
+ 					const VkDeviceSize voffsets[2] = { c.draw.voffset, c.draw.voffset1 };
+-					vkCmdBindVertexBuffers(cmd, 0, c.draw.vbuffer1 ? 2 : 1, vbuffers, voffsets);
++					bindVertexBuffers(c.draw.vbuffer1 ? 2 : 1, vbuffers, voffsets);
+ 				}
+ 				vkCmdDraw(cmd, c.draw.count, 1, c.draw.offset, 0);
+ 			}
+@@ -1907,6 +1951,19 @@ void VulkanQueueRunner::ResizeReadbackBuffer(CachedReadback *readback, VkDeviceS
+ 	readback->isCoherent = (memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+ }
+ 
++static ReadbackKey DelayedReadbackKey(const VKRFramebuffer *src, int x, int y, int width, int height, VkImageAspectFlags aspectMask, Draw::ReadbackMode mode) {
++	ReadbackKey key{};
++	if (mode != Draw::ReadbackMode::OLD_PIECE_OK) {
++		key.framebuf = src;
++		key.x = x;
++		key.y = y;
++	}
++	key.width = width;
++	key.height = height;
++	key.aspectMask = aspectMask;
++	return key;
++}
++
+ void VulkanQueueRunner::PerformReadback(const VKRStep &step, VkCommandBuffer cmd, FrameData &frameData) {
+ 	VkImage image;
+ 	VkImageLayout copyLayout;
+@@ -1945,14 +2002,9 @@ void VulkanQueueRunner::PerformReadback(const VKRStep &step, VkCommandBuffer cmd
+ 
+ 	CachedReadback *cached = nullptr;
+ 
+-	if (step.readback.delayed) {
+-		ReadbackKey key{};
+-		key.framebuf = step.readback.src;
+-		key.x = step.readback.srcRect.offset.x;
+-		key.y = step.readback.srcRect.offset.y;
+-		key.width = step.readback.srcRect.extent.width;
+-		key.height = step.readback.srcRect.extent.height;
+-		key.aspectMask = step.readback.aspectMask;
++	if (step.readback.mode != Draw::ReadbackMode::BLOCK) {
++		const VkRect2D &rect = step.readback.srcRect;
++		const ReadbackKey key = DelayedReadbackKey(step.readback.src, rect.offset.x, rect.offset.y, rect.extent.width, rect.extent.height, step.readback.aspectMask, step.readback.mode);
+ 
+ 		// See if there's already a buffer we can reuse
+ 		if (!frameData.readbacks_.Get(key, &cached)) {
+@@ -2024,18 +2076,12 @@ void VulkanQueueRunner::PerformReadbackImage(const VKRStep &step, VkCommandBuffe
+ 	// Doing that will also act like a heavyweight barrier ensuring that device writes are visible on the host.
+ }
+ 
+-bool VulkanQueueRunner::CopyReadbackBuffer(FrameData &frameData, VKRFramebuffer *src, int x, int y, int width, int height, VkImageAspectFlags aspectMask, Draw::DataFormat srcFormat, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels) {
++bool VulkanQueueRunner::CopyReadbackBuffer(FrameData &frameData, VKRFramebuffer *src, Draw::ReadbackMode mode, int x, int y, int width, int height, VkImageAspectFlags aspectMask, Draw::DataFormat srcFormat, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels) {
+ 	CachedReadback *readback = &syncReadback_;
+ 
+ 	// Look up in readback cache.
+-	if (src) {
+-		ReadbackKey key{};
+-		key.framebuf = src;
+-		key.x = x;
+-		key.y = y;
+-		key.width = width;
+-		key.height = height;
+-		key.aspectMask = aspectMask;
++	if (mode != Draw::ReadbackMode::BLOCK) {
++		const ReadbackKey key = DelayedReadbackKey(src, x, y, width, height, aspectMask, mode);
+ 		CachedReadback *cached;
+ 		if (frameData.readbacks_.Get(key, &cached)) {
+ 			readback = cached;
+diff --git a/Common/GPU/Vulkan/VulkanQueueRunner.h b/Common/GPU/Vulkan/VulkanQueueRunner.h
+index 2bdb52c..2f3b401 100644
+--- a/Common/GPU/Vulkan/VulkanQueueRunner.h
++++ b/Common/GPU/Vulkan/VulkanQueueRunner.h
+@@ -14,6 +14,10 @@
+ #include "Common/Data/Collections/TinySet.h"
+ #include "Common/GPU/DataFormat.h"
+ 
++namespace Draw {
++enum class ReadbackMode;
++}
++
+ class VKRFramebuffer;
+ struct VKRGraphicsPipeline;
+ struct VKRComputePipeline;
+@@ -197,7 +201,7 @@ struct VKRStep {
+ 			VKRFramebuffer *src;
+ 			VkRect2D srcRect;
+ 			VkImageAspectFlags aspectMask;
+-			bool delayed;
++			Draw::ReadbackMode mode;
+ 		} readback;
+ 		struct {
+ 			VkImage image;
+@@ -257,7 +261,7 @@ class VulkanQueueRunner {
+ 	}
+ 
+ 	// src == 0 means to copy from the sync readback buffer.
+-	bool CopyReadbackBuffer(FrameData &frameData, VKRFramebuffer *src, int x, int y, int width, int height, VkImageAspectFlags aspectMask, Draw::DataFormat srcFormat, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels);
++	bool CopyReadbackBuffer(FrameData &frameData, VKRFramebuffer *src, Draw::ReadbackMode mode, int x, int y, int width, int height, VkImageAspectFlags aspectMask, Draw::DataFormat srcFormat, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels);
+ 
+ 	VKRRenderPass *GetRenderPass(const RPKey &key);
+ 
+diff --git a/Common/GPU/Vulkan/VulkanRenderManager.cpp b/Common/GPU/Vulkan/VulkanRenderManager.cpp
+index 7a6719e..a6ee50c 100644
+--- a/Common/GPU/Vulkan/VulkanRenderManager.cpp
++++ b/Common/GPU/Vulkan/VulkanRenderManager.cpp
+@@ -1353,6 +1353,9 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
+ 				} else if (c.cmd == VKRRenderCommand::SCISSOR) {
+ 					curStepHasScissor_ = true;
+ 				}
++				if (curStepHasViewport_ && curStepHasScissor_) {
++					break;
++				}
+ 			}
+ 			if (clearMask != 0 && !MergeDepthStencilClear(clearMask, clearDepth, clearStencil)) {
+ 				if (depthLoad == VKRRenderPassLoadAction::CLEAR || stencilLoad == VKRRenderPassLoadAction::CLEAR) {
+@@ -1496,7 +1499,7 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
+ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAspectFlags aspectBits, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, Draw::ReadbackMode mode, const char *tag) {
+ 	_dbg_assert_(insideFrame_);
+ 
+-	if (!src && mode == Draw::ReadbackMode::OLD_DATA_OK) {
++	if (!src && mode != Draw::ReadbackMode::BLOCK) {
+ 		// The backbuffer is a different image every frame, so there's no earlier copy of it to hand back.
+ 		_dbg_assert_msg_(false, "Delayed readback of the backbuffer (%s)", tag);
+ 		return false;
+@@ -1553,7 +1556,7 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
+ 	step->readback.src = src;
+ 	step->readback.srcRect.offset = { x, y };
+ 	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
+-	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
++	step->readback.mode = mode;
+ 	step->dependencies.insert(src);
+ 	step->tag = tag;
+ 	steps_.push_back(step);
+@@ -1564,7 +1567,7 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
+ 
+ 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
+ 	return queueRunner_.CopyReadbackBuffer(frameData_[vulkan_->GetCurFrame()],
+-		mode == Draw::ReadbackMode::OLD_DATA_OK ? src : nullptr, x, y, w, h, aspectBits, srcFormat, destFormat, pixelStride, pixels);
++		src, mode, x, y, w, h, aspectBits, srcFormat, destFormat, pixelStride, pixels);
+ }
+ 
+ void VulkanRenderManager::CopyImageToMemorySync(VkImage image, int mipLevel, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, const char *tag) {
+@@ -1583,7 +1586,7 @@ void VulkanRenderManager::CopyImageToMemorySync(VkImage image, int mipLevel, int
+ 	FlushSync();
+ 
+ 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
+-	queueRunner_.CopyReadbackBuffer(frameData_[vulkan_->GetCurFrame()], nullptr, x, y, w, h, VK_IMAGE_ASPECT_COLOR_BIT, destFormat, destFormat, pixelStride, pixels);
++	queueRunner_.CopyReadbackBuffer(frameData_[vulkan_->GetCurFrame()], nullptr, Draw::ReadbackMode::BLOCK, x, y, w, h, VK_IMAGE_ASPECT_COLOR_BIT, destFormat, destFormat, pixelStride, pixels);
+ 
+ 	_dbg_assert_(steps_.empty());
+ }
+@@ -2322,7 +2325,7 @@ void VKRPipelineLayout::FlushDescSets(VulkanContext *vulkan, int frame, QueuePro
+ 		// This is where we look up to see if we already have an identical descriptor previously in the array.
+ 		// We could do a simple custom hash map here that doesn't handle collisions, since those won't matter.
+ 		// Instead, for now we just check history one item backwards. Good enough, it seems.
+-		if (index > start + 1) {
++		if (index > start) {
+ 			if (descSets[index - 1].count == d.count) {
+ 				if (!memcmp(descData.data() + d.offset, descData.data() + descSets[index - 1].offset, d.count * sizeof(PackedDescriptor))) {
+ 					d.set = descSets[index - 1].set;
+diff --git a/Common/GPU/thin3d.h b/Common/GPU/thin3d.h
+index 45a796d..31acc39 100644
+--- a/Common/GPU/thin3d.h
++++ b/Common/GPU/thin3d.h
+@@ -294,6 +294,7 @@ enum class Event {
+ enum class ReadbackMode {
+ 	BLOCK,
+ 	OLD_DATA_OK,  // Lets the backend return old results that won't need any waiting to get.
++	OLD_PIECE_OK,  // Like OLD_DATA_OK, but it may be a piece of the same size from another place or color buffer.
+ };
+ 
+ constexpr uint32_t MAX_TEXTURE_SLOTS = 3;
+diff --git a/Common/Profiler/Profiler.h b/Common/Profiler/Profiler.h
+index e9a07bd..1aed9a6 100644
+--- a/Common/Profiler/Profiler.h
++++ b/Common/Profiler/Profiler.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <cstddef>
+ #include <cstdint>
+ #include <stddef.h>
+ #include <vector>
+diff --git a/Core/Compatibility.cpp b/Core/Compatibility.cpp
+index d357d33..7a0bc4f 100644
+--- a/Core/Compatibility.cpp
++++ b/Core/Compatibility.cpp
+@@ -165,6 +165,8 @@ void Compatibility::CheckSettings(IniFile &iniFile, const std::string &gameID) {
+ 	CheckSetting(iniFile, gameID, "UseFFMPEGFindStreamInfo", &flags_.UseFFMPEGFindStreamInfo);
+ 	CheckSetting(iniFile, gameID, "SoftwareRasterDepth", &flags_.SoftwareRasterDepth);
+ 	CheckSetting(iniFile, gameID, "DepthRasterNoCallbackWait", &flags_.DepthRasterNoCallbackWait);
++	CheckSetting(iniFile, gameID, "LimitFlipsTo30", &flags_.LimitFlipsTo30);
++	CheckSetting(iniFile, gameID, "PaceToBeforeVblank", &flags_.PaceToBeforeVblank);
+ 	CheckSetting(iniFile, gameID, "DisableHLESceFont", &flags_.DisableHLESceFont);
+ 	CheckSetting(iniFile, gameID, "ForceHLEPsmf", &flags_.ForceHLEPsmf);
+ 	CheckSetting(iniFile, gameID, "SaveStatesNotRecommended", &flags_.SaveStatesNotRecommended);
+@@ -191,6 +193,7 @@ void Compatibility::CheckSettings(IniFile &iniFile, const std::string &gameID) {
+ 	CheckSetting(iniFile, gameID, "DepthCLUTIntoHalves", &flags_.DepthCLUTIntoHalves);
+ 	CheckSetting(iniFile, gameID, "AccurateSplines", &flags_.AccurateSplines);
+ 	CheckSetting(iniFile, gameID, "ReadbackShadow", &flags_.ReadbackShadow);
++	CheckSetting(iniFile, gameID, "ReadbackShadowDelayed", &flags_.ReadbackShadowDelayed);
+ 	CheckSetting(iniFile, gameID, "ColorPickingDrawSyncReadback", &flags_.ColorPickingDrawSyncReadback);
+ 	CheckSetting(iniFile, gameID, "SeparateLogicOpDraws", &flags_.SeparateLogicOpDraws);
+ 	CheckSetting(iniFile, gameID, "SnapHalfPixelSprites", &flags_.SnapHalfPixelSprites);
+diff --git a/Core/Compatibility.h b/Core/Compatibility.h
+index 91a00b5..0c50a6a 100644
+--- a/Core/Compatibility.h
++++ b/Core/Compatibility.h
+@@ -120,6 +120,8 @@ struct CompatFlags {
+ 	bool UseFFMPEGFindStreamInfo;
+ 	bool SoftwareRasterDepth;
+ 	bool DepthRasterNoCallbackWait;
++	bool LimitFlipsTo30;
++	bool PaceToBeforeVblank;
+ 	bool DisableHLESceFont;
+ 	bool ForceHLEPsmf;
+ 	bool SaveStatesNotRecommended;
+@@ -144,6 +146,7 @@ struct CompatFlags {
+ 	bool DepthCLUTIntoHalves;
+ 	bool AccurateSplines;
+ 	bool ReadbackShadow;
++	bool ReadbackShadowDelayed;
+ 	bool ColorPickingDrawSyncReadback;
+ 	bool SeparateLogicOpDraws;
+ 	bool SnapHalfPixelSprites;
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index 39bb5fd..7f7e6db 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -590,7 +590,7 @@ static constexpr ConfigSetting cpuSettings[] = {
+ 	ConfigSetting("CPUCore", SETTING(g_Config, iCpuCore), &DefaultCpuCore, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::SYSTEM, "CPU Core").Choices(cPUCoreNames),
+ 	// Was SeparateSASThread, which defaulted to on. Renamed so that the new default also applies to old configs.
+-	ConfigSetting("SASMixingThread", SETTING(g_Config, bSASMixingThread), false, CfgFlag::PER_GAME | CfgFlag::REPORT)
++	ConfigSetting("SASMixingThread", SETTING(g_Config, bSASMixingThread), true, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::DEVELOPER, "Mix SAS audio on a separate thread"),
+ 	ConfigSetting("IOTimingMethod", SETTING(g_Config, iIOTimingMethod), IOTIMING_FAST, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::SYSTEM, "I/O timing method").Choices(iOTimingMethodNames),
+@@ -608,7 +608,8 @@ static constexpr ConfigSetting cpuSettings[] = {
+ };
+ 
+ static int DefaultInternalResolution() {
+-	// Auto on Windows and Linux, 2x on large screens and iOS, 1x elsewhere.
++	// 2x on large Android screens and iOS, 1x elsewhere. Auto rounds up, so that's 2x for a 640x480 screen, which is
++	// too much for the GPUs that tend to come with those.
+ #if PPSSPP_PLATFORM(ANDROID)
+ 	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_VR) {
+ 		return 4;
+@@ -620,7 +621,7 @@ static int DefaultInternalResolution() {
+ #elif PPSSPP_PLATFORM(IOS)
+ 	return 2;
+ #else
+-	return 0;
++	return 1;
+ #endif
+ }
+ 
+@@ -985,6 +986,7 @@ static constexpr ConfigSetting graphicsSettings[] = {
+ 		.Label(I18NCat::GRAPHICS, "Framerate mode").Choices(androidFramerateModeNames),
+ 	ConfigSetting("VendorBugChecksEnabled", SETTING(g_Config, bVendorBugChecksEnabled), true, CfgFlag::DONT_SAVE)
+ 		.Label(I18NCat::DEVELOPER, "Enable driver bug workarounds"),
++	ConfigSetting("GeThread", SETTING(g_Config, bGeThread), true, CfgFlag::PER_GAME),
+ 	ConfigSetting("SkipBufferEffects", SETTING(g_Config, bSkipBufferEffects), false, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::GRAPHICS, "Skip Buffer Effects").OnChanged(&OnSkipBufferEffectsChanged),
+ 	ConfigSetting("DepthRasterMode", SETTING(g_Config, iDepthRasterMode), &DefaultDepthRaster, CfgFlag::PER_GAME | CfgFlag::REPORT)
+diff --git a/Core/Config.h b/Core/Config.h
+index 683bbd3..2e74e53 100644
+--- a/Core/Config.h
++++ b/Core/Config.h
+@@ -343,6 +343,7 @@ struct Config : public ConfigBlock {
+ 
+ 	// Speedhacks (more will be moved here):
+ 	bool bSkipBufferEffects;
++	bool bGeThread;  // Run display lists on their own thread. Vulkan only.
+ 	int iDepthRasterMode;
+ 
+ 	int iTexFiltering; // 1 = auto , 2 = nearest , 3 = linear , 4 = auto max quality
+diff --git a/Core/CoreTiming.cpp b/Core/CoreTiming.cpp
+index 76c973c..f360343 100644
+--- a/Core/CoreTiming.cpp
++++ b/Core/CoreTiming.cpp
+@@ -32,10 +32,11 @@
+ #include "Core/CoreTiming.h"
+ #include "Core/Core.h"
+ #include "Core/Instance.h"
+-#include "Core/HLE/sceKernelThread.h"
+ #include "Core/HLE/__sceAudio.h"
+ #include "Core/MIPS/MIPS.h"
+ #include "Core/MIPS/MeCore.h"
++#include "GPU/GPU.h"
++#include "Core/HLE/sceKernelThread.h"
+ 
+ static const int initialHz = 222000000;
+ int CPU_HZ = 222000000;
+@@ -483,6 +484,9 @@ void ForceCheck(MIPSState *mips) {
+ 
+ void Advance(MIPSState *mips) {
+ 	PROFILE_THIS_SCOPE("advance");
++	if (g_geThreadActive.load(std::memory_order_relaxed)) {
++		GeThreadPoll();
++	}
+ 	int cyclesExecuted = slicelength - mips->downcount;
+ 	RunOtherCPUs(cyclesExecuted);
+ 	globalTimer += cyclesExecuted;
+@@ -555,6 +559,9 @@ void LogPendingEvents() {
+ }
+ 
+ void Idle(MIPSState *mips, int maxIdle) {
++	if (g_geThreadActive.load(std::memory_order_relaxed)) {
++		GeThreadBeforeIdle();
++	}
+ 	int cyclesDown = mips->downcount;
+ 	if (maxIdle != 0 && cyclesDown > maxIdle)
+ 		cyclesDown = maxIdle;
+diff --git a/Core/HLE/ReplaceTables.cpp b/Core/HLE/ReplaceTables.cpp
+index 243fc57..aaed4e2 100644
+--- a/Core/HLE/ReplaceTables.cpp
++++ b/Core/HLE/ReplaceTables.cpp
+@@ -139,7 +139,9 @@ static int Replace_memcpy(MIPSState *mips) {
+ 			skip = gpu->PerformMemoryCopy(destPtr, srcPtr, bytes);
+ 		}
+ 	}
+-	gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	}
+ 	if (!skip && bytes != 0 && !MMIO::Copy(mips, destPtr, srcPtr, bytes)) {
+ 		u8 *dst = Memory::GetPointerWriteRangeOrException(destPtr, bytes);
+ 		const u8 *src = Memory::GetPointerRangeOrException(srcPtr, bytes);
+@@ -202,7 +204,9 @@ static int Replace_memcpy_jak(MIPSState *mips) {
+ 			skip = gpu->PerformMemoryCopy(destPtr, srcPtr, bytes);
+ 		}
+ 	}
+-	gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	}
+ 	if (!skip && bytes > SLICE_SIZE && bytes != 512 * 272 * 4 && !PSP_CoreParameter().compat.flags().DisableMemcpySlicing) {
+ 		// This is a very slow func.  To avoid thread blocking, do a slice at a time.
+ 		// Avoiding exactly 512 * 272 * 4 to detect videos, though.
+@@ -271,7 +275,9 @@ static int Replace_memcpy16(MIPSState *mips) {
+ 			skip = gpu->PerformMemoryCopy(destPtr, srcPtr, bytes);
+ 		}
+ 	}
+-	gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	}
+ 	if (!skip && bytes != 0 && !MMIO::Copy(mips, destPtr, srcPtr, bytes)) {
+ 		u8 *dst = Memory::GetPointerWriteRangeOrException(destPtr, bytes);
+ 		const u8 *src = Memory::GetPointerRangeOrException(srcPtr, bytes);
+@@ -343,7 +349,9 @@ static int Replace_memmove(MIPSState *mips) {
+ 			skip = gpu->PerformMemoryCopy(destPtr, srcPtr, bytes);
+ 		}
+ 	}
+-	gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(destPtr, srcPtr, bytes);
++	}
+ 	if (!skip && bytes != 0 && !MMIO::Copy(mips, destPtr, srcPtr, bytes)) {
+ 		u8 *dst = Memory::GetPointerWriteRangeOrException(destPtr, bytes);
+ 		const u8 *src = Memory::GetPointerRangeOrException(srcPtr, bytes);
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index 03b224b..c351b31 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -223,7 +223,15 @@ static u64 nextFlipCycles = 0;
+ static u64 lastVblankTicks = 0;
+ // When the GE was done with the last frame, paced or not. 0 when there's none yet.
+ static u64 pacedFrameDoneTicks = 0;
+-static bool flippedSincePacedFrame = false;
++static u32 paceFlips = 0;
++// Since the game last called sceDisplaySetFramebuf.
++static int vblanksSinceSetFramebuf = 0;
++static constexpr int NO_FLIPS_VBLANKS = 30;
++// The flip of a vblank that came while the GE thread was busy (GeThread.h).
++static bool flipDeferred = false;
++static bool deferredFramebufSet = false;
++static FrameBufferState deferredFramebuf;
++static u32 pacedFrameFlips = 0;
+ // Times the game switched to a different framebuffer: its real frame rate, for headless's
+ // --frame-stats. Setting the same buffer again (some games do it every vblank) doesn't count.
+ static u32 lastSetTopaddr = 0;
+@@ -331,8 +339,10 @@ void __DisplayInit() {
+ 	nextFlipCycles = 0;
+ 	lastVblankTicks = 0;
+ 	pacedFrameDoneTicks = 0;
+-	flippedSincePacedFrame = false;
++	pacedFrameFlips = paceFlips;
++	vblanksSinceSetFramebuf = 0;
+ 	wasPaused = false;
++	flipDeferred = false;
+ 
+ 	enterVblankEvent = CoreTiming::RegisterEvent("EnterVBlank", &hleEnterVblank);
+ 	leaveVblankEvent = CoreTiming::RegisterEvent("LeaveVBlank", &hleLeaveVblank);
+@@ -475,7 +485,7 @@ void __DisplayDoState(PointerWrap &p) {
+ 		lastFlipsTooFrequent = 0;
+ 		lastVblankTicks = 0;
+ 		pacedFrameDoneTicks = 0;
+-		flippedSincePacedFrame = false;
++		pacedFrameFlips = paceFlips;
+ 	}
+ 
+ 	gpu->DoState(p);
+@@ -828,8 +838,26 @@ void hleEnterVblank(u64 userdata, int cyclesLate) {
+ 	g_controlMapper.UpdateAutoMovements(CoreTiming::GetGlobalTimeUs() / 1000000.0);
+ 
+ 	numVBlanksSinceFlip++;
++	vblanksSinceSetFramebuf++;
+ 
+ 	// TODO: Should this be done here or in hleLeaveVblank?
++	if (GeThreadBusy() && (framebufIsLatched || !flippedThisFrame)) {
++		if (!flipDeferred) {
++			// The flip has to come after what's already being drawn. Do it once that's done, and let the
++			// CPU get on with the next frame.
++			flipDeferred = true;
++			deferredFramebufSet = framebufIsLatched;
++			if (framebufIsLatched) {
++				framebuf = latchedFramebuf;
++				framebufIsLatched = false;
++				deferredFramebuf = framebuf;
++			}
++			flippedThisFrame = true;
++			return;
++		}
++		// Not another one, that's too far ahead. This does the deferred flip too.
++		GeThreadSync();
++	}
+ 	if (framebufIsLatched) {
+ 		DEBUG_LOG(Log::sceDisplay, "Setting latched framebuffer %08x (prev: %08x)", latchedFramebuf.topaddr, framebuf.topaddr);
+ 		framebuf = latchedFramebuf;
+@@ -842,6 +870,20 @@ void hleEnterVblank(u64 userdata, int cyclesLate) {
+ 	}
+ }
+ 
++void __DisplayFinishDeferredFlip() {
++	if (!flipDeferred) {
++		return;
++	}
++	flipDeferred = false;
++	if (deferredFramebufSet) {
++		gpu->SetDisplayFramebuffer(deferredFramebuf.topaddr, deferredFramebuf.stride, deferredFramebuf.fmt);
++	}
++	// This belongs to an earlier vblank.
++	const bool flipped = flippedThisFrame;
++	__DisplayFlip(0);
++	flippedThisFrame = flipped;
++}
++
+ static void NotifyUserIfSlow() {
+ 	// Let the user know if we're running slow, so they know to adjust settings.
+ 	// Sometimes users just think the sound emulation is broken.
+@@ -1030,7 +1072,7 @@ void __DisplayFlip(int cyclesLate) {
+ }
+ 
+ void hleAfterFlip(u64 userdata, int cyclesLate) {
+-	gpu->PSPFrame();
++	gpu.Unsynced()->QueuePSPFrame();
+ 
+ 	PPGeNotifyFrame();
+ 
+@@ -1205,6 +1247,21 @@ void __DisplaySetFramebuf(u32 topaddr, int linesize, int pixelFormat, int sync)
+ 	}
+ }
+ 
++// Whether to hold back the game's flips to get to 30 fps. That's better than a slow GE for games that don't
++// have to be tricked, as it halves the work of the CPU too. And some of them (God of War) don't mind the GE being
++// late, they just keep enqueuing 60 frames a second.
++static bool LimitFlipsTo30() {
++	const CompatFlags &flags = PSP_CoreParameter().compat.flags();
++	if (flags.LimitFrameRateTo30) {
++		return false;
++	}
++	switch ((FrameRateLimit30)g_Config.iLimitFrameRateTo30) {
++	case FrameRateLimit30::ALWAYS: return true;
++	case FrameRateLimit30::OFF: return false;
++	default: return flags.LimitFlipsTo30;
++	}
++}
++
+ // Some games (GTA) never call this during gameplay, so bad place to put a framerate counter.
+ int sceDisplaySetFramebuf(MIPSState *mips, u32 topaddr, int linesize, int pixelformat, int sync) {
+ 	if (sync != PSP_DISPLAY_SETBUF_IMMEDIATE && sync != PSP_DISPLAY_SETBUF_NEXTFRAME) {
+@@ -1232,11 +1289,12 @@ int sceDisplaySetFramebuf(MIPSState *mips, u32 topaddr, int linesize, int pixelf
+ 	hleEatCycles(290);
+ 
+ 	s64 delayCycles = 0;
++	const bool limitTo30 = LimitFlipsTo30();
+ 	// Don't count transitions between display off and display on.
+ 	if (topaddr != 0 &&
+ 		(topaddr != framebuf.topaddr || PSP_CoreParameter().compat.flags().SplitFramebufferMargin) &&
+ 		framebuf.topaddr != 0 &&
+-		PSP_CoreParameter().compat.flags().ForceMax60FPS) {
++		(limitTo30 || PSP_CoreParameter().compat.flags().ForceMax60FPS)) {
+ 		// sceDisplaySetFramebuf() isn't supposed to delay threads at all.  This is a hack.
+ 		// So let's only delay when it's more than 1ms.
+ 		const s64 FLIP_DELAY_CYCLES_MIN = usToCycles(1000);
+@@ -1260,15 +1318,22 @@ int sceDisplaySetFramebuf(MIPSState *mips, u32 topaddr, int linesize, int pixelf
+ 		}
+ 
+ 		// 1001 to account for NTSC timing (59.94 fps.)
+-		u64 expected = msToCycles(1001) / framerate - LEEWAY_CYCLES_PER_FLIP;
++		u64 expected = msToCycles(1001) / (limitTo30 ? framerate / 2 : framerate) - LEEWAY_CYCLES_PER_FLIP;
+ 		lastFlipCycles = now;
+-		nextFlipCycles = std::max(lastFlipCycles, nextFlipCycles) + expected;
++		if (limitTo30 && delayCycles == 0) {
++			// The flips that only got counted came at twice the rate. Holding those back all at once
++			// would stop the game for half a second.
++			nextFlipCycles = lastFlipCycles + expected;
++		} else {
++			nextFlipCycles = std::max(lastFlipCycles, nextFlipCycles) + expected;
++		}
+ 	}
+ 
+ 	__DisplaySetFramebuf(topaddr, linesize, pixelformat, sync);
+ 
+ 	if (topaddr != 0) {
+-		flippedSincePacedFrame = true;
++		paceFlips++;
++		vblanksSinceSetFramebuf = 0;
+ 		if (topaddr != lastSetTopaddr) {
+ 			framebufChanges++;
+ 			lastSetTopaddr = topaddr;
+@@ -1291,7 +1356,7 @@ int sceDisplaySetFramebuf(MIPSState *mips, u32 topaddr, int linesize, int pixelf
+ }
+ 
+ // The start of the vblank that ticks falls in (it can be in the future, for a list the GE isn't done with).
+-static s64 VblankAtOrBefore(u64 ticks, s64 frameCycles) {
++static s64 VblankAtOrBefore(u64 lastVblankTicks, u64 ticks, s64 frameCycles) {
+ 	s64 offset = (s64)(ticks - lastVblankTicks);
+ 	s64 frames = offset >= 0 ? offset / frameCycles : -((-offset + frameCycles - 1) / frameCycles);
+ 	return (s64)lastVblankTicks + frames * frameCycles;
+@@ -1301,9 +1366,10 @@ int __DisplayGetFramebufChanges() {
+ 	return framebufChanges;
+ }
+ 
+-bool __DisplayLimitTo30FPS() {
++static bool LimitTo30WithSlowGe() {
+ 	switch ((FrameRateLimit30)g_Config.iLimitFrameRateTo30) {
+-	case FrameRateLimit30::ALWAYS: return true;
++	// If the game flips, that's what gets limited.
++	case FrameRateLimit30::ALWAYS: return !LimitFlipsTo30() || vblanksSinceSetFramebuf >= NO_FLIPS_VBLANKS;
+ 	case FrameRateLimit30::OFF: return false;
+ 	default:
+ 	{
+@@ -1313,29 +1379,52 @@ bool __DisplayLimitTo30FPS() {
+ 	}
+ }
+ 
+-u64 __DisplayPaceFrameEnd(u64 listStartTicks, u64 doneTicks) {
+-	if (lastVblankTicks == 0) {
+-		return doneTicks;
++DisplayPaceInfo __DisplayGetPaceInfo() {
++	return { lastVblankTicks, paceFlips, LimitTo30WithSlowGe() };
++}
++
++// When the list that starts at listStartTicks can be done at the earliest, or 0 if it's not the first of a frame.
++static u64 PacedFrameEndTicks(u64 listStartTicks, const DisplayPaceInfo &info) {
++	if (info.lastVblankTicks == 0 || pacedFrameDoneTicks == 0) {
++		return 0;
+ 	}
+ 	const s64 frameCycles = msToCycles(frameMs);
++	const s64 doneVblankTicks = VblankAtOrBefore(info.lastVblankTicks, pacedFrameDoneTicks, frameCycles);
+ 	// The first list after a flip starts a new frame. Some games (Midnight Club) never flip during
+ 	// gameplay, and enqueue each frame's list from the vblank interrupt instead, so a list that starts
+ 	// after a vblank does too. Other lists are part of the frame before.
+-	if (pacedFrameDoneTicks != 0 && !flippedSincePacedFrame && (s64)listStartTicks < VblankAtOrBefore(pacedFrameDoneTicks, frameCycles) + frameCycles) {
++	if (info.flips == pacedFrameFlips && (s64)listStartTicks < doneVblankTicks + frameCycles) {
++		return 0;
++	}
++	if (PSP_CoreParameter().compat.flags().PaceToBeforeVblank) {
++		return VblankAtOrBefore(info.lastVblankTicks, listStartTicks, frameCycles) + 2 * frameCycles - msToCycles(PACE_MARGIN_MS);
++	}
++	// Just after the vblank two on from the one the previous frame was done in. Whether the game flips
++	// as soon as it's done or waits for a vblank, latched or not, the flip lands every other vblank.
++	return doneVblankTicks + 2 * frameCycles + msToCycles(PACE_MARGIN_MS);
++}
++
++u64 __DisplayPaceFrameEnd(u64 listStartTicks, u64 doneTicks, const DisplayPaceInfo &info) {
++	if (info.lastVblankTicks == 0) {
+ 		return doneTicks;
+ 	}
+ 	u64 endTicks = doneTicks;
+ 	if (pacedFrameDoneTicks != 0) {
+-		// Just after the vblank two on from the one the previous frame was done in. Whether the game flips
+-		// as soon as it's done or waits for a vblank, latched or not, the flip lands every other vblank.
+-		const s64 paceTicks = VblankAtOrBefore(pacedFrameDoneTicks, frameCycles) + 2 * frameCycles + msToCycles(PACE_MARGIN_MS);
+-		endTicks = std::max(endTicks, (u64)paceTicks);
++		const u64 paceTicks = PacedFrameEndTicks(listStartTicks, info);
++		if (paceTicks == 0) {
++			return doneTicks;
++		}
++		endTicks = std::max(endTicks, paceTicks);
+ 	}
+ 	pacedFrameDoneTicks = endTicks;
+-	flippedSincePacedFrame = false;
++	pacedFrameFlips = info.flips;
+ 	return endTicks;
+ }
+ 
++u64 __DisplayGetPacedFrameEnd(u64 listStartTicks, const DisplayPaceInfo &info) {
++	return info.limitTo30 ? PacedFrameEndTicks(listStartTicks, info) : 0;
++}
++
+ bool __DisplayGetFramebuf(PSPPointer<u8> *topaddr, u32 *linesize, GEBufferFormat *pixelFormat, int latchedMode) {
+ 	const FrameBufferState &fbState = latchedMode == PSP_DISPLAY_SETBUF_NEXTFRAME ? latchedFramebuf : framebuf;
+ 	if (topaddr != nullptr)
+diff --git a/Core/HLE/sceDisplay.h b/Core/HLE/sceDisplay.h
+index 81bc490..c7b8669 100644
+--- a/Core/HLE/sceDisplay.h
++++ b/Core/HLE/sceDisplay.h
+@@ -31,11 +31,24 @@ void Register_sceDisplay();
+ bool __DisplayGetFramebuf(PSPPointer<u8> *topaddr, u32 *linesize, GEBufferFormat *pixelFormat, int mode);
+ void __DisplaySetFramebuf(u32 topaddr, int linesize, int pixelformat, int sync);
+ 
+-// Whether to limit the frame rate to 30fps, from the setting and the compat flag.
+-bool __DisplayLimitTo30FPS();
+-// For that: when the GE should be done with a list that started at listStartTicks and would be done
++// Does the flip of an earlier vblank, if that had to wait for the GE thread.
++void __DisplayFinishDeferredFlip();
++
++// What the display looks like when a list is started. The list may run on another thread (GeThread.h).
++struct DisplayPaceInfo {
++	u64 lastVblankTicks;
++	u32 flips;
++	// Get the game to 30 fps by making the GE look slow, see __DisplayPaceFrameEnd.
++	bool limitTo30;
++};
++DisplayPaceInfo __DisplayGetPaceInfo();
++
++// To limit the frame rate to 30fps: when the GE should be done with a list that started at listStartTicks and would be done
+ // at doneTicks, so its frame goes up every other vblank. Returns doneTicks or later.
+-u64 __DisplayPaceFrameEnd(u64 listStartTicks, u64 doneTicks);
++u64 __DisplayPaceFrameEnd(u64 listStartTicks, u64 doneTicks, const DisplayPaceInfo &info);
++// The earliest that a list that starts now gets done, if it's known to be held back. Otherwise 0. While the GE
++// thread is busy, it may be changing what this depends on.
++u64 __DisplayGetPacedFrameEnd(u64 listStartTicks, const DisplayPaceInfo &info);
+ // How many times the game has switched to a different framebuffer, its real frame rate (headless's
+ // --frame-stats). Setting the same one again doesn't count.
+ int __DisplayGetFramebufChanges();
+diff --git a/Core/HLE/sceDmac.cpp b/Core/HLE/sceDmac.cpp
+index 810c912..9b515ed 100644
+--- a/Core/HLE/sceDmac.cpp
++++ b/Core/HLE/sceDmac.cpp
+@@ -51,7 +51,9 @@ static int __DmacMemcpy(MIPSState *mips, u32 dst, u32 src, u32 size) {
+ 		// We let the GPU deal with invalid range.
+ 		skip = gpu->PerformMemoryCopy(dst, src, size);
+ 	}
+-	gpu->NotifyVideoCopy(dst, src, size);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(dst, src, size);
++	}
+ 	if (!skip && size != 0) {
+ 		if (Memory::IsValidRange(dst, size) && Memory::IsValidRange(src, size)) {
+ 			// Into VRAM's depth mirrors as the CPU writes there (pspautotests video/mpeg/cscmirror).
+diff --git a/Core/HLE/sceGe.cpp b/Core/HLE/sceGe.cpp
+index 4799d89..052d873 100644
+--- a/Core/HLE/sceGe.cpp
++++ b/Core/HLE/sceGe.cpp
+@@ -63,19 +63,25 @@ static int geInterruptEvent;
+ static int geCycleEvent;
+ 
+ // Runs the display list queue from inside a syscall. With the GE debugger active, the syscall is split
+-// over the GE, so the core loop can stop in a list.
+-static void ProcessDLQueueFromSyscall() {
++// over the GE, so the core loop can stop in a list. For lazy, see GeThread::Push().
++static void ProcessDLQueueFromSyscall(bool lazy = false) {
+ 	if (gpu->ShouldSplitOverGe()) {
+ 		hleSplitSyscallOverGe();
+ 		return;
+ 	}
+-	if (gpu->ProcessDLQueue() == DLResult::DebugBreak) {
++	if (gpu->StartDLQueue(lazy) == DLResult::DebugBreak) {
+ 		// A GE break was asked for (from the debugger's own thread) after the check above. Split now:
+ 		// Core_SwitchToGe() sees the list stopped and enters stepping.
+ 		hleSplitSyscallOverGe();
+ 	}
+ }
+ 
++// Whether the callbacks of this game wake up threads. For the GE thread: then an idle CPU may be waiting for it.
++static bool geCallbackRunning;
++static bool geCallbackWokeThread;
++static int geCallbacksSinceWake;
++static constexpr int GE_CALLBACK_WAKE_MEMORY = 200;
++
+ class GeIntrHandler : public IntrHandler {
+ public:
+ 	GeIntrHandler() : IntrHandler(PSP_GE_INTR) {}
+@@ -148,6 +154,8 @@ class GeIntrHandler : public IntrHandler {
+ 				gpu->WaitForSubmittedDepth();
+ 			}
+ 			DEBUG_LOG(Log::CPU, "Entering GE interrupt handler %08x", handler->handlerAddress);
++			geCallbackRunning = true;
++			geCallbackWokeThread = false;
+ 			currentMIPS->pc = handler->handlerAddress;
+ 			u32 data = dl->subIntrToken;
+ 			currentMIPS->r[MIPS_REG_A0] = data & 0xFFFF;
+@@ -165,6 +173,8 @@ class GeIntrHandler : public IntrHandler {
+ 			}
+ 		}
+ 
++		// No callback, so nothing for it to wake.
++		geCallbacksSinceWake++;
+ 		ge_pending_cb.pop_front();
+ 		gpu->InterruptEnd(intrdata.listid);
+ 		// Seen in GoW.
+@@ -179,13 +189,15 @@ class GeIntrHandler : public IntrHandler {
+ 		}
+ 		// There's no syscall to split over the GE here, so if the GE debugger stops the list, the core
+ 		// loop takes it from there.
+-		if (gpu->ProcessDLQueue() == DLResult::DebugBreak) {
++		if (gpu->StartDLQueue() == DLResult::DebugBreak) {
+ 			Core_EnterGeSteppingOutsideSyscall();
+ 		}
+ 		return false;
+ 	}
+ 
+ 	void handleResult(PendingInterrupt& pend) override {
++		geCallbackRunning = false;
++		geCallbacksSinceWake = geCallbackWokeThread ? 0 : geCallbacksSinceWake + 1;
+ 		// Only from a broken savestate: the interrupt was running, but nothing is pending.
+ 		if (ge_pending_cb.empty()) {
+ 			ERROR_LOG(Log::sceGe, "GE interrupt finished with nothing pending");
+@@ -266,6 +278,10 @@ void __GeInit() {
+ 
+ 	listWaitingThreads.clear();
+ 	drawWaitingThreads.clear();
++
++	geCallbackRunning = false;
++	// Until we know better.
++	geCallbacksSinceWake = 0;
+ }
+ 
+ struct GeInterruptData_v1 {
+@@ -317,6 +333,22 @@ void __GeDoState(PointerWrap &p) {
+ 	// Everything else is done in sceDisplay.
+ }
+ 
++void __GeNotifyThreadWoken() {
++	geCallbackWokeThread = geCallbackWokeThread || geCallbackRunning;
++}
++
++bool __GeMayWakeThreads() {
++	if (geCallbacksSinceWake < GE_CALLBACK_WAKE_MEMORY || !drawWaitingThreads.empty()) {
++		return true;
++	}
++	for (const auto &iter : listWaitingThreads) {
++		if (!iter.second.empty()) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ void __GeShutdown() {
+ }
+ 
+@@ -347,17 +379,16 @@ void __GeCancelRaisedInterrupts(bool interruptRunning) {
+ 	}
+ }
+ 
+-bool __GeTriggerInterrupt(int listid, u32 pc, u64 atTicks) {
++void __GeTriggerInterrupt(int listid, u32 pc, u32 cmd, u64 atTicks) {
+ 	GeInterruptData intrdata;
+ 	intrdata.listid = listid;
+ 	intrdata.pc = pc;
+-	intrdata.cmd = Memory::ReadUnchecked_U32(pc - 4) >> 24;
++	intrdata.cmd = cmd;
+ 
+ 	ge_pending_cb.push_back(intrdata);
+ 
+ 	u64 userdata = (u64)listid << 32 | (u64) pc;
+ 	CoreTiming::ScheduleEvent(atTicks - CoreTiming::GetTicks(currentMIPS), geInterruptEvent, userdata);
+-	return true;
+ }
+ 
+ void __GeWaitCurrentThread(GPUSyncType type, SceUID waitId, const char *reason) {
+@@ -382,6 +413,7 @@ static bool __GeTriggerWait(WaitType waitType, SceUID waitId, WaitingThreadList
+ 	for (int threadID : waitingThreads)
+ 		wokeThreads |= HLEKernel::ResumeFromWait(threadID, waitType, waitId, 0);
+ 	waitingThreads.clear();
++	GeThreadSync();
+ 	gstate_c.textureSyncTimeDomain++;
+ 	gpuStats.perFrame.numGEInterrupts++;
+ 	return wokeThreads;
+@@ -477,10 +509,13 @@ static int sceGeListUpdateStallAddr(u32 displayListID, u32 stallAddress) {
+ 	hleCoreTimingForceCheck();
+ 
+ 	DEBUG_LOG(Log::sceGe, "sceGeListUpdateStallAddr(dlid=%i, stalladdr=%08x)", displayListID, stallAddress);
++	if (gpu.Unsynced()->QueueUpdateStall(LIST_ID_MAGIC ^ displayListID, stallAddress)) {
++		return hleNoLog(0);
++	}
+ 	bool runList;
+ 	int retval = gpu->UpdateStall(LIST_ID_MAGIC ^ displayListID, stallAddress, &runList);
+ 	if (runList) {
+-		ProcessDLQueueFromSyscall();
++		ProcessDLQueueFromSyscall(true);
+ 	}
+ 	return hleNoLog(retval);
+ }
+@@ -488,6 +523,7 @@ static int sceGeListUpdateStallAddr(u32 displayListID, u32 stallAddress) {
+ // 0 : wait for completion. 1:check and return
+ int sceGeListSync(u32 displayListID, u32 mode) {
+ 	hleEatCycles(220);  // Fudged without measuring, copying sceGeContinue.
++	GeThreadSync();
+ 	gstate_c.textureSyncTimeDomain++;
+ 	return hleLogDebug(Log::sceGe, gpu->ListSync(LIST_ID_MAGIC ^ displayListID, mode));
+ }
+@@ -498,6 +534,12 @@ static u32 sceGeDrawSync(u32 mode) {
+ 		hleEatCycles(500000); //HACK(?) : Potential fix for Crash Tag Team Racing and a few Gundam games
+ 	else if (!PSP_CoreParameter().compat.flags().DrawSyncInstant)
+ 		hleEatCycles(1240);
++	if (mode == 0 && GeThreadKnownToTakeLonger() && __KernelIsDispatchEnabled() && !__IsInInterrupt() && !PSP_CoreParameter().compat.flags().ColorPickingDrawSyncReadback) {
++		// No need to know for how long yet.
++		__GeWaitCurrentThread(GPU_SYNC_DRAW, 1, "GeDrawSync");
++		return hleLogDebug(Log::sceGe, 0);
++	}
++	GeThreadSync();
+ 	gstate_c.textureSyncTimeDomain++;
+ 	u32 result = gpu->DrawSync(mode);
+ 	if (mode == 0 && PSP_CoreParameter().compat.flags().ColorPickingDrawSyncReadback) {
+@@ -646,6 +688,7 @@ static int sceGeGetMtx(int type, u32 matrixPtr) {
+ }
+ 
+ static u32 sceGeGetCmd(int cmd) {
++	GeThreadSync();
+ 	if (cmd >= 0 && cmd < (int)ARRAY_SIZE(gstate.cmdmem)) {
+ 		// Does not mask away the high bits.  But matrix regs don't read back.
+ 		u32 val = gstate.cmdmem[cmd];
+diff --git a/Core/HLE/sceGe.h b/Core/HLE/sceGe.h
+index 324803a..1b0775b 100644
+--- a/Core/HLE/sceGe.h
++++ b/Core/HLE/sceGe.h
+@@ -54,7 +54,11 @@ void __GeInit();
+ void __GeDoState(PointerWrap &p);
+ void __GeShutdown();
+ bool __GeTriggerSync(GPUSyncType waitType, int id, u64 atTicks);
+-bool __GeTriggerInterrupt(int listid, u32 pc, u64 atTicks);
++// A thread was woken up, possibly by a GE callback.
++void __GeNotifyThreadWoken();
++// Whether some thread might be waiting for the GE, as far as we can tell.
++bool __GeMayWakeThreads();
++void __GeTriggerInterrupt(int listid, u32 pc, u32 cmd, u64 atTicks);
+ // Forgets the GE interrupts that have been raised but not taken, as resetting the GE does.
+ void __GeCancelRaisedInterrupts(bool interruptRunning);
+ void __GeWaitCurrentThread(GPUSyncType type, SceUID waitId, const char *reason);
+diff --git a/Core/HLE/sceKernel.cpp b/Core/HLE/sceKernel.cpp
+index 42d852d..b39f267 100644
+--- a/Core/HLE/sceKernel.cpp
++++ b/Core/HLE/sceKernel.cpp
+@@ -450,7 +450,7 @@ int sceKernelDcacheInvalidateRange(u32 addr, int size)
+ 		}
+ 
+ 		if (addr != 0) {
+-			gpu->InvalidateCache(addr, size, GPU_INVALIDATE_HINT);
++			gpu.Unsynced()->QueueInvalidateCache(addr, size, GPU_INVALIDATE_HINT);
+ 		}
+ 	}
+ 	hleEatCycles(190);
+@@ -472,7 +472,7 @@ int sceKernelDcacheWritebackAll()
+ #endif
+ 	// Some games seem to use this a lot, it doesn't make sense
+ 	// to zap the whole texture cache.
+-	gpu->InvalidateCache(0, -1, GPU_INVALIDATE_ALL);
++	gpu.Unsynced()->QueueInvalidateCache(0, -1, GPU_INVALIDATE_ALL);
+ 	hleEatCycles(3524);
+ 	hleReSchedule("dcache writeback all");
+ 	return hleNoLog(0);
+@@ -487,7 +487,7 @@ int sceKernelDcacheWritebackRange(u32 addr, int size)
+ 		return hleLogError(Log::sceKernel, SCE_KERNEL_ERROR_INVALID_SIZE);
+ 
+ 	if (size > 0 && addr != 0) {
+-		gpu->InvalidateCache(addr, size, GPU_INVALIDATE_HINT);
++		gpu.Unsynced()->QueueInvalidateCache(addr, size, GPU_INVALIDATE_HINT);
+ 	}
+ 	hleEatCycles(165);
+ 	return hleNoLog(0);
+@@ -502,7 +502,7 @@ int sceKernelDcacheWritebackInvalidateRange(u32 addr, int size)
+ 		return hleLogError(Log::sceKernel, SCE_KERNEL_ERROR_INVALID_SIZE);
+ 
+ 	if (size > 0 && addr != 0) {
+-		gpu->InvalidateCache(addr, size, GPU_INVALIDATE_HINT);
++		gpu.Unsynced()->QueueInvalidateCache(addr, size, GPU_INVALIDATE_HINT);
+ 	}
+ 	hleEatCycles(165);
+ 	return hleNoLog(0);
+@@ -512,7 +512,7 @@ int sceKernelDcacheWritebackInvalidateAll() {
+ #ifdef LOG_CACHE
+ 	NOTICE_LOG(Log::CPU,"sceKernelDcacheInvalidateAll()");
+ #endif
+-	gpu->InvalidateCache(0, -1, GPU_INVALIDATE_ALL);
++	gpu.Unsynced()->QueueInvalidateCache(0, -1, GPU_INVALIDATE_ALL);
+ 	hleEatCycles(1165);
+ 	hleReSchedule("dcache invalidate all");
+ 	return hleLogDebug(Log::CPU, 0, "Dcache invalidated");
+diff --git a/Core/HLE/sceKernelInterrupt.cpp b/Core/HLE/sceKernelInterrupt.cpp
+index c8344c2..ec17f6f 100644
+--- a/Core/HLE/sceKernelInterrupt.cpp
++++ b/Core/HLE/sceKernelInterrupt.cpp
+@@ -806,7 +806,9 @@ static u32 sceKernelMemcpy(u32 dst, u32 src, u32 size) {
+ 	if (Memory::IsVRAMAddress(src) || Memory::IsVRAMAddress(dst)) {
+ 		skip = gpu->PerformMemoryCopy(dst, src, size);
+ 	}
+-	gpu->NotifyVideoCopy(dst, src, size);
++	if (gpu.Unsynced()->HasVideos()) {
++		gpu->NotifyVideoCopy(dst, src, size);
++	}
+ 
+ 	// Technically should crash if these are invalid and size > 0...
+ 	// Checking just the two ends isn't enough: a range can start and end in valid memory with a gap in between.
+diff --git a/Core/HLE/sceKernelThread.cpp b/Core/HLE/sceKernelThread.cpp
+index 5b70406..79e8ce0 100644
+--- a/Core/HLE/sceKernelThread.cpp
++++ b/Core/HLE/sceKernelThread.cpp
+@@ -46,6 +46,7 @@
+ #include "Core/HLE/sceKernel.h"
+ #include "Core/HLE/sceKernelMemory.h"
+ #include "Core/HLE/sceKernelThread.h"
++#include "Core/HLE/sceGe.h"
+ #include "Core/HLE/sceKernelModule.h"
+ #include "Core/HLE/sceKernelInterrupt.h"
+ #include "Core/HLE/KernelThreadDebugInterface.h"
+@@ -3322,6 +3323,7 @@ void PSPThread::setReturnValue(u64 retval) {
+ }
+ 
+ void PSPThread::resumeFromWait() {
++	__GeNotifyThreadWoken();
+ 	nt.status &= ~THREADSTATUS_WAIT;
+ 	waitPausedForCallback = false;
+ 	if (!(nt.status & (THREADSTATUS_WAITSUSPEND | THREADSTATUS_DORMANT | THREADSTATUS_DEAD)))
+diff --git a/Core/HLE/sceRtc.cpp b/Core/HLE/sceRtc.cpp
+index 8b0487d..1089093 100644
+--- a/Core/HLE/sceRtc.cpp
++++ b/Core/HLE/sceRtc.cpp
+@@ -277,6 +277,27 @@ static u32 sceRtcGetTickResolution()
+ 	return hleLogDebug(Log::sceRtc, 1000000);
+ }
+ 
++// Some games (Dante's Inferno) wait by reading the clock over and over. That's all the CPU does then, so let
++// more time pass per read. Only if the same code keeps calling with next to nothing done in between.
++static int CyclesForClockRead(int cycles) {
++	constexpr int MAX_CYCLES_BETWEEN = 200;
++	constexpr int MIN_READS = 16;
++	static u64 lastReadTicks;
++	static u32 lastReadRA;
++	static int reads;
++
++	const u64 now = CoreTiming::GetTicks(currentMIPS);
++	const u32 ra = currentMIPS->r[MIPS_REG_RA];
++	reads = ra == lastReadRA && now - lastReadTicks <= MAX_CYCLES_BETWEEN ? reads + 1 : 0;
++	if (reads >= MIN_READS) {
++		// But not past the next event.
++		cycles += std::clamp(currentMIPS->downcount - cycles, 0, (int)usToCycles(20));
++	}
++	lastReadRA = ra;
++	lastReadTicks = now + cycles;
++	return cycles;
++}
++
+ static u32 sceRtcGetCurrentTick(u32 tickPtr)
+ {
+ 	VERBOSE_LOG(Log::sceRtc, "sceRtcGetCurrentTick(%08x)", tickPtr);
+@@ -285,7 +306,7 @@ static u32 sceRtcGetCurrentTick(u32 tickPtr)
+ 	if (Memory::IsValid4AlignedRange(tickPtr, 8)) {
+ 		Memory::WriteUnchecked_U64(curTick, tickPtr);
+ 	}
+-	hleEatCycles(300);
++	hleEatCycles(CyclesForClockRead(300));
+ 	hleReSchedule("rtc current tick");
+ 	return hleNoLog(0);
+ }
+diff --git a/Core/HLE/sceSas.cpp b/Core/HLE/sceSas.cpp
+index 71066b7..bafbdde 100644
+--- a/Core/HLE/sceSas.cpp
++++ b/Core/HLE/sceSas.cpp
+@@ -180,8 +180,8 @@ void __SasInit() {
+ 
+ 	sasMixEvent = CoreTiming::RegisterEvent("SasMix", sasMixFinish);
+ 
+-	// Off by default. The mix is short, and the game soon waits for it, so it's usually faster on the emulation thread:
+-	// phones tend to run this thread on a slow core.
++	// The mix is short, and the game soon waits for it, so on phones, that tend to run this thread on a slow core, it's
++	// usually faster on the emulation thread. With four equal cores that have some time left, it's better here.
+ 	if (g_Config.bSASMixingThread) {
+ 		sasThreadState = SasThreadState::READY;
+ 		g_sasThread = std::thread(__SasThread);
+@@ -270,12 +270,19 @@ static u32 sceSasGetEndFlag(u32 core) {
+ 	return hleLogVerbose(Log::sceSas, endFlag);
+ }
+ 
+-static int delaySasResult(int result) {
++// Before the mix gets queued: that ends voices, and it may do so on the thread.
++static int estimateMix() {
++	__SasDrain();
++	return sas->EstimateMixUs();
++}
++
++static int delaySasResult(int result, int mixUs) {
+ 	// The mix runs on the Media Engine, after anything else it's busy with.
+-	const int usec = MEScheduleJob(sas->EstimateMixUs());
++	const int usec = MEScheduleJob(mixUs);
+ 
+ 	// Nothing can wait in an interrupt handler (the wait would go to the idle thread it runs on.)
+ 	if (__IsInInterrupt()) {
++		__SasDrain();
+ 		return result;
+ 	}
+ 
+@@ -300,9 +307,10 @@ static u32 _sceSasCore(u32 core, u32 outAddr) {
+ 		return hleLogError(Log::sceSas, SCE_KERNEL_ERROR_CAN_NOT_WAIT, "dispatch disabled");
+ 	}
+ 
++	const int mixUs = estimateMix();
+ 	__SasEnqueueMix(outAddr);
+ 
+-	return hleLogVerbose(Log::sceSas, delaySasResult(0));
++	return hleLogVerbose(Log::sceSas, delaySasResult(0, mixUs));
+ }
+ 
+ // Another way of running the mixer, the inoutAddr should be both input and output
+@@ -319,9 +327,10 @@ static u32 _sceSasCoreWithMix(u32 core, u32 inoutAddr, int leftVolume, int right
+ 		return hleLogError(Log::sceSas, SCE_KERNEL_ERROR_CAN_NOT_WAIT, "dispatch disabled");
+ 	}
+ 
++	const int mixUs = estimateMix();
+ 	__SasEnqueueMix(inoutAddr, inoutAddr, leftVolume, rightVolume);
+ 
+-	return delaySasResult(hleLogVerbose(Log::sceSas, 0));
++	return delaySasResult(hleLogVerbose(Log::sceSas, 0), mixUs);
+ }
+ 
+ static u32 sceSasSetVoice(u32 core, int voiceNum, u32 vagAddr, int size, int loop) {
+diff --git a/Core/HW/SasAudio.cpp b/Core/HW/SasAudio.cpp
+index 0111d66..62f2431 100644
+--- a/Core/HW/SasAudio.cpp
++++ b/Core/HW/SasAudio.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include <algorithm>
+ 
++#include "Common/Math/SIMDHeaders.h"
+ #include "Common/Profiler/Profiler.h"
+ 
+ #include "Common/Serialize/SerializeFuncs.h"
+@@ -142,7 +143,7 @@ void VagDecoder::GetSamples(s16 *outSamples, int numSamples) {
+ 	const u8 *readp = Memory::GetPointerUnchecked(read_);
+ 	const u8 *origp = readp;
+ 
+-	for (int i = 0; i < numSamples; i++) {
++	for (int i = 0; i < numSamples; ) {
+ 		if (curSample == 28) {
+ 			if (loopAtNextBlock_) {
+ 				VERBOSE_LOG(Log::SasMix, "Looping VAG from block %d/%d to %d", curBlock_, numBlocks_, loopStartBlock_);
+@@ -161,7 +162,10 @@ void VagDecoder::GetSamples(s16 *outSamples, int numSamples) {
+ 			}
+ 		}
+ 		_dbg_assert_(curSample < 28);
+-		outSamples[i] = samples[curSample++];
++		const int count = std::min(28 - curSample, numSamples - i);
++		memcpy(outSamples + i, samples + curSample, count * sizeof(s16));
++		curSample += count;
++		i += count;
+ 	}
+ 
+ 	if (readp > origp) {
+@@ -471,6 +475,8 @@ void SasInstance::ClearGrainSize() {
+ 	sendBuffer = nullptr;
+ 	sendBufferDownsampled = nullptr;
+ 	sendBufferProcessed = nullptr;
++	delete[] voiceSamples_;
++	voiceSamples_ = nullptr;
+ }
+ 
+ void SasInstance::SetGrainSize(int newGrainSize) {
+@@ -490,6 +496,8 @@ void SasInstance::SetGrainSize(int newGrainSize) {
+ 	memset(sendBuffer, 0, sizeof(int) * grainSize * 2);
+ 	memset(sendBufferDownsampled, 0, sizeof(s16) * grainSize);
+ 	memset(sendBufferProcessed, 0, sizeof(s16) * grainSize * 2);
++	delete[] voiceSamples_;
++	voiceSamples_ = new s16[grainSize]{};
+ }
+ 
+ // How long the Media Engine takes to mix one grain. Measured on a PSP (pspautotests
+@@ -580,6 +588,28 @@ bool SasVoice::HaveSamplesEnded() const {
+ 	}
+ }
+ 
++// Adds a voice to an interleaved stereo buffer. The samples and volumes (up to PSP_SAS_VOL_MAX) fit in 16 bits.
++static void AddScaled(int *out, const s16 *in, int count, int volL, int volR) {
++	int i = 0;
++#if PPSSPP_ARCH(ARM64_NEON)
++	for (; i + 8 <= count; i += 8) {
++		const int16x8_t v = vld1q_s16(in + i);
++		int32x4x2_t a = vld2q_s32(out + i * 2);
++		int32x4x2_t b = vld2q_s32(out + i * 2 + 8);
++		a.val[0] = vsraq_n_s32(a.val[0], vmull_n_s16(vget_low_s16(v), volL), 12);
++		a.val[1] = vsraq_n_s32(a.val[1], vmull_n_s16(vget_low_s16(v), volR), 12);
++		b.val[0] = vsraq_n_s32(b.val[0], vmull_high_n_s16(v, volL), 12);
++		b.val[1] = vsraq_n_s32(b.val[1], vmull_high_n_s16(v, volR), 12);
++		vst2q_s32(out + i * 2, a);
++		vst2q_s32(out + i * 2 + 8, b);
++	}
++#endif
++	for (; i < count; i++) {
++		out[i * 2] += (in[i] * volL) >> 12;
++		out[i * 2 + 1] += (in[i] * volR) >> 12;
++	}
++}
++
+ void SasInstance::MixVoice(SasVoice &voice) {
+ 	switch (voice.type) {
+ 	case VOICETYPE_VAG:
+@@ -633,6 +663,7 @@ void SasInstance::MixVoice(SasVoice &voice) {
+ 		}
+ 
+ 		const bool needsInterp = voicePitch != PSP_SAS_PITCH_BASE || (sampleFrac & PSP_SAS_PITCH_MASK) != 0;
++		s16 *voiceSamples = voiceSamples_;
+ 		for (int i = delay; i < grainSize; i++) {
+ 			const int16_t *s = mixTemp_ + (sampleFrac >> PSP_SAS_PITCH_BASE_SHIFT);
+ 
+@@ -656,15 +687,16 @@ void SasInstance::MixVoice(SasVoice &voice) {
+ 			// Again, we round up by adding (1 << 14) first (*after* multiplying.)
+ 			sample = ((sample * envelopeValue) + (1 << 14)) >> 15;
+ 
+-			// We mix into this 32-bit temp buffer and clip in a second loop
+-			// Ideally, the shift right should be there too but for now I'm concerned about
+-			// not overflowing.
+-			mixBuffer[i * 2] += (sample * voice.volumeLeft) >> 12;
+-			mixBuffer[i * 2 + 1] += (sample * voice.volumeRight) >> 12;
+-			sendBuffer[i * 2] += sample * voice.effectLeft >> 12;
+-			sendBuffer[i * 2 + 1] += sample * voice.effectRight >> 12;
++			voiceSamples[i] = (s16)sample;
+ 		}
+ 
++		// We mix into 32-bit buffers and clip in a second loop.
++		// Ideally, the shift right should be there too but for now I'm concerned about
++		// not overflowing.
++		AddScaled(mixBuffer + delay * 2, voiceSamples + delay, grainSize - delay, voice.volumeLeft, voice.volumeRight);
++		if (voice.effectLeft || voice.effectRight)
++			AddScaled(sendBuffer + delay * 2, voiceSamples + delay, grainSize - delay, voice.effectLeft, voice.effectRight);
++
+ 		voice.resampleHist[0] = mixTemp_[tempPos - 2];
+ 		voice.resampleHist[1] = mixTemp_[tempPos - 1];
+ 
+diff --git a/Core/HW/SasAudio.h b/Core/HW/SasAudio.h
+index 01a5580..df3286e 100644
+--- a/Core/HW/SasAudio.h
++++ b/Core/HW/SasAudio.h
+@@ -336,6 +336,7 @@ class SasInstance {
+ private:
+ 	SasReverb reverb_;
+ 	int grainSize = 0;
++	int16_t *voiceSamples_ = nullptr;  // One voice after its envelope, grainSize long.
+ 	int16_t mixTemp_[PSP_SAS_MAX_GRAIN * 4 + 2 + 16];  // some extra margin for very high pitches.
+ };
+ 
+diff --git a/Core/MIPS/ARM64/Arm64IRAsm.cpp b/Core/MIPS/ARM64/Arm64IRAsm.cpp
+index 55731c4..f3f4440 100644
+--- a/Core/MIPS/ARM64/Arm64IRAsm.cpp
++++ b/Core/MIPS/ARM64/Arm64IRAsm.cpp
+@@ -333,10 +333,14 @@ void Arm64JitBackend::GenerateFixedCode(MIPSState *mipsState) {
+ 	unwind_.push_back(vfpuUnwind);
+ 	vfpuDot_ = GenerateArm64VfpuDotCall(this, &fp_, CTXREG, vfpuDotSpecial_, &vfpuUnwind);
+ 	unwind_.push_back(vfpuUnwind);
++	const u8 *generalMultiDot[5]{};
+ 	for (int terms = 2; terms <= 4; terms++) {
+-		vfpuMultiDot_[terms] = GenerateArm64VfpuMultiDot(this, &fp_, CTXREG, terms, &vfpuUnwind);
++		generalMultiDot[terms] = GenerateArm64VfpuMultiDot(this, &fp_, CTXREG, terms, &vfpuUnwind);
+ 		unwind_.push_back(vfpuUnwind);
+ 	}
++	// The ones that are used most, next to each other. They have no frame.
++	for (int terms = 2; terms <= 4; terms++)
++		vfpuMultiDot_[terms] = GenerateArm64VfpuMultiDotFast(this, &fp_, terms, generalMultiDot[terms]);
+ 
+ 	// Leave this at the end, add more stuff above.
+ 	if (enableDisasm) {
+diff --git a/Core/MIPS/ARM64/Arm64IRCompBranch.cpp b/Core/MIPS/ARM64/Arm64IRCompBranch.cpp
+index 60d0de1..814a458 100644
+--- a/Core/MIPS/ARM64/Arm64IRCompBranch.cpp
++++ b/Core/MIPS/ARM64/Arm64IRCompBranch.cpp
+@@ -56,15 +56,25 @@ void Arm64JitBackend::CompIR_Exit(IRInst inst) {
+ 		MovToPC(SCRATCH1);
+ 		{
+ 			// Out of the downcount, or no block yet: the dispatcher, with the PC stored.
+-			FixupBranch inTime = TBZ(DOWNCOUNTREG, 31);
+-			B(hooks_.dispatcher);
+-			SetJumpTarget(inTime);
++			// TBNZ reaches 32 KB.
++			const bool coldInReach = coldPtr_ && GetCodePointer() - coldDispatcher_ < 0x7FF0;
++			if (coldInReach) {
++				TBNZ(DOWNCOUNTREG, 31, coldDispatcher_);
++			} else {
++				FixupBranch inTime = TBZ(DOWNCOUNTREG, 31);
++				B(hooks_.dispatcher);
++				SetJumpTarget(inTime);
++			}
+ 			ANDI2R(SCRATCH1, SCRATCH1, Memory::BLOCK_SHADOW_ENTRY_MASK);
+ 			MOVP2R(SCRATCH2_64, mips_->space->blockShadow);
+ 			LDR(SCRATCH1, SCRATCH2_64, SCRATCH1_64);
+-			FixupBranch found = CBNZ(SCRATCH1);
+-			B(dispatcherNoCheck_);
+-			SetJumpTarget(found);
++			if (coldInReach) {
++				CBZ(SCRATCH1, coldDispatcher_);
++			} else {
++				FixupBranch found = CBNZ(SCRATCH1);
++				B(dispatcherNoCheck_);
++				SetJumpTarget(found);
++			}
+ 			ADD(SCRATCH1_64, JITBASEREG, SCRATCH1_64);
+ 			BR(SCRATCH1_64);
+ 		}
+diff --git a/Core/MIPS/ARM64/Arm64IRJit.cpp b/Core/MIPS/ARM64/Arm64IRJit.cpp
+index 8489b8e..e1d691a 100644
+--- a/Core/MIPS/ARM64/Arm64IRJit.cpp
++++ b/Core/MIPS/ARM64/Arm64IRJit.cpp
+@@ -46,6 +46,12 @@ static constexpr int MIN_BLOCK_NORMAL_LEN = 12;
+ // As long as we can fit a B, we should be fine.
+ static constexpr int MIN_BLOCK_EXIT_LEN = 4;
+ 
++// A block starts at most this far after the end of a cold area it uses, which TBNZ has to reach (32 KB).
++static constexpr ptrdiff_t COLD_AREA_REACH = 0x7000;
++static constexpr int COLD_AREA_SIZE = 0x2000;
++// Two MOVs and B.
++static constexpr int COLD_JUMP_LEN = 12;
++
+ Arm64JitBackend::Arm64JitBackend(JitOptions &jitopt)
+ 	: jo(jitopt), regs_(&jo), fp_(this) {
+ 	// Automatically disable incompatible options. Pointerify also depends on the CPU's memory base,
+@@ -167,6 +173,8 @@ bool Arm64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *ins
+ 		}
+ 	}
+ 	BeginWrite(std::min(GetSpaceLeft(), sizeEstimate));
++	PrepareColdArea();
++	const u8 *coldStart = coldPtr_;
+ 
+ 	bool wroteCheckedOffset = false;
+ 	if (jo.enableBlocklink && !jo.useBackJump) {
+@@ -176,10 +184,14 @@ bool Arm64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *ins
+ 		WriteDebugPC(startPC);
+ 
+ 		// Check the sign bit to check if negative.
+-		FixupBranch normalEntry = TBZ(DOWNCOUNTREG, 31);
+-		MOVI2R(SCRATCH1, startPC);
+-		B(outerLoopPCInSCRATCH1_);
+-		SetJumpTarget(normalEntry);
++		if (coldPtr_) {
++			TBNZ(DOWNCOUNTREG, 31, WriteColdJump(startPC, outerLoopPCInSCRATCH1_));
++		} else {
++			FixupBranch normalEntry = TBZ(DOWNCOUNTREG, 31);
++			MOVI2R(SCRATCH1, startPC);
++			B(outerLoopPCInSCRATCH1_);
++			SetJumpTarget(normalEntry);
++		}
+ 	}
+ 
+ 	// Don't worry, the codespace isn't large enough to overflow offsets.
+@@ -290,6 +302,8 @@ bool Arm64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *ins
+ 	const u8 *flushStart, *flushEnd;
+ 	TakeIcacheFlushRange(&flushStart, &flushEnd);
+ 	AddPendingIcacheFlush(flushStart, flushEnd);
++	if (coldPtr_ != coldStart)
++		AddPendingIcacheFlush(coldStart, coldPtr_);
+ 	compilingBlockNum_ = -1;
+ 
+ 	return true;
+@@ -310,6 +324,34 @@ void Arm64JitBackend::FlushPendingIcache() {
+ 	numPendingFlushes_ = 0;
+ }
+ 
++// Makes sure the block about to be written has a cold area in reach, with space for all its jumps.
++void Arm64JitBackend::PrepareColdArea() {
++	// Those are written out of order, which the write protection of whole pages isn't made for.
++	if (PlatformIsWXExclusive() || !jo.enableBlocklink)
++		return;
++	constexpr int NEEDED = (IRNativeBlock::MAX_EXITS + 1) * COLD_JUMP_LEN;
++	if (coldPtr_ && coldEnd_ - coldPtr_ >= NEEDED && GetCodePointer() - coldPtr_ < COLD_AREA_REACH)
++		return;
++	coldPtr_ = nullptr;
++	coldEnd_ = nullptr;
++	if (GetSpaceLeft() < COLD_AREA_SIZE + 0x1000)
++		return;
++	coldDispatcher_ = GetCodePointer();
++	B(hooks_.dispatcher);
++	coldPtr_ = GetCodePointer();
++	ReserveCodeSpace(COLD_AREA_SIZE);
++	coldEnd_ = GetCodePointer();
++}
++
++const u8 *Arm64JitBackend::WriteColdJump(uint32_t pc, const u8 *target) {
++	const u8 *start = coldPtr_;
++	ARM64XEmitter emitter(start, GetWritablePtrFromCodePtr(start));
++	emitter.MOVI2R(SCRATCH1, pc);
++	emitter.B(target);
++	coldPtr_ = emitter.GetCodePointer();
++	return start;
++}
++
+ void Arm64JitBackend::WriteConstExit(uint32_t pc) {
+ 	int block_num = FindBlockByStart(pc);
+ 	const IRNativeBlock *nativeBlock = GetNativeBlock(block_num);
+@@ -317,6 +359,8 @@ void Arm64JitBackend::WriteConstExit(uint32_t pc) {
+ 	int exitStart = (int)GetOffset(GetCodePointer());
+ 	if (block_num >= 0 && jo.enableBlocklink && nativeBlock && nativeBlock->checkedOffset != 0) {
+ 		B(GetBasePtr() + nativeBlock->checkedOffset);
++	} else if (coldPtr_ && coldEnd_ - coldPtr_ >= COLD_JUMP_LEN) {
++		B(WriteColdJump(pc, dispatcherPCInSCRATCH1_));
+ 	} else {
+ 		MOVI2R(SCRATCH1, pc);
+ 		B(dispatcherPCInSCRATCH1_);
+@@ -445,6 +489,8 @@ bool Arm64JitBackend::DescribeCodePtr(const u8 *ptr, std::string &name) const {
+ 
+ void Arm64JitBackend::ClearAllBlocks() {
+ 	const size_t end = ClearCodeSpace(jitStartOffset_);
++	coldPtr_ = nullptr;
++	coldEnd_ = nullptr;
+ 	// Whatever was pending is in there.
+ 	numPendingFlushes_ = 0;
+ 	FlushIcacheSection(region + jitStartOffset_, region + end);
+diff --git a/Core/MIPS/ARM64/Arm64IRJit.h b/Core/MIPS/ARM64/Arm64IRJit.h
+index 5f7f702..bb63775 100644
+--- a/Core/MIPS/ARM64/Arm64IRJit.h
++++ b/Core/MIPS/ARM64/Arm64IRJit.h
+@@ -81,6 +81,8 @@ class Arm64JitBackend : public Arm64Gen::ARM64CodeBlock, public IRNativeBackend
+ 	void FlushAll();
+ 
+ 	void WriteConstExit(uint32_t pc);
++	void PrepareColdArea();
++	const u8 *WriteColdJump(uint32_t pc, const u8 *target);
+ 	void OverwriteExit(int srcOffset, int len, int block_num) override;
+ 
+ 	void CompIR_Arith(IRInst inst) override;
+@@ -185,6 +187,14 @@ class Arm64JitBackend : public Arm64Gen::ARM64CodeBlock, public IRNativeBackend
+ 	void *unwindTable_ = nullptr;
+ 
+ 	int jitStartOffset_ = 0;
++
++	// Where the code that rarely runs goes, a piece at a time: jumps to the dispatcher with a PC, which a block needs
++	// at its start and for each exit until it's linked. In the blocks, they'd be a sixth of what the instruction cache
++	// holds. Null if there's no such area.
++	const u8 *coldPtr_ = nullptr;
++	const u8 *coldEnd_ = nullptr;
++	// A jump to the dispatcher in there, for whatever has stored the PC.
++	const u8 *coldDispatcher_ = nullptr;
+ 	int compilingBlockNum_ = -1;
+ 	// The block's instructions while compiling, for looking at the next one.
+ 	const IRInst *compilingInsts_ = nullptr;
+diff --git a/Core/MIPS/ARM64/Arm64VfpuDot.h b/Core/MIPS/ARM64/Arm64VfpuDot.h
+index bc21d64..189bf4c 100644
+--- a/Core/MIPS/ARM64/Arm64VfpuDot.h
++++ b/Core/MIPS/ARM64/Arm64VfpuDot.h
+@@ -446,4 +446,128 @@ inline const u8 *GenerateArm64VfpuMultiDot(Arm64Gen::ARM64XEmitter *e, Arm64Gen:
+ 	return start;
+ }
+ 
++// GenerateArm64VfpuMultiDot() for ordinary numbers, in a quarter less time. Anything else goes to general, which is
++// what that returned: a vector lane that's below 2^-47 but not zero, a product from about 2^53, inf, NaN, or a rounding
++// mode that's not to nearest. Same registers, and the operands stay as they are until it's decided.
++//
++// On a Cortex-A35 each instruction on a full register takes two cycles, whichever it is, and on half a register one.
++inline const u8 *GenerateArm64VfpuMultiDotFast(Arm64Gen::ARM64XEmitter *e, Arm64Gen::ARM64FloatEmitter *fp, int terms, const u8 *general) {
++	using namespace Arm64Gen;
++	auto D = [](ARM64Reg q) { return EncodeRegToDouble(q); };
++	const u8 *start = e->AlignCode16();
++	const ARM64Reg X[4] = { Q0, Q1, Q2, Q3 };
++	const ARM64Reg Y = Q4;
++	const ARM64Reg E[4] = { Q19, Q20, Q21, Q22 };
++	const ARM64Reg P[4] = { Q23, Q24, Q25, Q26 };
++	const ARM64Reg T[4] = { Q28, Q29, Q30, Q31 };
++	const ARM64Reg YE = Q5, YM = Q6, ONE = Q7, TOP = Q16, TOPMASK = Q17, SIGNEXP = Q18, small = Q27;
++
++	// The signs and exponents alone are floats, powers of two, so one multiply adds the exponents, multiplies the signs
++	// and makes zero of zeroes and denormals. The vector's are scaled by 2^75, so that no product that's not zero gets
++	// an exponent below 28. Then a zero is always shifted out completely below.
++	e->MRS(X16, FIELD_FPCR);
++	fp->MVNI(32, SIGNEXP, 0x7F, 16, true);  // 0xFF800000
++	fp->MOVI(32, D(T[0]), 0x65, 24);  // 2^75
++	fp->SHL(32, YM, Y, 8);
++	fp->AND(YE, Y, SIGNEXP);
++	// Whether a lane of the vector is too small for that, in its upper half without the sign, but not zero.
++	fp->SHRN(16, D(small), Y, 16);
++	fp->MOVI(32, TOP, 0x40, 24);
++	fp->ORR(32, YM, 0x80, 24);
++	fp->FMUL(32, YE, YE, T[0], 0);
++	fp->SHL(16, D(small), D(small), 1);
++	fp->MOVI(16, D(T[1]), 0x50, 8);
++	fp->MOVI(32, TOPMASK, 0xC0, 24);
++	fp->USHR(32, YM, YM, 5);
++	fp->CMHI(16, D(T[1]), D(T[1]), D(small));
++	e->TSTI2R(X16, 3 << 22);
++	for (int i = 0; i < terms; i++)
++		fp->SHL(32, P[i], X[i], 7);
++	fp->AND(D(small), D(small), D(T[1]));
++	FixupBranch nearest = e->B(CC_EQ);
++	e->B(general);
++	e->SetJumpTarget(nearest);
++	for (int i = 0; i < terms; i++)
++		fp->AND(E[i], X[i], SIGNEXP);
++	for (int i = 0; i < terms; i++)
++		fp->BIT(P[i], TOP, TOPMASK);
++	for (int i = 0; i < terms; i++)
++		fp->FMUL(32, E[i], E[i], YE, i);
++
++	// The significands, shifted up by 7 and 3, so the top half of twice the product is the product with 2 extra bits.
++	// The low half of the product has the bits dropped, and the lowest one kept on top, which may be there for the
++	// round-to-odd.
++	fp->MOVI(32, ONE, 1);
++	for (int i = 0; i < terms; i++) {
++		fp->MUL(32, T[i], P[i], YM, i);
++		fp->SQDMULH(32, P[i], P[i], YM, i);
++	}
++	for (int i = 0; i < terms; i++)
++		fp->UMIN(32, T[i], T[i], ONE);
++	for (int i = 0; i < terms; i++)
++		fp->ORR(P[i], P[i], T[i]);
++
++	// The signs as 1 or -1 (T), and the exponents. Those are in the lowest byte, where the shift takes them from, with
++	// the sign above it, which working in bytes leaves alone.
++	const ARM64Reg emax = YE, least = YM, tmp = ONE, C28 = TOP, bad = TOPMASK;
++	for (int i = 0; i < terms; i++)
++		fp->SSHR(32, T[i], E[i], 31);
++	fp->MOVI(32, C28, 28);
++	for (int i = 0; i < terms; i++)
++		fp->USHR(32, E[i], E[i], 23);
++	for (int i = 0; i < terms; i++)
++		fp->ORR(32, T[i], 1, 0);
++	fp->UMAX(8, emax, E[0], E[1]);
++	if (terms >= 3)
++		fp->UMAX(8, tmp, E[2], terms == 4 ? E[3] : C28);
++	if (terms != 3)
++		fp->UMAX(8, emax, emax, C28);
++	if (terms >= 3)
++		fp->UMAX(8, emax, emax, tmp);
++	fp->MOVI(8, bad, 0xFF);
++	fp->SUB(8, least, emax, C28);
++	fp->CMEQ(8, bad, bad, emax);
++	for (int i = 0; i < terms; i++)
++		fp->UMAX(8, E[i], E[i], least);
++	fp->XTN(16, D(bad), bad);
++	for (int i = 0; i < terms; i++)
++		fp->SUB(8, E[i], E[i], emax);
++	fp->ORR(D(bad), D(bad), D(small));
++
++	// Align to the largest exponent by truncation, apply the signs, and sum exactly.
++	for (int i = 0; i < terms; i++)
++		fp->USHL(32, P[i], P[i], E[i]);
++	fp->UMOV(64, X17, bad, 0);
++	fp->BIC(32, emax, 1, 8);
++	fp->MOVI(32, tmp, 225);
++	const ARM64Reg sum = P[0];
++	fp->MUL(32, P[0], P[0], T[0]);
++	fp->MUL(32, P[1], P[1], T[1]);
++	if (terms >= 3)
++		fp->MLA(32, P[0], P[2], T[2]);
++	if (terms == 4)
++		fp->MLA(32, P[1], P[3], T[3]);
++	FixupBranch ordinary = e->CBZ(X17);
++	e->B(general);
++	e->SetJumpTarget(ordinary);
++	fp->SUB(32, emax, emax, tmp);
++	fp->ADD(32, sum, P[0], P[1]);
++
++	// As in the general one, but the exponent can't get too large.
++	fp->MOVI(32, Q1, 0x80, 24);
++	fp->ABS(32, Q3, sum);
++	fp->USHR(32, Q3, Q3, 2);
++	fp->UCVTF(32, Q0, Q3);
++	fp->CMTST(32, Q3, Q3, Q3);
++	fp->USHR(32, Q2, Q0, 23);
++	fp->ADD(32, Q2, Q2, emax);
++	fp->SLI(32, Q0, Q2, 23);
++	fp->CMGT(32, Q2, Q2);
++	fp->AND(Q3, Q3, Q2);
++	fp->AND(Q0, Q0, Q3);
++	fp->BIT(Q0, sum, Q1);
++	e->RET();
++	return start;
++}
++
+ }  // namespace MIPSComp
+diff --git a/Core/SaveState.cpp b/Core/SaveState.cpp
+index 060abb6..f86ea46 100644
+--- a/Core/SaveState.cpp
++++ b/Core/SaveState.cpp
+@@ -230,8 +230,10 @@ int g_screenshotFailures;
+ 		__UtilityWaitForIO();
+ 		__SasWaitForMix();
+ 		__IoWaitForAsync();
+-		if (gpu)
++		if (gpu) {
++			GeThreadFinish();
+ 			gpu->FlushPendingDrawing();
++		}
+ 
+ 		auto s = p.Section("SaveStart", 1, 6);
+ 		if (!s)
+diff --git a/Core/System.cpp b/Core/System.cpp
+index 5fd1c2d..ef457a8 100644
+--- a/Core/System.cpp
++++ b/Core/System.cpp
+@@ -1161,7 +1161,10 @@ void PSP_RunLoopWhileState() {
+ 
+ void PSP_RunLoopFor(int cycles) {
+ 	__DisplayStartHostFrame();
++	GeThreadEnterRunLoop();
+ 	Core_RunLoopUntil(CoreTiming::GetTicks(currentMIPS) + cycles);
++	// What follows draws the UI and presents, using the same draw context.
++	GeThreadLeaveRunLoop();
+ }
+ 
+ const char *DumpFileTypeToString(DumpFileType type) {
+diff --git a/GPU/CMakeLists.txt b/GPU/CMakeLists.txt
+index 7a23a6d..3c15f2b 100644
+--- a/GPU/CMakeLists.txt
++++ b/GPU/CMakeLists.txt
+@@ -180,6 +180,8 @@ set(GPU_SOURCES
+ 	GPUCommon.cpp
+ 	GPUCommon.h
+ 	GPUCommonHW.cpp
++	GeThread.cpp
++	GeThread.h
+ 	GPUCommonHW.h
+ 	GPUState.cpp
+ 	GPUState.h
+diff --git a/GPU/Common/DepthRaster.cpp b/GPU/Common/DepthRaster.cpp
+index 2b89c01..8d77e1f 100644
+--- a/GPU/Common/DepthRaster.cpp
++++ b/GPU/Common/DepthRaster.cpp
+@@ -271,52 +271,78 @@ void DepthRaster4Triangles(int stats[3], uint16_t *depthBuf, int stride, DepthSc
+ }
+ 
+ // This will always run on the main thread. Though, might consider moving the transforms out and just storing verts instead?
++template<u32 posFmt>
++static inline Vec4F32 LoadUnscaledPos(const u8 *data) {
++	switch (posFmt) {
++	case GE_VTYPE_POS_8BIT: return Vec4F32::LoadConvertS8((const s8 *)data);
++	case GE_VTYPE_POS_16BIT: return Vec4F32::LoadConvertS16((const s16 *)data);
++	default: return Vec4F32::Load((const float *)data);
++	}
++}
++
++// Four at a time, a step of each in turn: one by one, an in-order CPU spends most of its time waiting for the last step.
++template<u32 posFmt>
++static void TransformPositions(float *dest, const float *worldviewproj, const u8 *src, int stride, int count) {
++	// The scale of the position goes into the matrix.
++	const float scale = posFmt == GE_VTYPE_POS_8BIT ? 1.0f / 128.0f : (posFmt == GE_VTYPE_POS_16BIT ? 1.0f / 32768.0f : 1.0f);
++	const Vec4F32 col0 = Vec4F32::Load(worldviewproj) * scale;
++	const Vec4F32 col1 = Vec4F32::Load(worldviewproj + 4) * scale;
++	const Vec4F32 col2 = Vec4F32::Load(worldviewproj + 8) * scale;
++	const Vec4F32 col3 = Vec4F32::Load(worldviewproj + 12);
++
++	int i = 0;
++	for (; i + 4 <= count; i += 4) {
++		const Vec4F32 p0 = LoadUnscaledPos<posFmt>(src);
++		const Vec4F32 p1 = LoadUnscaledPos<posFmt>(src + stride);
++		const Vec4F32 p2 = LoadUnscaledPos<posFmt>(src + stride * 2);
++		const Vec4F32 p3 = LoadUnscaledPos<posFmt>(src + stride * 3);
++		const Vec4F32 xy0 = col0.MulLane<0>(p0) + col1.MulLane<1>(p0);
++		const Vec4F32 xy1 = col0.MulLane<0>(p1) + col1.MulLane<1>(p1);
++		const Vec4F32 xy2 = col0.MulLane<0>(p2) + col1.MulLane<1>(p2);
++		const Vec4F32 xy3 = col0.MulLane<0>(p3) + col1.MulLane<1>(p3);
++		const Vec4F32 z0 = col2.MulLane<2>(p0) + col3;
++		const Vec4F32 z1 = col2.MulLane<2>(p1) + col3;
++		const Vec4F32 z2 = col2.MulLane<2>(p2) + col3;
++		const Vec4F32 z3 = col2.MulLane<2>(p3) + col3;
++		(xy0 + z0).Store(dest);
++		(xy1 + z1).Store(dest + 4);
++		(xy2 + z2).Store(dest + 8);
++		(xy3 + z3).Store(dest + 12);
++		src += stride * 4;
++		dest += 16;
++	}
++	for (; i < count; i++) {
++		const Vec4F32 p = LoadUnscaledPos<posFmt>(src);
++		((col0.MulLane<0>(p) + col1.MulLane<1>(p)) + (col2.MulLane<2>(p) + col3)).Store(dest);
++		src += stride;
++		dest += 4;
++	}
++}
++
+ void DecodeAndTransformForDepthRaster(float *dest, const float *worldviewproj, const void *vertexData, int indexLowerBound, int indexUpperBound, const VertexDecoder *dec, u32 vertTypeID) {
+ 	// TODO: Ditch skinned and morphed prims for now since we don't have a fast way to skin without running the full decoder.
+ 	_dbg_assert_((vertTypeID & (GE_VTYPE_WEIGHT_MASK | GE_VTYPE_MORPHCOUNT_MASK)) == 0);
+ 
+-	int vertexStride = dec->VertexSize();
+-	int offset = dec->posoff;
+-
+-	Mat4F32 mat(worldviewproj);
+-
+-	const u8 *startPtr = (const u8 *)vertexData + indexLowerBound * vertexStride;
+-	int count = indexUpperBound - indexLowerBound + 1;
++	const int stride = dec->VertexSize();
++	const u8 *src = (const u8 *)vertexData + indexLowerBound * stride + dec->posoff;
++	const int count = indexUpperBound - indexLowerBound + 1;
+ 
+ 	switch (vertTypeID & GE_VTYPE_POS_MASK) {
+ 	case GE_VTYPE_POS_FLOAT:
+-		for (int i = 0; i < count; i++) {
+-			const float *data = (const float *)(startPtr + i * vertexStride + offset);
+-			Vec4F32::Load(data).AsVec3ByMatrix44(mat).Store(dest + i * 4);
+-		}
++		TransformPositions<GE_VTYPE_POS_FLOAT>(dest, worldviewproj, src, stride, count);
+ 		break;
+ 	case GE_VTYPE_POS_16BIT:
+-		for (int i = 0; i < count; i++) {
+-			const s16 *data = ((const s16 *)((const s8 *)startPtr + i * vertexStride + offset));
+-			Vec4F32::LoadConvertS16(data).Mul(1.0f / 32768.f).AsVec3ByMatrix44(mat).Store(dest + i * 4);
+-		}
++		TransformPositions<GE_VTYPE_POS_16BIT>(dest, worldviewproj, src, stride, count);
+ 		break;
+ 	case GE_VTYPE_POS_8BIT:
+-		for (int i = 0; i < count; i++) {
+-			const s8 *data = (const s8 *)startPtr + i * vertexStride + offset;
+-			Vec4F32::LoadConvertS8(data).Mul(1.0f / 128.0f).AsVec3ByMatrix44(mat).Store(dest + i * 4);
+-		}
++		TransformPositions<GE_VTYPE_POS_8BIT>(dest, worldviewproj, src, stride, count);
+ 		break;
+ 	}
+ }
+ 
+ void TransformPredecodedForDepthRaster(float *dest, const float *worldviewproj, const void *decodedVertexData, const DecVtxFormat &fmt, int count) {
+-	int vertexStride = fmt.stride;
+-	int offset = fmt.posoff;
+-
+-	Mat4F32 mat(worldviewproj);
+-
+-	const u8 *startPtr = (const u8 *)decodedVertexData;
+ 	// Decoded position format is always float3.
+-	for (int i = 0; i < count; i++) {
+-		const float *data = (const float *)(startPtr + i * vertexStride + offset);
+-		Vec4F32::Load(data).AsVec3ByMatrix44(mat).Store(dest + i * 4);
+-	}
++	TransformPositions<GE_VTYPE_POS_FLOAT>(dest, worldviewproj, (const u8 *)decodedVertexData + fmt.posoff, fmt.stride, count);
+ }
+ 
+ void ConvertPredecodedThroughForDepthRaster(float *dest, const void *decodedVertexData, const VertexDecoder *dec, int count) {
+diff --git a/GPU/Common/DrawEngineCommon.cpp b/GPU/Common/DrawEngineCommon.cpp
+index 1298d5b..b280fa2 100644
+--- a/GPU/Common/DrawEngineCommon.cpp
++++ b/GPU/Common/DrawEngineCommon.cpp
+@@ -448,6 +448,19 @@ struct BoundingBoxConsts {
+ 	Vec4F32 vpZScale;
+ };
+ 
++static __forceinline BoundingBoxConsts GetBoundingBoxConsts(const float *cullMatrix) {
++	BoundingBoxConsts c;
++	c.col0 = Vec4F32::Load(cullMatrix);
++	c.col1 = Vec4F32::Load(cullMatrix + 4);
++	c.col2 = Vec4F32::Load(cullMatrix + 8);
++	c.tx = Vec4F32::Splat(cullMatrix[12]);
++	c.ty = Vec4F32::Splat(cullMatrix[13]);
++	c.tz = Vec4F32::Splat(cullMatrix[14]);
++	c.tw = Vec4F32::Splat(cullMatrix[15]);
++	c.vpZScale = Vec4F32::Splat(gstate.getViewportZScale());
++	return c;
++}
++
+ // Four vertices. depthClip is a template parameter so that it costs nothing in the loop: as a variable, the
+ // compiler rebuilt a lane mask from it for every four.
+ template<u32 posFmt, bool depthClip>
+@@ -500,15 +513,7 @@ static __forceinline void BoundingBoxStep(BoundingBoxState &s, const BoundingBox
+ // than the transform.
+ template<u32 posFmt, u32 idxFmt, bool depthClip>
+ static void ScanBoundingBox(BoundingBoxState &result, const float *cullMatrix, const s8 *srcdata, const void *idata, int stride, int vertexCount) {
+-	BoundingBoxConsts c;
+-	c.col0 = Vec4F32::Load(cullMatrix);
+-	c.col1 = Vec4F32::Load(cullMatrix + 4);
+-	c.col2 = Vec4F32::Load(cullMatrix + 8);
+-	c.tx = Vec4F32::Splat(cullMatrix[12]);
+-	c.ty = Vec4F32::Splat(cullMatrix[13]);
+-	c.tz = Vec4F32::Splat(cullMatrix[14]);
+-	c.tw = Vec4F32::Splat(cullMatrix[15]);
+-	c.vpZScale = Vec4F32::Splat(gstate.getViewportZScale());
++	const BoundingBoxConsts c = GetBoundingBoxConsts(cullMatrix);
+ 
+ 	// A local, so that it stays in registers.
+ 	BoundingBoxState s;
+@@ -527,6 +532,179 @@ static void ScanBoundingBox(BoundingBoxState &result, const float *cullMatrix, c
+ 	result = s;
+ }
+ 
++#if PPSSPP_ARCH(ARM64_NEON)
++
++// Only these four vertices, which are known to be in front of the near plane.
++template<u32 posFmt, u32 idxFmt>
++static void ScanBoundingBoxPicked(BoundingBoxState &s, const float *cullMatrix, const s8 *srcdata, const void *idata, int stride, const int picked[4]) {
++	BoundingBoxStep<posFmt, false>(s, GetBoundingBoxConsts(cullMatrix),
++		BoundingBoxVertex<idxFmt>(srcdata, idata, stride, picked[0]), BoundingBoxVertex<idxFmt>(srcdata, idata, stride, picked[1]),
++		BoundingBoxVertex<idxFmt>(srcdata, idata, stride, picked[2]), BoundingBoxVertex<idxFmt>(srcdata, idata, stride, picked[3]));
++}
++
++// The box around the vertices, as the PSP sees them. Costs a quarter of a scan. Lane 3 is garbage.
++template<u32 posFmt, u32 idxFmt>
++static void ObjectBounds(const s8 *srcdata, const void *idata, int stride, int vertexCount, float32x4_t *center, float32x4_t *extent) {
++	float32x4_t minPos, maxPos;
++	if constexpr (posFmt == GE_VTYPE_POS_8BIT) {
++		int8x8_t mn = vdup_n_s8(127), mx = vdup_n_s8(-128);
++		for (int i = 0; i < vertexCount; i++) {
++			const int8x8_t p = vreinterpret_s8_s32(vld1_dup_s32((const int32_t *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i)));
++			mn = vmin_s8(mn, p);
++			mx = vmax_s8(mx, p);
++		}
++		minPos = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(vmovl_s8(mn)))), 1.0f / 128.0f);
++		maxPos = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(vmovl_s8(mx)))), 1.0f / 128.0f);
++	} else if constexpr (posFmt == GE_VTYPE_POS_16BIT) {
++		// Two at a time, so that they don't wait for each other.
++		int16x4_t mn0 = vdup_n_s16(32767), mx0 = vdup_n_s16(-32768);
++		int16x4_t mn1 = mn0, mx1 = mx0;
++		int i = 0;
++		for (; i + 2 <= vertexCount; i += 2) {
++			const int16x4_t p0 = vld1_s16((const s16 *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i));
++			const int16x4_t p1 = vld1_s16((const s16 *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i + 1));
++			mn0 = vmin_s16(mn0, p0);
++			mn1 = vmin_s16(mn1, p1);
++			mx0 = vmax_s16(mx0, p0);
++			mx1 = vmax_s16(mx1, p1);
++		}
++		if (i < vertexCount) {
++			const int16x4_t p = vld1_s16((const s16 *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i));
++			mn0 = vmin_s16(mn0, p);
++			mx0 = vmax_s16(mx0, p);
++		}
++		minPos = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vmin_s16(mn0, mn1))), 1.0f / 32768.0f);
++		maxPos = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vmax_s16(mx0, mx1))), 1.0f / 32768.0f);
++	} else {
++		// A NaN stays, and then fails every comparison made with it.
++		float32x4_t mn0 = vdupq_n_f32(FLT_MAX), mx0 = vdupq_n_f32(-FLT_MAX);
++		float32x4_t mn1 = mn0, mx1 = mx0;
++		int i = 0;
++		for (; i + 2 <= vertexCount; i += 2) {
++			const float32x4_t p0 = vld1q_f32((const float *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i));
++			const float32x4_t p1 = vld1q_f32((const float *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i + 1));
++			mn0 = vminq_f32(mn0, p0);
++			mn1 = vminq_f32(mn1, p1);
++			mx0 = vmaxq_f32(mx0, p0);
++			mx1 = vmaxq_f32(mx1, p1);
++		}
++		if (i < vertexCount) {
++			const float32x4_t p = vld1q_f32((const float *)BoundingBoxVertex<idxFmt>(srcdata, idata, stride, i));
++			mn0 = vminq_f32(mn0, p);
++			mx0 = vmaxq_f32(mx0, p);
++		}
++		minPos = vminq_f32(mn0, mn1);
++		maxPos = vmaxq_f32(mx0, mx1);
++	}
++	const float32x4_t half = vdupq_n_f32(0.5f);
++	*center = vmulq_f32(vaddq_f32(minPos, maxPos), half);
++	*extent = vmulq_f32(vsubq_f32(maxPos, minPos), half);
++}
++
++enum class BoxResult {
++	Unsure,  // Has to look at every vertex.
++	Outside,  // Every vertex is outside the same side of the clipping cube.
++	InsideZ,  // Every vertex is between the near and far planes, and in the depth range, with room to spare.
++};
++
++// What the box around the vertices tells about all of them. Everything's linear, so what holds for its corners holds
++// for what's in it. Only answers when it's so clear that rounding can't make a difference to what a scan finds.
++static BoxResult TestObjectBounds(const float *cullMatrix, float32x4_t center, float32x4_t extent) {
++	const float32x4_t absCenter = vaddq_f32(vabsq_f32(center), extent);
++	float c4[4], e4[4], a4[4];
++	vst1q_f32(c4, center);
++	vst1q_f32(e4, extent);
++	vst1q_f32(a4, absCenter);
++	const float32x4_t col[4] = { vld1q_f32(cullMatrix), vld1q_f32(cullMatrix + 4), vld1q_f32(cullMatrix + 8), vld1q_f32(cullMatrix + 12) };
++	// The distances to the sides: w + x, w - x, w + y, w - y, and w + z, w - z, w, w. Each with how far the box reaches
++	// from its center, and the size of the terms, which rounding is relative to.
++	static const float signs[8] = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 0.0f, 0.0f };
++	const float32x4_t signXY = vld1q_f32(signs);
++	const float32x4_t signZ = vld1q_f32(signs + 4);
++	float32x4_t dist[2], reach[2], size[2];
++	auto side = [&](int j, float32x4_t c, float32x4_t other, int axis) {
++		const float32x4_t w = vdupq_laneq_f32(c, 3);
++		const float32x4_t sum = vaddq_f32(w, other);
++		const float32x4_t abs = vaddq_f32(vabsq_f32(w), vabsq_f32(other));
++		if (axis == 3) {
++			dist[j] = sum;
++			reach[j] = vdupq_n_f32(0.0f);
++			size[j] = abs;
++			return;
++		}
++		dist[j] = vaddq_f32(dist[j], vmulq_n_f32(sum, c4[axis]));
++		reach[j] = vaddq_f32(reach[j], vmulq_n_f32(vabsq_f32(sum), e4[axis]));
++		size[j] = vaddq_f32(size[j], vmulq_n_f32(abs, a4[axis]));
++	};
++	for (int axis = 3; axis >= 0; axis--) {
++		// x, x, y, y and z, z, z, z
++		const float32x4_t c = col[axis];
++		side(0, c, vmulq_f32(vcombine_f32(vdup_laneq_f32(c, 0), vdup_laneq_f32(c, 1)), signXY), axis);
++		side(1, c, vmulq_f32(vdupq_laneq_f32(c, 2), signZ), axis);
++	}
++	constexpr float ROUNDING = 1.0f / 65536.0f;
++	const float32x4_t marginXY = vmulq_n_f32(size[0], ROUNDING);
++	const float32x4_t marginZ = vmulq_n_f32(size[1], ROUNDING);
++	const float32x4_t zero = vdupq_n_f32(0.0f);
++
++	if (vmaxvq_u32(vcltq_f32(vaddq_f32(vaddq_f32(dist[0], reach[0]), marginXY), zero)) != 0) {
++		return BoxResult::Outside;
++	}
++	// The scan moves the Z sides out by this much at a w of 1, divided by w. So that needs a w that's not near 0.
++	constexpr float DELTA_Z = 0.0000305f;
++	const float32x4_t nearest = vsubq_f32(vsubq_f32(dist[1], reach[1]), marginZ);
++	const float minW = vgetq_lane_f32(nearest, 2);
++	if (!(minW > 0.0f)) {
++		return BoxResult::Unsure;
++	}
++	const float32x4_t farthest = vaddq_f32(vaddq_f32(dist[1], reach[1]), vaddq_f32(marginZ, vdupq_n_f32(DELTA_Z * 1.01f / minW)));
++	if (vmaxv_u32(vclt_f32(vget_low_f32(farthest), vget_low_f32(zero))) != 0) {
++		return BoxResult::Outside;
++	}
++	if (!(vgetq_lane_f32(nearest, 0) > 0.0f) || !(vgetq_lane_f32(nearest, 1) > 0.0f)) {
++		return BoxResult::Unsure;
++	}
++
++	// Then the screen Z has to be clear of all limits, too.
++	const int depthRangeMin = gstate.getDepthRangeMin();
++	const int depthRangeMax = gstate.getDepthRangeMax();
++	if (depthRangeMin == 0 && depthRangeMax == 0xFFFF && !needFragmentDepthClamp()) {
++		return BoxResult::InsideZ;
++	}
++	// z / w at the corners. For a w that's over 0, all others are between those.
++	static const float cornerX[4] = { -1.0f, 1.0f, -1.0f, 1.0f };
++	static const float cornerY[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
++	auto corners = [&](int lane, float32x4_t *lo, float32x4_t *hi) {
++		float m[4];
++		for (int i = 0; i < 4; i++) {
++			m[i] = cullMatrix[i * 4 + lane];
++		}
++		const float mid = (m[0] * c4[0] + m[1] * c4[1]) + (m[2] * c4[2] + m[3]);
++		const float32x4_t xy = vaddq_f32(vaddq_f32(vmulq_n_f32(vld1q_f32(cornerX), m[0] * e4[0]), vmulq_n_f32(vld1q_f32(cornerY), m[1] * e4[1])), vdupq_n_f32(mid));
++		const float32x4_t z = vdupq_n_f32(m[2] * e4[2]);
++		*lo = vsubq_f32(xy, z);
++		*hi = vaddq_f32(xy, z);
++	};
++	float32x4_t z0, z1, w0, w1;
++	corners(2, &z0, &z1);
++	corners(3, &w0, &w1);
++	const float32x4_t r0 = vdivq_f32(z0, w0);
++	const float32x4_t r1 = vdivq_f32(z1, w1);
++	const float error = 4.0f * vgetq_lane_f32(marginZ, 0) / minW;
++	const float minRatio = vminvq_f32(vminq_f32(r0, r1)) - error;
++	const float maxRatio = vmaxvq_f32(vmaxq_f32(r0, r1)) + error;
++	const float scale = gstate.getViewportZScale();
++	const float offset = gstate.getViewportZCenter();
++	const float minZ = std::min(minRatio * scale, maxRatio * scale) + offset - 1.0f;
++	const float maxZ = std::max(minRatio * scale, maxRatio * scale) + offset + 1.0f;
++	if (minZ > (float)depthRangeMin && maxZ < (float)depthRangeMax && minZ > 0.0f && maxZ < 65535.0f) {
++		return BoxResult::InsideZ;
++	}
++	return BoxResult::Unsure;
++}
++
++#endif
++
+ template<u32 posFmt, u32 idxFmt>
+ static bool TestBoundingBoxFast(const float *cullMatrix, const void *vdata, const void *idata, int vertexCount, const VertexDecoder *dec, bool cpuCullSupported, ClipInfoFlags *clipInfoFlags, bool *behindNear) {
+ 	const int stride = dec->VertexSize();
+@@ -534,7 +712,38 @@ static bool TestBoundingBoxFast(const float *cullMatrix, const void *vdata, cons
+ 	const bool depthClip = gstate.isDepthClipEnabled();
+ 
+ 	BoundingBoxState s;
+-	if (depthClip) {
++	bool scan = true;
++#if PPSSPP_ARCH(ARM64_NEON)
++	// Most draws are clearly on or off the screen, which the box around their vertices tells, without transforming them
++	// all. It's not worth it for a few.
++	constexpr int MIN_BOX_VERTICES = 16;
++	if (vertexCount >= MIN_BOX_VERTICES) {
++		float32x4_t center, extent;
++		ObjectBounds<posFmt, idxFmt>(srcdata, idata, stride, vertexCount, &center, &extent);
++		const BoxResult box = TestObjectBounds(cullMatrix, center, extent);
++		if (box == BoxResult::Outside) {
++			return false;
++		}
++		if (box == BoxResult::InsideZ) {
++			// Then what's left to find is a vertex on the inside of each other side, and two that differ in Z. Four of
++			// them will usually do. All others would add nothing to what's checked below.
++			const int picked[4] = { 0, vertexCount / 3, vertexCount * 2 / 3, vertexCount - 1 };
++			ScanBoundingBoxPicked<posFmt, idxFmt>(s, cullMatrix, srcdata, idata, stride, picked);
++			scan = !AnyCompareBitsSet(s.insideLeft) || !AnyCompareBitsSet(s.insideRight) || !AnyCompareBitsSet(s.insideTop) || !AnyCompareBitsSet(s.insideBottom);
++			if (!scan) {
++				// Is it flat? With the offset, which can round two depths to the same.
++				const float vpZOffset = gstate.getViewportZCenter();
++				scan = vminvq_f32(s.minZ.v) + vpZOffset == vmaxvq_f32(s.maxZ.v) + vpZOffset;
++			}
++			if (scan) {
++				s = BoundingBoxState();
++			}
++		}
++	}
++#endif
++	if (!scan) {
++		// Already have it.
++	} else if (depthClip) {
+ 		ScanBoundingBox<posFmt, idxFmt, true>(s, cullMatrix, srcdata, idata, stride, vertexCount);
+ 	} else {
+ 		ScanBoundingBox<posFmt, idxFmt, false>(s, cullMatrix, srcdata, idata, stride, vertexCount);
+@@ -1936,6 +2145,13 @@ void DrawEngineCommon::CommitDepthDraw(const DepthDraw &draw, int vertexCount, i
+ 	batch.indexCount += vertexCount;
+ 	batch.vertexCount += numDecoded;
+ 	batch.draws.push_back(draw);
++
++	// Don't leave all of it for the end of the list, where the game might be waiting for it already
++	// (Syphon Filter: Logan's Shadow).
++	constexpr int SUBMIT_INDICES = 1024;
++	if (batch.indexCount >= SUBMIT_INDICES) {
++		depthWorker_->Submit();
++	}
+ }
+ 
+ void DrawEngineCommon::SubmitQueuedDepth() {
+diff --git a/GPU/Common/FramebufferManagerCommon.cpp b/GPU/Common/FramebufferManagerCommon.cpp
+index 155e8de..6c15c20 100644
+--- a/GPU/Common/FramebufferManagerCommon.cpp
++++ b/GPU/Common/FramebufferManagerCommon.cpp
+@@ -3750,11 +3750,11 @@ bool FramebufferManagerCommon::GetOutputFramebuffer(GPUDebugBuffer &buffer) {
+ // (Except using the GPU might cause problems because of various implementations'
+ // dithering behavior and games that expect exact colors like Danganronpa, so we
+ // can't entirely be rid of the CPU path.) -- unknown
+-void FramebufferManagerCommon::ReadbackFramebuffer(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode, u8 *shadow) {
++bool FramebufferManagerCommon::ReadbackFramebuffer(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode, u8 *shadow) {
+ 	PROFILE_THIS_SCOPE("fb_readback");
+ 	if (w <= 0 || h <= 0) {
+ 		ERROR_LOG(Log::FrameBuf, "Bad inputs to ReadbackFramebufferSync: %d %d %d %d", x, y, w, h);
+-		return;
++		return false;
+ 	}
+ 
+ 	// Note that ReadbackDepthBufferSync can stretch on its own while converting data format, so we don't need to downscale in that case.
+@@ -3786,7 +3786,7 @@ void FramebufferManagerCommon::ReadbackFramebuffer(VirtualFramebuffer *vfb, int
+ 	} else {
+ 		if (!Memory::IsValidRange(fb_address + dstByteOffset, dstSize)) {
+ 			ERROR_LOG_REPORT(Log::G3D, "ReadbackFramebufferSync would write outside of memory, ignoring");
+-			return;
++			return false;
+ 		}
+ 		destPtr = Memory::GetPointerWriteUnchecked(fb_address + dstByteOffset);
+ 	}
+@@ -3795,13 +3795,14 @@ void FramebufferManagerCommon::ReadbackFramebuffer(VirtualFramebuffer *vfb, int
+ 	// Right now that's always 8888.
+ 	DEBUG_LOG(Log::FrameBuf, "Reading framebuffer to mem, fb_address = %08x, ptr=%p", fb_address, destPtr);
+ 
++	bool success;
+ 	if (channel == RASTER_DEPTH) {
+ 		_assert_msg_(vfb && vfb->z_address != 0 && vfb->z_stride != 0, "Depth buffer invalid");
+-		ReadbackDepthbuffer(vfb->fbo,
++		success = ReadbackDepthbuffer(vfb->fbo,
+ 			x * vfb->renderScaleFactor, y * vfb->renderScaleFactor,
+ 			w * vfb->renderScaleFactor, h * vfb->renderScaleFactor, (uint16_t *)destPtr, stride, w, h, mode);
+ 	} else {
+-		draw_->CopyFramebufferToMemory(vfb->fbo, channel == RASTER_COLOR ? Draw::Aspect::COLOR_BIT : Draw::Aspect::DEPTH_BIT, x, y, w, h, destFormat, destPtr, stride, mode, "ReadbackFramebufferSync");
++		success = draw_->CopyFramebufferToMemory(vfb->fbo, channel == RASTER_COLOR ? Draw::Aspect::COLOR_BIT : Draw::Aspect::DEPTH_BIT, x, y, w, h, destFormat, destPtr, stride, mode, "ReadbackFramebufferSync");
+ 	}
+ 
+ 	if (!shadow) {
+@@ -3815,6 +3816,7 @@ void FramebufferManagerCommon::ReadbackFramebuffer(VirtualFramebuffer *vfb, int
+ 	} else {
+ 		gpuStats.perFrame.numReadbacks++;
+ 	}
++	return success;
+ }
+ 
+ bool FramebufferManagerCommon::ReadbackStencilbuffer(Draw::Framebuffer *fbo, int x, int y, int w, int h, uint8_t *pixels, int pixelsStride, Draw::ReadbackMode mode) {
+@@ -3931,12 +3933,25 @@ void FramebufferManagerCommon::ReadFramebufferToMemory(VirtualFramebuffer *vfb,
+ 		return;
+ 	}
+ 
++	// For games that only need to know about what was drawn, a few frames ago is soon enough, and doesn't stall. A small
++	// piece can follow something across the screen, so what matters is what was in it then, not what was at the same
++	// place. The first time there's nothing old yet, so those wait.
++	constexpr int SMALL_PIECE = 32 * 32;
++	const bool delayed = useShadow && PSP_CoreParameter().compat.flags().ReadbackShadowDelayed;
++	const bool smallPiece = delayed && w * h <= SMALL_PIECE;
++
+ 	// This handles any required stretching internally.
+-	if (useShadow) {
++	if (smallPiece) {
++		if (!ReadbackFramebuffer(vfb, x, y, w, h, channel, Draw::ReadbackMode::OLD_PIECE_OK)) {
++			ReadbackFramebuffer(vfb, x, y, w, h, channel, mode);
++		}
++	} else if (useShadow) {
+ 		// The shadow covers all of the buffer that can be read, in its memory layout.
+ 		std::vector<u8> &shadow = readbackShadows_[vfb];
+ 		shadow.resize((size_t)vfb->fb_stride * vfb->bufferHeight * BufferFormatBytesPerPixel(vfb->fb_format));
+-		ReadbackFramebuffer(vfb, 0, 0, ShadowWidth(vfb), vfb->bufferHeight, channel, mode, shadow.data());
++		if (!delayed || !ReadbackFramebuffer(vfb, 0, 0, ShadowWidth(vfb), vfb->bufferHeight, channel, Draw::ReadbackMode::OLD_DATA_OK, shadow.data())) {
++			ReadbackFramebuffer(vfb, 0, 0, ShadowWidth(vfb), vfb->bufferHeight, channel, mode, shadow.data());
++		}
+ 		vfb->readbackShadowValid = true;
+ 		vfb->usageFlags |= FB_USAGE_DOWNLOAD;
+ 		if (!ReadFromShadow(vfb, x, y, w, h)) {
+diff --git a/GPU/Common/FramebufferManagerCommon.h b/GPU/Common/FramebufferManagerCommon.h
+index 821759a..bc3cac6 100644
+--- a/GPU/Common/FramebufferManagerCommon.h
++++ b/GPU/Common/FramebufferManagerCommon.h
+@@ -613,7 +613,8 @@ class FramebufferManagerCommon {
+ 
+ protected:
+ 	// With shadow, writes there instead of to PSP memory, at the same offsets from the buffer's address.
+-	virtual void ReadbackFramebuffer(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode, u8 *shadow = nullptr);
++	// Returns false if there was nothing to give yet, for the modes that allow old data.
++	virtual bool ReadbackFramebuffer(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode, u8 *shadow = nullptr);
+ 	bool ReadFromShadow(VirtualFramebuffer *vfb, int x, int y, int w, int h);
+ 	static int ShadowWidth(const VirtualFramebuffer *vfb) {
+ 		return std::min((int)vfb->bufferWidth, (int)vfb->fb_stride);
+diff --git a/GPU/Common/SoftwareTransformCommon.cpp b/GPU/Common/SoftwareTransformCommon.cpp
+index a8d5943..de67a3f 100644
+--- a/GPU/Common/SoftwareTransformCommon.cpp
++++ b/GPU/Common/SoftwareTransformCommon.cpp
+@@ -158,6 +158,73 @@ static int SpriteDepalByte(const TransformedVertex &a, const TransformedVertex &
+ 	return (int)(((byte % bytesPerPixel) + bytesPerPixel) % bytesPerPixel);
+ }
+ 
++bool CanTransformUnlit(const DecVtxFormat &fmt) {
++	return fmt.c0fmt == 0 || fmt.c0fmt == DEC_U8_4;
++}
++
++template <bool hasUV, bool hasColor>
++static void TransformUnlitLoop(TransformedVertex *dest, const u8 *decoded, const DecVtxFormat &fmt, int count, const UnlitTransformParams &params) {
++	// Copies, so the compiler knows that writing vertices doesn't change them. The 4x3 ones are read four floats at a time.
++	float world[16]{}, view[16]{}, proj[16];
++	memcpy(world, params.world, 12 * sizeof(float));
++	memcpy(view, params.view, 12 * sizeof(float));
++	memcpy(proj, params.proj, 16 * sizeof(float));
++	const float fogEnd = params.fogEnd, fogSlope = params.fogSlope;
++	const float uScale = params.uScale, vScale = params.vScale;
++	const u32 constColor = params.constColor;
++	const int stride = fmt.stride, uvoff = fmt.uvoff, c0off = fmt.c0off;
++
++	const u8 *src = decoded + fmt.posoff;
++	const u8 *srcUV = decoded + uvoff;
++	const u8 *srcColor = decoded + c0off;
++	for (int i = 0; i < count; i++) {
++		TransformedVertex &vert = dest[i];
++#if defined(_M_SSE) || PPSSPP_ARCH(ARM_NEON)
++		const Vec3f pos(Vec4F32::Load3One((const float *)src).v);
++#else
++		const Vec3f pos((const float *)src);
++#endif
++		const Vec3f viewPos = Vec3ByMatrix43(Vec3ByMatrix43(pos, world), view);
++		const Vec4f clip = Vec3ByMatrix44(viewPos, proj);
++		float uv[2] = {0.0f, 0.0f};
++		if (hasUV) {
++			memcpy(uv, srcUV, sizeof(uv));
++			srcUV += stride;
++		}
++		u32 color = constColor;
++		if (hasColor) {
++			memcpy(&color, srcColor, sizeof(color));
++			srcColor += stride;
++		}
++		memcpy(vert.pos, clip.AsArray(), sizeof(vert.pos));
++		vert.u = uv[0] * uScale;
++		vert.v = uv[1] * vScale;
++		vert.uv_w = 1.0f;
++		vert.fog = (viewPos.z + fogEnd) * fogSlope;
++		vert.color0_32 = color;
++		vert.color1_32 = 0;
++		src += stride;
++	}
++}
++
++void TransformUnlit(TransformedVertex *dest, const u8 *decoded, const DecVtxFormat &fmt, int count, const UnlitTransformParams &params) {
++	const bool hasUV = fmt.uvfmt != 0;
++	const bool hasColor = fmt.c0fmt != 0;
++	if (hasUV) {
++		if (hasColor) {
++			TransformUnlitLoop<true, true>(dest, decoded, fmt, count, params);
++		} else {
++			TransformUnlitLoop<true, false>(dest, decoded, fmt, count, params);
++		}
++	} else {
++		if (hasColor) {
++			TransformUnlitLoop<false, true>(dest, decoded, fmt, count, params);
++		} else {
++			TransformUnlitLoop<false, false>(dest, decoded, fmt, count, params);
++		}
++	}
++}
++
+ SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, int prim, u32 vertType, const DecVtxFormat &decVtxFormat, int numDecodedVerts, int vertsSize, int vertexCount, u16 *&inds, int indsSize, SoftwareTransformResult *result) {
+ 	// These primitive are not handled.
+ 	_dbg_assert_(prim != GE_PRIM_KEEP_PREVIOUS && prim != GE_PRIM_TRIANGLE_FAN && prim != GE_PRIM_TRIANGLE_STRIP && prim != GE_PRIM_LINE_STRIP);
+@@ -287,8 +354,25 @@ SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, in
+ 			GECombineMatrices(geMatrix, worldView, gstate.projMatrix);
+ 		}
+ 
++		// Big draws that only end up here because they cross the near plane (MotorStorm: Arctic Edge's terrain) are
++		// usually simple ones.
++		const bool uvFromVerts = gstate.getUVGenMode() == GE_TEXMAP_TEXTURE_COORDS || gstate.getUVGenMode() == GE_TEXMAP_UNKNOWN;
++		const bool unlit = !gstate.isLightingEnabled() && uvFromVerts && !checkGEDepth && CanTransformUnlit(decVtxFormat);
++		if (unlit) {
++			UnlitTransformParams unlitParams{};
++			unlitParams.world = gstate.worldMatrix;
++			unlitParams.view = viewMatrix;
++			unlitParams.proj = projMatrix;
++			unlitParams.fogEnd = fog_end;
++			unlitParams.fogSlope = fog_slope;
++			unlitParams.uScale = widthFactor;
++			unlitParams.vScale = heightFactor;
++			unlitParams.constColor = materialAmbientRGBA.ToRGBA();
++			TransformUnlit(transformed, params.decoded, decVtxFormat, numDecodedVerts, unlitParams);
++		}
++
+ 		// Okay, need to actually perform the full transform.
+-		for (int index = 0; index < numDecodedVerts; index++) {
++		for (int index = unlit ? numDecodedVerts : 0; index < numDecodedVerts; index++) {
+ 			reader.Goto(index);
+ 
+ 			float v[3] = {0, 0, 0};
+diff --git a/GPU/Common/SoftwareTransformCommon.h b/GPU/Common/SoftwareTransformCommon.h
+index dd8ee6b..f929864 100644
+--- a/GPU/Common/SoftwareTransformCommon.h
++++ b/GPU/Common/SoftwareTransformCommon.h
+@@ -78,6 +78,21 @@ void IndexBufferProvokingLastToFirst(int prim, u16 *inds, int indsSize);
+ // NOTE2: The output is ALWAYS an indexed triangle list, no matter the input primitive.
+ SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, int prim, u32 vertexType, const DecVtxFormat &decVtxFormat, int numDecodedVerts, int vertsSize, int vertexCount, u16 *&inds, int indsSize, SoftwareTransformResult *result);
+ 
++// The transform of RunSoftwareTransform for draws without lighting, texgen or anything else per vertex, with exactly
++// the same results. constColor is for vertices without a color. The formats have to pass CanTransformUnlit.
++struct UnlitTransformParams {
++	const float *world;  // 4x3
++	const float *view;  // 4x3
++	const float *proj;  // 4x4
++	float fogEnd;
++	float fogSlope;
++	float uScale;
++	float vScale;
++	u32 constColor;
++};
++bool CanTransformUnlit(const DecVtxFormat &fmt);
++void TransformUnlit(TransformedVertex *dest, const u8 *decoded, const DecVtxFormat &fmt, int count, const UnlitTransformParams &params);
++
+ class DrawEngineCommon;
+ 
+ // Slow. See description in the cpp file.
+diff --git a/GPU/GPU.cpp b/GPU/GPU.cpp
+index ddd4121..439fc69 100644
+--- a/GPU/GPU.cpp
++++ b/GPU/GPU.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include "Common/TimeUtil.h"
+ #include "Common/GPU/GraphicsContext.h"
++#include "Core/Config.h"
+ #include "Core/Core.h"
+ #include "Core/System.h"
+ 
+@@ -42,7 +43,7 @@
+ #endif
+ 
+ GPUStatistics gpuStats;
+-GPUCommon *gpu;
++GPUPointer gpu;
+ 
+ #ifdef USE_CRT_DBG
+ #undef new
+@@ -95,6 +96,11 @@ bool GPU_Init(GPUCore gpuCore, GraphicsContext *ctx, Draw::DrawContext *draw) {
+ 
+ 	gpu = createdGPU;
+ 
++	// The others either have thread affinities (OpenGL) or threads of their own.
++	if (gpuCore == GPUCORE_VULKAN && createdGPU && g_Config.bGeThread) {
++		createdGPU->StartGeThread();
++	}
++
+ 	return gpu != nullptr;
+ }
+ 
+@@ -104,7 +110,10 @@ bool GPU_Init(GPUCore gpuCore, GraphicsContext *ctx, Draw::DrawContext *draw) {
+ 
+ void GPU_Shutdown() {
+ 	GPUStepping::Reset();
+-	delete gpu;
++	if (gpu) {
++		gpu->StopGeThread();
++	}
++	delete gpu.Unsynced();
+ 	gpu = nullptr;
+ }
+ 
+diff --git a/GPU/GPU.h b/GPU/GPU.h
+index e640e7a..a8d6ad4 100644
+--- a/GPU/GPU.h
++++ b/GPU/GPU.h
+@@ -19,6 +19,7 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstring>
+ #include <cstdint>
+ 
+@@ -201,8 +202,46 @@ struct GPUStatistics {
+ };
+ 
+ extern GPUStatistics gpuStats;
+-extern GPUCommon *gpu;
+-extern GPUCommon *gpu;
++// Set while the GE thread (GeThread.h) may be using the GPU.
++extern std::atomic<bool> g_geThreadActive;
++// Waits for the GE thread to finish what it has been given. Does nothing on the GE thread itself.
++void GeThreadSync();
++// Whether the GE thread still has something to do. CPU thread only.
++bool GeThreadBusy();
++// Schedules the events of finished work, without waiting.
++void GeThreadPoll();
++// Waits if one of the emulated threads might be waiting for the GE.
++void GeThreadBeforeIdle();
++// Whether the GE is busy, and will be for some more time whatever the thread comes up with.
++bool GeThreadKnownToTakeLonger();
++// Around running the CPU. In between, the GE thread doesn't run.
++void GeThreadEnterRunLoop();
++void GeThreadLeaveRunLoop();
++// For save states: finishes everything, including what was left for the next time the CPU runs.
++void GeThreadFinish();
++
++// The global GPU pointer. Going through it waits for the GE thread first, so that everyone can use the
++// GPU, gstate, gstate_c and gpuStats afterwards. Unsynced() is for the few calls that queue work instead.
++class GPUPointer {
++public:
++	GPUPointer &operator=(GPUCommon *ptr) { ptr_ = ptr; return *this; }
++	GPUCommon *operator->() const { return Synced(); }
++	operator GPUCommon *() const { return Synced(); }
++	explicit operator bool() const { return ptr_ != nullptr; }
++	GPUCommon *Unsynced() const { return ptr_; }
++
++private:
++	GPUCommon *Synced() const {
++		if (g_geThreadActive.load(std::memory_order_relaxed)) {
++			GeThreadSync();
++		}
++		return ptr_;
++	}
++
++	GPUCommon *ptr_ = nullptr;
++};
++
++extern GPUPointer gpu;
+ 
+ namespace Draw {
+ 	class DrawContext;
+diff --git a/GPU/GPUCommon.cpp b/GPU/GPUCommon.cpp
+index 2411de9..af15e52 100644
+--- a/GPU/GPUCommon.cpp
++++ b/GPU/GPUCommon.cpp
+@@ -131,6 +131,7 @@ void GPUCommon::Reinitialize() {
+ 	busyTicks = 0;
+ 	interruptsEnabled_ = true;
+ 	videos_.clear();
++	hasVideos_ = false;
+ 
+ 	if (textureCache_)
+ 		textureCache_->Clear(true);
+@@ -323,6 +324,7 @@ void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes) {
+ 		}
+ 	}
+ 	videos_.push_back({ addr, size, gpuStats.totals.numFlips, rowBytes });
++	hasVideos_ = true;
+ }
+ 
+ // So the list doesn't grow unboundedly, and a buffer reused for something else once the movie is
+@@ -335,6 +337,7 @@ void GPUCommon::DecimateVideos() {
+ 			++iter;
+ 		}
+ 	}
++	hasVideos_ = !videos_.empty();
+ }
+ 
+ void GPUCommon::PopDLQueue() {
+@@ -967,8 +970,13 @@ inline void GPUCommon::UpdateState(GPURunState state) {
+ 
+ // This is now called when coreState == CORE_RUNNING_GE, in addition to from the various sceGe commands.
+ DLResult GPUCommon::ProcessDLQueue() {
++	return ProcessDLQueue(CoreTiming::GetTicks(currentMIPS), __DisplayGetPaceInfo());
++}
++
++DLResult GPUCommon::ProcessDLQueue(u64 nowTicks, const DisplayPaceInfo &pace) {
++	pace_ = pace;
+ 	if (!resumingFromDebugBreak_) {
+-		startingTicks = CoreTiming::GetTicks(currentMIPS);
++		startingTicks = nowTicks;
+ 		cyclesExecuted = 0;
+ 
+ 		// Still busy with earlier work (e.g. the part of a list before its stall address): run the
+@@ -1109,7 +1117,7 @@ DLResult GPUCommon::ProcessDLQueue() {
+ 					// that comes after this, but before we get to deliver the interrupt, shouldn't wait.
+ 					drawCompleteTicks = startingTicks + cyclesExecuted;
+ 					busyTicks = std::max(busyTicks, drawCompleteTicks);
+-					__GeTriggerSync(GPU_SYNC_DRAW, 1, drawCompleteTicks);
++					TriggerSync(GPU_SYNC_DRAW, 1, drawCompleteTicks);
+ 				}
+ 				if (g_coreCollectDebugStats) {
+ 					gpuStats.perFrame.otherGPUCycles += cyclesExecuted;
+@@ -1147,11 +1155,270 @@ DLResult GPUCommon::ProcessDLQueue() {
+ 	drawCompleteTicks = startingTicks + cyclesExecuted;
+ 	busyTicks = std::max(busyTicks, drawCompleteTicks);
+ 
+-	__GeTriggerSync(GPU_SYNC_DRAW, 1, drawCompleteTicks);
++	TriggerSync(GPU_SYNC_DRAW, 1, drawCompleteTicks);
+ 	// Since the event is in CoreTiming, we're in sync.  Just set 0 now.
+ 	return DLResult::Done;
+ }
+ 
++GPUCommon::~GPUCommon() {
++	// Jobs call virtual functions, so it has to be stopped before the backend goes away.
++	_dbg_assert_(!geThread_);
++}
++
++void GPUCommon::StartGeThread() {
++	_dbg_assert_(!geThread_);
++	geThread_ = std::make_unique<GeThread>(this);
++}
++
++void GPUCommon::StopGeThread() {
++	geThread_.reset();
++}
++
++bool GPUCommon::CanUseGeThread() const {
++	// The debugging tools expect to see things happen in order.
++	return geThread_ && !resumingFromDebugBreak_ && !dumpThisFrame_ && !dumpNextFrame_ && !recorder_.IsActivePending() && !ShouldSplitOverGe();
++}
++
++// Follows the list until it stops, to see if there's little enough to do to not need the thread. It doesn't
++// have to be exact, only the time it takes depends on it.
++bool GPUCommon::NextRunIsShort() const {
++	// Handing it over costs more than running this many commands that don't draw.
++	constexpr int MAX_COMMANDS = 1024;
++	constexpr int MAX_TRANSFER_PIXELS = 32 * 32;
++
++	if (dlQueue.empty()) {
++		return true;
++	}
++	const DisplayList &list = dls[dlQueue.front()];
++	if (list.state == PSP_GE_DL_STATE_PAUSED || list.pendingInterrupt) {
++		return true;
++	}
++
++	struct { u32 pc; u32 offsetAddr; u32 base; } stack[8];
++	int depth = 0;
++	u32 pc = list.pc;
++	u32 offsetAddr = list.offsetAddr;
++	u32 base = gstate.base;
++	u32 transferSize = gstate.transfersize;
++	auto target = [&](u32 data) {
++		return (offsetAddr + (((base & 0x000F0000) << 8) | data)) & 0x0FFFFFFC;
++	};
++
++	for (int i = 0; i < MAX_COMMANDS; i++) {
++		if (pc == list.stall || !Memory::IsValid4AlignedAddress(pc)) {
++			return true;
++		}
++		const u32 op = Memory::ReadUnchecked_U32(pc);
++		pc += 4;
++		switch (op >> 24) {
++		case GE_CMD_PRIM:
++		case GE_CMD_BEZIER:
++		case GE_CMD_SPLINE:
++			// Even a single one may have to decode a large texture.
++			return false;
++		case GE_CMD_BOUNDINGBOX:
++			if ((op & 0xFFFF) > 64) {
++				return false;
++			}
++			break;
++		case GE_CMD_TRANSFERSIZE:
++			transferSize = op;
++			break;
++		case GE_CMD_TRANSFERSTART:
++			if (((transferSize & 0x3FF) + 1) * (((transferSize >> 10) & 0x3FF) + 1) > MAX_TRANSFER_PIXELS) {
++				return false;
++			}
++			break;
++		case GE_CMD_BASE:
++			base = op;
++			break;
++		case GE_CMD_OFFSETADDR:
++			offsetAddr = op << 8;
++			break;
++		case GE_CMD_ORIGIN:
++			offsetAddr = pc - 4;
++			break;
++		case GE_CMD_JUMP:
++			pc = target(op & 0x00FFFFFF);
++			break;
++		case GE_CMD_CALL:
++			if (depth == (int)ARRAY_SIZE(stack)) {
++				return false;
++			}
++			stack[depth++] = { pc, offsetAddr, base };
++			pc = target(op & 0x00FFFFFF);
++			break;
++		case GE_CMD_RET:
++			if (depth > 0) {
++				depth--;
++				pc = stack[depth].pc;
++				offsetAddr = stack[depth].offsetAddr;
++			} else if (list.stackptr > 0) {
++				// Called before the stall.
++				return false;
++			}
++			break;
++		case GE_CMD_SIGNAL:
++		{
++			// There's always an END after it.
++			const u32 end = Memory::IsValidAddress(pc) ? Memory::ReadUnchecked_U32(pc) : 0;
++			const u32 data = ((op & 0xFFFF) << 16) | (end & 0xFFFC);
++			const u32 signalPC = pc - 4;
++			pc += 4;
++			switch ((SignalBehavior)((op >> 16) & 0xFF)) {
++			case PSP_GE_SIGNAL_HANDLER_SUSPEND:
++			case PSP_GE_SIGNAL_HANDLER_CONTINUE:
++				if (list.interruptsEnabled) {
++					// Stops here until that has been handled.
++					return true;
++				}
++				break;
++			case PSP_GE_SIGNAL_JUMP: pc = data; break;
++			case PSP_GE_SIGNAL_RJUMP: pc = signalPC + data; break;
++			case PSP_GE_SIGNAL_OJUMP: pc = target(data); break;
++			case PSP_GE_SIGNAL_CALL:
++			case PSP_GE_SIGNAL_RCALL:
++			case PSP_GE_SIGNAL_OCALL:
++				if (depth == (int)ARRAY_SIZE(stack)) {
++					return false;
++				}
++				stack[depth++] = { pc, offsetAddr, base };
++				switch ((SignalBehavior)((op >> 16) & 0xFF)) {
++				case PSP_GE_SIGNAL_RCALL: pc = signalPC + data; break;
++				case PSP_GE_SIGNAL_OCALL: pc = target(data); break;
++				default: pc = data; break;
++				}
++				break;
++			case PSP_GE_SIGNAL_RET:
++				if (depth == 0) {
++					return false;
++				}
++				depth--;
++				pc = stack[depth].pc;
++				offsetAddr = stack[depth].offsetAddr;
++				base = stack[depth].base;
++				break;
++			default:
++				break;
++			}
++			break;
++		}
++		case GE_CMD_FINISH:
++			// If it doesn't cause an interrupt, the next list follows right away.
++			return list.interruptsEnabled || dlQueue.size() == 1;
++		default:
++			break;
++		}
++	}
++	return false;
++}
++
++DLResult GPUCommon::StartDLQueue(bool lazy) {
++	const DisplayPaceInfo pace = __DisplayGetPaceInfo();
++	// A short list's interrupt should come right on time, not when the thread gets to it.
++	if (!CanUseGeThread() || (!geThread_->Busy() && NextRunIsShort())) {
++		return ProcessDLQueue();
++	}
++	GeThread::Job job{};
++	job.type = GeThread::JobType::RUN;
++	job.ticks = CoreTiming::GetTicks(currentMIPS);
++	job.pace = pace;
++	geThread_->Push(job, lazy);
++	return DLResult::Done;
++}
++
++bool GPUCommon::QueueUpdateStall(int listid, u32 newstall) {
++	// If there's nothing running, it's just as fast to do it right away, and that gets errors right.
++	if (!geThread_ || !geThread_->Busy() || !IsValidListId(listid)) {
++		return false;
++	}
++	GeThread::Job job{};
++	job.type = GeThread::JobType::STALL;
++	job.listOrSize = listid;
++	job.addr = newstall;
++	job.ticks = CoreTiming::GetTicks(currentMIPS);
++	job.pace = __DisplayGetPaceInfo();
++	geThread_->Push(job, true);
++	return true;
++}
++
++void GPUCommon::QueueInvalidateCache(u32 addr, int size, GPUInvalidationType type) {
++	if (!geThread_ || !geThread_->Busy()) {
++		InvalidateCache(addr, size, type);
++		return;
++	}
++	GeThread::Job job{};
++	job.type = GeThread::JobType::INVALIDATE;
++	job.invalidationType = type;
++	job.addr = addr;
++	job.listOrSize = size;
++	geThread_->Push(job, true);
++}
++
++void GPUCommon::QueuePSPFrame() {
++	if (!geThread_ || !geThread_->Busy()) {
++		PSPFrame();
++		return;
++	}
++	GeThread::Job job{};
++	job.type = GeThread::JobType::FRAME;
++	geThread_->Push(job, true);
++}
++
++void GPUCommon::RunGeThreadJob(const GeThread::Job &job) {
++	switch (job.type) {
++	case GeThread::JobType::STALL:
++	{
++		bool runList;
++		UpdateStall(job.listOrSize, job.addr, &runList);
++		if (!runList) {
++			break;
++		}
++		[[fallthrough]];
++	}
++	case GeThread::JobType::RUN:
++		ProcessDLQueue(job.ticks, job.pace);
++		break;
++	case GeThread::JobType::INVALIDATE:
++		InvalidateCache(job.addr, job.listOrSize, job.invalidationType);
++		break;
++	case GeThread::JobType::FRAME:
++		PSPFrame();
++		break;
++	}
++}
++
++void GPUCommon::TriggerSync(GPUSyncType type, int listid, u64 atTicks) {
++	if (GeThread::IsCurrent()) {
++		geThread_->AddResult({ false, type, listid, 0, 0, atTicks });
++	} else {
++		__GeTriggerSync(type, listid, atTicks);
++	}
++}
++
++void GPUCommon::TriggerInterrupt(int listid, u32 pc, u64 atTicks) {
++	const u32 cmd = Memory::ReadUnchecked_U32(pc - 4) >> 24;
++	if (GeThread::IsCurrent()) {
++		geThread_->AddResult({ true, GPU_SYNC_LIST, listid, pc, cmd, atTicks });
++	} else {
++		__GeTriggerInterrupt(listid, pc, cmd, atTicks);
++	}
++}
++
++void GPUCommon::DelaySync(GPUSyncType type, int listid, u64 ticks) {
++	if (type == GPU_SYNC_DRAW) {
++		// Unless there's already more to draw.
++		if (drawCompleteTicks != (u64)-1) {
++			drawCompleteTicks = std::max(drawCompleteTicks, ticks);
++		}
++	} else {
++		DisplayList &dl = dls[listid];
++		if (dl.waitUntilTicks != (u64)-1) {
++			dl.waitUntilTicks = std::max(dl.waitUntilTicks, ticks);
++		}
++	}
++}
++
+ bool GPUCommon::ShouldSplitOverGe() const {
+ 	// Check for debugger active.
+ 	// We only need to do this if we want to be able to step through Ge display lists using the Ge debuggers.
+@@ -1415,10 +1682,9 @@ void GPUCommon::Execute_End(u32 op, u32 diff) {
+ 			}
+ 			// TODO: Technically, jump/call/ret should generate an interrupt, but before the pc change maybe?
+ 			if (currentList->interruptsEnabled && trigger) {
+-				if (__GeTriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted)) {
+-					currentList->pendingInterrupt = true;
+-					UpdateState(GPUSTATE_INTERRUPT);
+-				}
++				TriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted);
++				currentList->pendingInterrupt = true;
++				UpdateState(GPUSTATE_INTERRUPT);
+ 			}
+ 		}
+ 		break;
+@@ -1427,10 +1693,9 @@ void GPUCommon::Execute_End(u32 op, u32 diff) {
+ 		case PSP_GE_SIGNAL_HANDLER_PAUSE:
+ 			currentList->state = PSP_GE_DL_STATE_PAUSED;
+ 			if (currentList->interruptsEnabled) {
+-				if (__GeTriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted)) {
+-					currentList->pendingInterrupt = true;
+-					UpdateState(GPUSTATE_INTERRUPT);
+-				}
++				TriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted);
++				currentList->pendingInterrupt = true;
++				UpdateState(GPUSTATE_INTERRUPT);
+ 			}
+ 			break;
+ 
+@@ -1444,15 +1709,16 @@ void GPUCommon::Execute_End(u32 op, u32 diff) {
+ 			currentList->subIntrToken = prev & 0xFFFF;
+ 			UpdateState(GPUSTATE_DONE);
+ 
+-			if (__DisplayLimitTo30FPS()) {
++			if (pace_.limitTo30) {
+ 				// Make the GE look slow enough that the frame misses the next vblank. Games that drop
+ 				// to 30fps when they can't make 60 then do. Everything that follows (interrupt, list
+ 				// and draw sync, busy time) is timed from here.
+ 				const u64 doneTicks = startingTicks + cyclesExecuted;
+-				cyclesExecuted += (int)(__DisplayPaceFrameEnd(paceListStartTicks_, doneTicks) - doneTicks);
++				cyclesExecuted += (int)(__DisplayPaceFrameEnd(paceListStartTicks_, doneTicks, pace_) - doneTicks);
+ 			}
+ 
+-			if (currentList->interruptsEnabled && __GeTriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted)) {
++			if (currentList->interruptsEnabled) {
++				TriggerInterrupt(currentList->id, currentList->pc, startingTicks + cyclesExecuted);
+ 				// The context is restored once the finish callback has run, which gets to see the state
+ 				// the list left behind.  Nothing else runs before then, see InterruptEnd().
+ 				currentList->pendingInterrupt = true;
+@@ -1467,7 +1733,7 @@ void GPUCommon::Execute_End(u32 op, u32 diff) {
+ 				currentList->state = PSP_GE_DL_STATE_COMPLETED;
+ 				currentList->waitUntilTicks = startingTicks + cyclesExecuted;
+ 				busyTicks = std::max(busyTicks, currentList->waitUntilTicks);
+-				__GeTriggerSync(GPU_SYNC_LIST, currentList->id, currentList->waitUntilTicks);
++				TriggerSync(GPU_SYNC_LIST, currentList->id, currentList->waitUntilTicks);
+ 			}
+ 			break;
+ 		}
+@@ -1489,7 +1755,7 @@ void GPUCommon::CompleteFailedList(DisplayList &list) {
+ 	list.state = PSP_GE_DL_STATE_COMPLETED;
+ 	list.waitUntilTicks = startingTicks + cyclesExecuted;
+ 	busyTicks = std::max(busyTicks, list.waitUntilTicks);
+-	__GeTriggerSync(GPU_SYNC_LIST, list.id, list.waitUntilTicks);
++	TriggerSync(GPU_SYNC_LIST, list.id, list.waitUntilTicks);
+ }
+ 
+ void GPUCommon::Execute_BoundingBox(u32 op, u32 diff) {
+@@ -2104,6 +2370,7 @@ void GPUCommon::DoState(PointerWrap &p) {
+ 		}
+ 		// Video frames aren't saved, and the ones before the load are no longer in memory.
+ 		videos_.clear();
++	hasVideos_ = false;
+ 	}
+ 	// List 0 looks the same as no list here, but no list means an empty queue.
+ 	if (currentID == 0 && (dlQueue.empty() || dlQueue.front() != 0)) {
+diff --git a/GPU/GPUCommon.h b/GPU/GPUCommon.h
+index 5ea9d76..971bade 100644
+--- a/GPU/GPUCommon.h
++++ b/GPU/GPUCommon.h
+@@ -2,6 +2,7 @@
+ 
+ #include <vector>
+ #include <list>
++#include <memory>
+ 
+ #include "ppsspp_config.h"
+ #include "Common/Common.h"
+@@ -9,6 +10,7 @@
+ #include "Core/MemMap.h"
+ #include "Common/MemoryUtil.h"
+ #include "GPU/GPU.h"
++#include "GPU/GeThread.h"
+ #include "GPU/Debugger/Record.h"
+ #include "GPU/Debugger/Breakpoints.h"
+ #include "GPU/GPUDefinitions.h"
+@@ -61,7 +63,7 @@ class GPUCommon {
+ 	GPUCommon &operator=(const GPUCommon &) = delete;
+ 	// The constructor might run on the loader thread.
+ 	GPUCommon(GraphicsContext *gfxCtx, Draw::DrawContext *draw);
+-	virtual ~GPUCommon() = default;
++	virtual ~GPUCommon();
+ 
+ 	virtual void GetStats(StringWriter &w) = 0;
+ 	virtual std::vector<const VirtualFramebuffer *> GetFramebufferList() const = 0;
+@@ -122,6 +124,27 @@ class GPUCommon {
+ 
+ 	DLResult ProcessDLQueue();
+ 
++	// Like ProcessDLQueue, but on the GE thread if there is one. What comes out of it is only known after
++	// getting to the GPU through the gpu pointer. A lazy run may wait a little for more work.
++	DLResult StartDLQueue(bool lazy = false);
++	// These may be called without waiting for the GE thread (gpu.Unsynced()).
++	// Queues a stall address update, if that's possible. Otherwise it has to be done the normal way.
++	bool QueueUpdateStall(int listid, u32 newstall);
++	void QueueInvalidateCache(u32 addr, int size, GPUInvalidationType type);
++	void QueuePSPFrame();
++	bool HasVideos() const {
++		return hasVideos_.load(std::memory_order_relaxed);
++	}
++
++	void StartGeThread();
++	void StopGeThread();
++	GeThread *GetGeThread() {
++		return geThread_.get();
++	}
++	void RunGeThreadJob(const GeThread::Job &job);
++	// Drawing got done later than what it was accounted as, in emulated time.
++	void DelaySync(GPUSyncType type, int listid, u64 ticks);
++
+ 	u32 UpdateStall(int listid, u32 newstall, bool *runList);
+ 	u32 EnqueueList(u32 listpc, u32 stall, int subIntrBase, PSPPointer<PspGeListArgs> args, bool head, bool *runList);
+ 	u32 DequeueList(int listid);
+@@ -434,6 +457,7 @@ class GPUCommon {
+ 	void NoteVideoRange(u32 addr, u32 size, u32 rowBytes = 0);
+ 	void DecimateVideos();
+ 	std::vector<VideoInfo> videos_;
++	std::atomic<bool> hasVideos_{false};
+ 
+ 	int downcount;
+ 	u64 startingTicks;
+@@ -507,6 +531,16 @@ class GPUCommon {
+ 	std::string restrictPrimRule_;
+ 
+ private:
++	DLResult ProcessDLQueue(u64 nowTicks, const DisplayPaceInfo &pace);
++	// To the kernel, or to the CPU thread if we're on the GE thread.
++	void TriggerSync(GPUSyncType type, int listid, u64 atTicks);
++	void TriggerInterrupt(int listid, u32 pc, u64 atTicks);
++	bool NextRunIsShort() const;
++	bool CanUseGeThread() const;
++
++	std::unique_ptr<GeThread> geThread_;
++	DisplayPaceInfo pace_{};
++
+ 	void DoExecuteCall(u32 target);
+ 	void PopDLQueue();
+ 	void CompleteFailedList(DisplayList &list);
+diff --git a/GPU/GeThread.cpp b/GPU/GeThread.cpp
+new file mode 100644
+index 0000000..d508d05
+--- /dev/null
++++ b/GPU/GeThread.cpp
+@@ -0,0 +1,270 @@
++#include "ppsspp_config.h"
++
++#include "Common/Thread/ThreadUtil.h"
++#include "Core/Core.h"
++#include "Core/CoreTiming.h"
++#include "Core/HLE/sceGe.h"
++#include "Core/MIPS/MIPS.h"
++#include "Core/System.h"
++#include "GPU/GPUCommon.h"
++#include "GPU/GeThread.h"
++
++#if defined(__aarch64__) || defined(__arm__)
++#define GE_THREAD_YIELD() __asm__ volatile("yield")
++#else
++#define GE_THREAD_YIELD() std::this_thread::yield()
++#endif
++
++std::atomic<bool> g_geThreadActive;
++
++static thread_local bool t_isGeThread;
++// The thread that queues the work, the only one that may schedule events.
++static thread_local bool t_isCpuThread;
++
++// How often to look for more work, or for the end of it, before sleeping. Going to sleep and waking up
++// again takes tens of microseconds, and small jobs tend to come in groups.
++static constexpr int SPIN_COUNT = 2000;
++
++// With the GE looking slow (DisplayPaceInfo::limitTo30), games may get to overwrite a list before it's done
++// according to them. So don't let the CPU get further ahead than this, about what a list takes on a PSP.
++static constexpr int PACED_LEAD_US = 16000;
++// Or until the frame is done, for games that are known not to (PaceToBeforeVblank).
++static constexpr int PACED_OVERLAP_LEAD_US = 33000;
++
++GeThread::GeThread(GPUCommon *gpu) : gpu_(gpu) {
++	results_.reserve(16);
++	thread_ = std::thread([this] { Loop(); });
++}
++
++GeThread::~GeThread() {
++	WaitIdle();
++	{
++		std::lock_guard<std::mutex> guard(mutex_);
++		quit_ = true;
++	}
++	wakeCond_.notify_one();
++	thread_.join();
++	g_geThreadActive.store(false);
++}
++
++bool GeThread::IsCurrent() {
++	return t_isGeThread;
++}
++
++void GeThread::Loop() {
++	SetCurrentThreadName("GE");
++	t_isGeThread = true;
++
++	u32 done = 0;
++	while (true) {
++		for (int i = 0; i < SPIN_COUNT && released_.load(std::memory_order_acquire) == done; i++) {
++			GE_THREAD_YIELD();
++		}
++		if (released_.load(std::memory_order_acquire) == done) {
++			std::unique_lock<std::mutex> lock(mutex_);
++			// Pairs with Push(), which writes released_ before looking at sleeping_: one of us sees the other.
++			sleeping_.store(true, std::memory_order_seq_cst);
++			wakeCond_.wait(lock, [&] { return quit_ || released_.load(std::memory_order_seq_cst) != done; });
++			sleeping_.store(false, std::memory_order_relaxed);
++			if (quit_) {
++				return;
++			}
++		}
++
++		gpu_->RunGeThreadJob(jobs_[done & (QUEUE_SIZE - 1)]);
++
++		done_.store(++done, std::memory_order_seq_cst);
++		if (waiters_.load(std::memory_order_seq_cst) != 0) {
++			// Taking the lock makes sure that the waiter is either not yet checking, or asleep already.
++			std::lock_guard<std::mutex> guard(mutex_);
++			doneCond_.notify_all();
++		}
++	}
++}
++
++void GeThread::Wake() {
++	if (sleeping_.load(std::memory_order_seq_cst)) {
++		{
++			std::lock_guard<std::mutex> guard(mutex_);
++		}
++		wakeCond_.notify_one();
++	}
++}
++
++void GeThread::Release() {
++	released_.store(pushed_, std::memory_order_seq_cst);
++	Wake();
++}
++
++void GeThread::Push(const Job &job, bool lazy) {
++	t_isCpuThread = true;
++	if (pushed_ - done_.load(std::memory_order_acquire) == QUEUE_SIZE) {
++		// Only to make room. There's always something to come after this, so results can wait.
++		Release();
++		WaitIdle();
++	}
++	if (job.pace.limitTo30 && syncByTicks_ == 0) {
++		syncByTicks_ = job.ticks + usToCycles(PSP_CoreParameter().compat.flags().PaceToBeforeVblank ? PACED_OVERLAP_LEAD_US : PACED_LEAD_US);
++		if (job.type == JobType::RUN && !Busy()) {
++			busyUntilTicks_ = __DisplayGetPacedFrameEnd(job.ticks, job.pace);
++		}
++	}
++	jobs_[pushed_ & (QUEUE_SIZE - 1)] = job;
++	pushed_++;
++	g_geThreadActive.store(true, std::memory_order_relaxed);
++	if (!inRunLoop_ || coreState == CORE_NEXTFRAME) {
++		// We're about to leave the run loop to present a frame, and would only have to wait for this first.
++		// Keep it for when we're back instead.
++		return;
++	}
++	if (lazy) {
++		released_.store(pushed_, std::memory_order_seq_cst);
++	} else {
++		Release();
++	}
++}
++
++void GeThread::WaitIdle() {
++	const u32 target = released_.load(std::memory_order_acquire);
++	auto reached = [&] { return (s32)(done_.load(std::memory_order_seq_cst) - target) >= 0; };
++	if (reached()) {
++		return;
++	}
++	// For lazy jobs.
++	Wake();
++	for (int i = 0; i < SPIN_COUNT; i++) {
++		if (reached()) {
++			return;
++		}
++		GE_THREAD_YIELD();
++	}
++	std::unique_lock<std::mutex> lock(mutex_);
++	waiters_.fetch_add(1, std::memory_order_seq_cst);
++	doneCond_.wait(lock, reached);
++	waiters_.fetch_sub(1, std::memory_order_relaxed);
++}
++
++void GeThread::Sync() {
++	if (Busy()) {
++		if (inRunLoop_) {
++			Release();
++		}
++		WaitIdle();
++	}
++	syncByTicks_ = 0;
++	busyUntilTicks_ = 0;
++	// Outside the run loop, there may be something left for the next time it runs.
++	g_geThreadActive.store(Busy(), std::memory_order_relaxed);
++	ApplyResults();
++}
++
++void GeThread::Poll() {
++	if (!Busy()) {
++		syncByTicks_ = 0;
++		busyUntilTicks_ = 0;
++		g_geThreadActive.store(false, std::memory_order_relaxed);
++		ApplyResults();
++	} else if (coreState != CORE_NEXTFRAME) {
++		if (syncByTicks_ != 0 && CoreTiming::GetTicks(currentMIPS) >= syncByTicks_) {
++			Sync();
++			return;
++		}
++		// For lazy jobs.
++		Release();
++	}
++}
++
++bool GeThread::KnownToTakeLonger() const {
++	const u64 now = CoreTiming::GetTicks(currentMIPS);
++	return Busy() && now < syncByTicks_ && now < busyUntilTicks_;
++}
++
++void GeThread::EnterRunLoop() {
++	inRunLoop_ = true;
++	if (Busy()) {
++		Release();
++	}
++}
++
++void GeThread::LeaveRunLoop() {
++	inRunLoop_ = false;
++	if (g_geThreadActive.load(std::memory_order_relaxed)) {
++		Sync();
++	}
++}
++
++void GeThread::ApplyResults() {
++	// The CPU may have run past the time the GE got done at. That can't be changed anymore, so make it look
++	// like the GE got done just now: a wait for the drawing must not return before the finish callback has run.
++	const u64 earliest = CoreTiming::GetTicks(currentMIPS) + 100;
++	for (const Result &result : results_) {
++		const u64 ticks = std::max(result.ticks, earliest);
++		if (result.interrupt) {
++			__GeTriggerInterrupt(result.listid, result.pc, result.cmd, ticks);
++		} else {
++			if (ticks != result.ticks) {
++				gpu_->DelaySync(result.syncType, result.listid, ticks);
++			}
++			__GeTriggerSync(result.syncType, result.listid, ticks);
++		}
++	}
++	results_.clear();
++	__DisplayFinishDeferredFlip();
++}
++
++void GeThreadSync() {
++	if (t_isGeThread) {
++		return;
++	}
++	GeThread *thread = gpu.Unsynced() ? gpu.Unsynced()->GetGeThread() : nullptr;
++	if (!thread) {
++		return;
++	}
++	if (t_isCpuThread) {
++		thread->Sync();
++	} else {
++		thread->WaitIdle();
++	}
++}
++
++static GeThread *GetGeThread() {
++	return gpu.Unsynced() ? gpu.Unsynced()->GetGeThread() : nullptr;
++}
++
++bool GeThreadBusy() {
++	return g_geThreadActive.load(std::memory_order_relaxed) && GetGeThread()->Busy();
++}
++
++void GeThreadPoll() {
++	if (GeThread *thread = GetGeThread()) {
++		thread->Poll();
++	}
++}
++
++bool GeThreadKnownToTakeLonger() {
++	const GeThread *thread = GetGeThread();
++	return thread && thread->KnownToTakeLonger();
++}
++
++void GeThreadBeforeIdle() {
++	if (__GeMayWakeThreads() && !GeThreadKnownToTakeLonger()) {
++		GeThreadSync();
++	}
++}
++
++void GeThreadEnterRunLoop() {
++	if (GeThread *thread = GetGeThread()) {
++		thread->EnterRunLoop();
++	}
++}
++
++void GeThreadLeaveRunLoop() {
++	if (GeThread *thread = GetGeThread()) {
++		thread->LeaveRunLoop();
++	}
++}
++
++void GeThreadFinish() {
++	GeThreadEnterRunLoop();
++	GeThreadLeaveRunLoop();
++}
+diff --git a/GPU/GeThread.h b/GPU/GeThread.h
+new file mode 100644
+index 0000000..cba5890
+--- /dev/null
++++ b/GPU/GeThread.h
+@@ -0,0 +1,107 @@
++#pragma once
++
++// Runs the GE (display lists) on its own thread, in parallel with the emulated CPU.
++//
++// The CPU thread queues work here in the order it would otherwise have done it. The worker owns all GPU
++// state (GPUCommon, gstate, gstate_c, the draw engine and the caches) while anything is queued. The CPU
++// thread gets it back by waiting for the queue to run dry, which going through the global gpu pointer
++// does automatically (GPUPointer in GPU.h), so code that isn't aware of the thread stays correct.
++//
++// The worker can't touch CoreTiming or the kernel. The interrupts and sync events that lists cause are
++// collected, and scheduled by the CPU thread when it notices that the queue is done.
++
++#include <atomic>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++#include "Common/CommonTypes.h"
++#include "Core/HLE/sceDisplay.h"
++#include "GPU/GPU.h"
++#include "GPU/GPUDefinitions.h"
++
++class GPUCommon;
++
++class GeThread {
++public:
++	enum class JobType : u8 {
++		RUN,         // Run whatever is in the display list queue.
++		STALL,       // Move a list's stall address, then run.
++		INVALIDATE,  // Texture cache invalidation.
++		FRAME,       // PSPFrame.
++	};
++
++	struct Job {
++		JobType type;
++		GPUInvalidationType invalidationType;
++		int listOrSize;
++		u32 addr;
++		u64 ticks;  // Emulated time at which this was queued.
++		DisplayPaceInfo pace;
++	};
++
++	struct Result {
++		bool interrupt;  // Otherwise a sync event.
++		GPUSyncType syncType;
++		int listid;
++		u32 pc;
++		u32 cmd;
++		u64 ticks;
++	};
++
++	explicit GeThread(GPUCommon *gpu);
++	~GeThread();
++
++	// All of these are for the CPU thread only, except for WaitIdle().
++
++	// A lazy job doesn't wake up a sleeping worker: it runs when the next one that does comes, at the next
++	// Poll() or when someone waits, whichever is first. For work that's too small to be worth it.
++	void Push(const Job &job, bool lazy);
++	// Whether there's something that hasn't been done yet.
++	bool Busy() const { return done_.load(std::memory_order_acquire) != pushed_; }
++	// Waits for the queue to run dry, and schedules what came out of it.
++	void Sync();
++	// Same, but only if that doesn't mean waiting. Called on every CoreTiming slice.
++	void Poll();
++	// Whether what's queued is known to not be done, as far as the game can tell, for some time still.
++	bool KnownToTakeLonger() const;
++	void EnterRunLoop();
++	void LeaveRunLoop();
++	// Waits for what the worker has been allowed to start. Any thread.
++	void WaitIdle();
++
++	// Worker only.
++	void AddResult(const Result &result) { results_.push_back(result); }
++	static bool IsCurrent();
++
++private:
++	void Loop();
++	void Wake();
++	void Release();
++	void ApplyResults();
++
++	enum { QUEUE_SIZE = 1024 };  // Power of two.
++
++	GPUCommon *gpu_;
++	Job jobs_[QUEUE_SIZE];
++	// Counts of all jobs ever: queued, allowed to run, and done.
++	u32 pushed_ = 0;
++	alignas(64) std::atomic<u32> released_{0};
++	alignas(64) std::atomic<u32> done_{0};
++	std::atomic<bool> sleeping_{false};
++	std::atomic<int> waiters_{0};
++	bool inRunLoop_ = false;
++	// Emulated time at which the CPU has to wait for what's queued, or 0.
++	u64 syncByTicks_ = 0;
++	// What's queued looks busy to the game until then at least, or 0.
++	u64 busyUntilTicks_ = 0;
++	bool quit_ = false;
++	// Handed over with done_.
++	std::vector<Result> results_;
++
++	std::mutex mutex_;
++	std::condition_variable wakeCond_;
++	std::condition_variable doneCond_;
++	std::thread thread_;
++};
+diff --git a/GPU/Vulkan/GPU_Vulkan.cpp b/GPU/Vulkan/GPU_Vulkan.cpp
+index 118ef87..4d3c60f 100644
+--- a/GPU/Vulkan/GPU_Vulkan.cpp
++++ b/GPU/Vulkan/GPU_Vulkan.cpp
+@@ -25,6 +25,7 @@
+ #include "Common/File/FileUtil.h"
+ #include "Common/GPU/GraphicsContext.h"
+ #include "Common/StringUtils.h"
++#include "Common/System/Display.h"
+ #include "Common/Data/Text/StringWriter.h"
+ #include "Common/VR/PPSSPPVR.h"
+ 
+@@ -215,8 +216,15 @@ u32 GPU_Vulkan::CheckGPUFeatures() const {
+ 
+ 	VulkanContext *vulkan = (VulkanContext *)draw_->GetNativeObject(Draw::NativeObject::CONTEXT);
+ 
+-	if (vulkan->SupportsPreRotation() && g_Config.bSkipBufferEffects) {
++	// KHR display surfaces may report IDENTITY only even when we rotate app-side
++	// for a portrait panel (see PanelRotationDegrees in VulkanContext). With
++	// unbuffered rendering the game draws straight into the swapchain, so the
++	// geometry has to be rotated in the vertex shader like on Android.
++	const bool appRotatedDisplay = vulkan->GetWindowSystem() == WINDOWSYSTEM_DISPLAY &&
++		g_display.rotation != DisplayRotation::ROTATE_0;
++	if ((vulkan->SupportsPreRotation() || appRotatedDisplay) && g_Config.bSkipBufferEffects) {
+ 		features |= GPU_USE_PRE_ROTATION;
++		INFO_LOG(Log::G3D, "Pre-rotation: surface=%d appRotatedDisplay=%d rotation=%d", (int)vulkan->SupportsPreRotation(), (int)appRotatedDisplay, (int)g_display.rotation);
+ 	}
+ 
+ 	if (!draw_->GetBugs().Has(Draw::Bugs::PVR_BAD_16BIT_TEXFORMATS)) {
+diff --git a/UI/DevScreens.cpp b/UI/DevScreens.cpp
+index 0378b3c..71f3256 100644
+--- a/UI/DevScreens.cpp
++++ b/UI/DevScreens.cpp
+@@ -662,7 +662,7 @@ const bool IsSameExceptForVertexFormat(const VulkanPipelineKey &a, const VulkanP
+ 
+ void ShaderListScreen::AddPipelineAnalysis(UI::LinearLayout *tabContent) {
+ #if !PPSSPP_PLATFORM(UWP)
+-	GPU_Vulkan *vgpu = dynamic_cast<GPU_Vulkan *>(gpu);
++	GPU_Vulkan *vgpu = dynamic_cast<GPU_Vulkan *>((GPUCommon *)gpu);
+ 	// The software renderer can run on the Vulkan backend too.
+ 	if (!vgpu) {
+ 		return;
+diff --git a/assets/compat.ini b/assets/compat.ini
+index a724fb4..26a645e 100644
+--- a/assets/compat.ini
++++ b/assets/compat.ini
+@@ -2407,6 +2407,17 @@ ULJS00394 = true
+ ULJS19068 = true
+ NPJH50518 = true
+ 
++[ReadbackShadowDelayed]
++# With ReadbackShadow, use what the pieces had a few frames earlier, so not even the first one waits for the GPU.
++# MotorStorm: Arctic Edge reads a 16x17 piece around the sun to see if it's visible, for its lens flare, and a small
++# copy of the scene. On slow devices, it spent up to half of each frame waiting for those.
++UCES01250 = true
++UCAS40266 = true
++UCUS98743 = true
++UCKS45124 = true
++UCJS10104 = true
++NPJG00047 = true
++
+ [ColorPickingDrawSyncReadback]
+ # In 3D investigation mode, the Amagoushi no Yakata games render a solid color ID picking pass, wait for it
+ # with sceGeDrawSync(0) and read it from VRAM to find what the cursor is over (#22514). Read back the
+@@ -2548,6 +2559,68 @@ UCJS18039 = true
+ UCAS40308 = true
+ NPJG00021 = true
+ 
++[LimitFlipsTo30]
++# Limits these to 30fps by holding back their flips, unless the 30fps limit is off. For games that want to run at 60fps
++# but are too heavy for it on slow devices, so they'd run in slow motion.
++# GOW : Ghost of Sparta
++UCUS98737 = true
++UCAS40323 = true
++NPHG00092 = true
++NPEG00044 = true
++NPEG00045 = true
++NPJG00120 = true
++NPUG80508 = true
++UCJS10114 = true
++UCES01401 = true
++UCES01473 = true
++# GOW : Ghost of Sparta Demo
++NPEG90035 = true
++NPUG70125 = true
++NPJG90095 = true
++# GOW : Chains Of Olympus
++UCAS40198 = true
++UCUS98653 = true
++UCES00842 = true
++ULJM05438 = true
++ULJM05348 = true
++UCKS45084 = true
++NPUG80325 = true
++NPEG00023 = true
++NPHG00027 = true
++NPHG00028 = true
++NPJH50170 = true
++UCET00844 = true
++# GOW: Chains of Olympus Demo
++UCUS98705 = true
++UCED00971 = true
++UCUS98713 = true
++# Silent Hill: Origins
++ULES00869 = true
++ULUS10285 = true
++ULKS46161 = true
++ULJM05281 = true
++NPJH50051 = true
++# Syphon Filter: Logan's Shadow
++UCUS98606 = true
++UCES00710 = true
++NPUG80173 = true
++NPUA80013 = true  # Demo
++UCUS98704 = true  # Demo
++NPEG90002 = true  # Demo
++SYPH04036 = true  # Prototype?
++
++[PaceToBeforeVblank]
++# With LimitFrameRateTo30, makes a frame's GE work finish just before the second vblank after it started, instead of
++# just after the first one. These then prepare the next frame while the GE draws, like at 60fps, instead of after it.
++# That's what lets the GE thread do both at the same time. They need to have separate buffers for the two frames.
++# Midnight Club: LA Remix
++ULUS10383 = true
++ULES01144 = true
++ULJS00180 = true
++ULJS00267 = true
++ULJM05904 = true
++NPJH50440 = true
++
+ [SelfTextureCopyTracksDraws]
+ # A draw that textures from its own render target reads a copy of it, which is normally kept until the next
+ # TEXFLUSH. With this, the copy is taken again when a draw reads where another drew since. Off by default, since
+diff --git a/unittest/JitHarness.cpp b/unittest/JitHarness.cpp
+index d14119a..6826a65 100644
+--- a/unittest/JitHarness.cpp
++++ b/unittest/JitHarness.cpp
+@@ -2268,9 +2268,13 @@ bool TestVFPUDotJit() {
+ 		if (!check("ARM64 dot", (DotFunc)start))
+ 			success = false;
+ 	}
+-	for (int terms = 2; terms <= 4; terms++) {
++	for (int variant = 0; variant < 6; variant++) {
++		const int terms = 2 + variant / 2;
++		const bool fast = (variant & 1) != 0;
+ 		code.BeginWrite(0x2000);
+ 		const u8 *routine = GenerateArm64VfpuMultiDot(&code, &fp, X9, terms);
++		if (fast)
++			routine = GenerateArm64VfpuMultiDotFast(&code, &fp, terms, routine);
+ 		const u8 *start = code.AlignCode16();
+ 		code.STP(INDEX_PRE, X29, X30, SP, -16);
+ 		code.MOV(X9, X2);
+@@ -2290,7 +2294,15 @@ bool TestVFPUDotJit() {
+ 		code.EndWrite();
+ 		const MultiDotFunc fn = (MultiDotFunc)start;
+ 
+-		printf("ARM64 multi-dot, %d terms\n", terms);
++		{
++			alignas(16) float in[20], out[4]{};
++			for (int i = 0; i < 20; i++)
++				in[i] = i < 16 || i - 16 < terms ? 0.3f + 0.7f * i : 0.0f;
++			const double begin = time_now_d();
++			for (int i = 0; i < 1000000; i++)
++				fn(in, out, &mipsr4k);
++			printf("ARM64 multi-dot, %d terms, %s: %.1f ns\n", terms, fast ? "fast" : "general", (time_now_d() - begin) * 1000.0);
++		}
+ 		float history[4][4]{};
+ 		int next = 0;
+ 		auto toBits = [](float f) {
+diff --git a/unittest/TestBoundingBox.cpp b/unittest/TestBoundingBox.cpp
+index c3779e0..9bbff90 100644
+--- a/unittest/TestBoundingBox.cpp
++++ b/unittest/TestBoundingBox.cpp
+@@ -314,14 +314,14 @@ bool TestBoundingBoxFast() {
+ 	BoundingBoxRng rng;
+ 	VertexDecoderOptions opts{};
+ 	std::vector<u8> verts, inds;
+-	int culled = 0, passed = 0, mismatches = 0;
++	int culled = 0, passed = 0, mismatches = 0, small = 0;
+ 
+-	for (int trial = 0; trial < 30000; trial++) {
++	for (int trial = 0; trial < 60000; trial++) {
+ 		const u32 vtype = posFormats[rng.Int(3)] | idxFormats[rng.Int(4)] | (rng.Int(2) ? GE_VTYPE_TC_16BIT | GE_VTYPE_COL_8888 : 0);
+ 		VertexDecoder dec{};
+ 		dec.SetVertexType(GetVertTypeID(vtype, 0), opts, nullptr);
+ 		const bool indexed = (vtype & GE_VTYPE_IDX_MASK) != 0;
+-		const int count = 1 + rng.Int(trial % 8 == 0 ? 300 : 13);
++		const int count = 1 + rng.Int(trial % 4 == 0 ? 300 : 13);
+ 		const int numVerts = indexed ? 1 + rng.Int(64) : count;
+ 		MakeBoundingBoxDraw(rng, dec, vtype, numVerts, count, verts, inds);
+ 
+@@ -331,6 +331,17 @@ bool TestBoundingBoxFast() {
+ 			matrix[i] = rng.Float(-1.5f, 1.5f);
+ 		matrix[15] = rng.Float(-0.5f, 3.0f);
+ 
++		// Half of the large draws are a small thing somewhere around the edges of the screen, like most of a game's.
++		if (count >= 16 && rng.Int(2)) {
++			const float scale = rng.Float(0.0f, 0.5f);
++			for (int i = 0; i < 12; i++)
++				matrix[i] *= scale;
++			matrix[15] = rng.Float(0.2f, 3.0f);
++			for (int i = 12; i < 15; i++)
++				matrix[i] = rng.Float(-1.3f, 1.3f) * matrix[15];
++			small++;
++		}
++
+ 		gstate.viewportzscale = (GE_CMD_VIEWPORTZSCALE << 24) | ToFloat24(rng.Float(-40000.0f, 40000.0f));
+ 		gstate.viewportzcenter = (GE_CMD_VIEWPORTZCENTER << 24) | ToFloat24(rng.Float(0.0f, 65535.0f));
+ 		gstate.minz = (GE_CMD_MINZ << 24) | (rng.Int(2) ? 0 : rng.Int(30000));
+@@ -346,7 +357,7 @@ bool TestBoundingBoxFast() {
+ 		}
+ 		(refResult ? passed : culled)++;
+ 	}
+-	printf("%d draws culled, %d passed\n", culled, passed);
++	printf("%d draws culled, %d passed, %d small\n", culled, passed, small);
+ 	EXPECT_EQ_INT(mismatches, 0);
+ 	// Both outcomes need plenty of cases for the comparison to mean anything.
+ 	EXPECT_TRUE(culled > 3000 && passed > 3000);
+diff --git a/unittest/TestSoftwareTransform.cpp b/unittest/TestSoftwareTransform.cpp
+new file mode 100644
+index 0000000..b4f99e3
+--- /dev/null
++++ b/unittest/TestSoftwareTransform.cpp
+@@ -0,0 +1,146 @@
++// Copyright (c) 2026- PPSSPP Project.
++
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, version 2.0 or later versions.
++
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License 2.0 for more details.
++
++// A copy of the GPL 2.0 should have been included with the program.
++// If not, see http://www.gnu.org/licenses/
++
++// Official git repository and contact information can be found at
++// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
++
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "GPU/Common/SoftwareTransformCommon.h"
++#include "GPU/Common/VertexDecoderCommon.h"
++#include "GPU/Common/VertexReader.h"
++#include "GPU/Math3D.h"
++#include "unittest/UnitTest.h"
++
++// Checks TransformUnlit against the same steps as RunSoftwareTransform's loop for all kinds of vertices, bit by bit.
++bool TestTransformUnlit() {
++	u32 state = 0x9E3779B9;
++	auto next = [&]() {
++		state ^= state << 13;
++		state ^= state >> 17;
++		state ^= state << 5;
++		return state;
++	};
++	auto nextFloat = [&](float range) {
++		return ((float)(next() & 0xFFFFFF) / (float)0x800000 - 1.0f) * range;
++	};
++
++	constexpr int COUNT = 259;
++	for (int round = 0; round < 64; round++) {
++		const bool hasUV = (round & 1) != 0;
++		const bool hasColor = (round & 2) != 0;
++		const bool hasNormal = (round & 4) != 0;
++
++		DecVtxFormat fmt{};
++		int offset = 0;
++		if (hasUV) {
++			fmt.uvfmt = DEC_FLOAT_2;
++			fmt.uvoff = offset;
++			offset += 8;
++		}
++		if (hasColor) {
++			fmt.c0fmt = DEC_U8_4;
++			fmt.c0off = offset;
++			offset += 4;
++		}
++		if (hasNormal) {
++			fmt.nrmfmt = DEC_S8_3;
++			fmt.nrmoff = offset;
++			offset += 4;
++		}
++		fmt.posoff = offset;
++		fmt.stride = offset + 12;
++		if (!CanTransformUnlit(fmt)) {
++			printf("Format not accepted\n");
++			return false;
++		}
++
++		std::vector<u8> decoded(fmt.stride * COUNT + 16);
++		for (int i = 0; i < COUNT; i++) {
++			u8 *vert = decoded.data() + i * fmt.stride;
++			if (hasUV) {
++				const float uv[2] = {nextFloat(4.0f), nextFloat(4.0f)};
++				memcpy(vert + fmt.uvoff, uv, sizeof(uv));
++			}
++			if (hasColor) {
++				// All values of a component come by.
++				const u32 color = (next() & 0xFFFFFF00) | (i & 0xFF);
++				memcpy(vert + fmt.c0off, &color, sizeof(color));
++			}
++			const float pos[3] = {nextFloat(1000.0f), nextFloat(1000.0f), nextFloat(1000.0f)};
++			memcpy(vert + fmt.posoff, pos, sizeof(pos));
++		}
++
++		// Vec3ByMatrix43 reads four floats at a time.
++		float world[16]{}, view[16]{}, proj[16];
++		for (int i = 0; i < 12; i++) {
++			world[i] = nextFloat(3.0f);
++			view[i] = nextFloat(3.0f);
++		}
++		for (float &f : proj) {
++			f = nextFloat(3.0f);
++		}
++
++		UnlitTransformParams params{};
++		params.world = world;
++		params.view = view;
++		params.proj = proj;
++		params.fogEnd = nextFloat(100.0f);
++		params.fogSlope = nextFloat(1.0f);
++		params.uScale = nextFloat(2.0f);
++		params.vScale = nextFloat(2.0f);
++		params.constColor = next();
++
++		std::vector<TransformedVertex> result(COUNT + 1);
++		memset((void *)result.data(), 0xCD, result.size() * sizeof(TransformedVertex));
++		TransformUnlit(result.data(), decoded.data(), fmt, COUNT, params);
++
++		VertexReader reader(decoded.data(), fmt, 0);
++		for (int i = 0; i < COUNT; i++) {
++			reader.Goto(i);
++			float pos[3], out[3], v[3], ruv[2] = {0.0f, 0.0f};
++			reader.ReadPosNonThrough(pos);
++			if (reader.hasUV()) {
++				reader.ReadUV(ruv);
++			}
++			Vec4f color = Vec4f::FromRGBA(params.constColor);
++			if (reader.hasColor0()) {
++				reader.ReadColor0(color.AsArray());
++			}
++			TransformedVertex expected{};
++			Vec3ByMatrix43(out, pos, world);
++			Vec3ByMatrix43(v, out, view);
++			Vec3ByMatrix44(expected.pos, v, proj);
++			expected.u = ruv[0] * params.uScale;
++			expected.v = ruv[1] * params.vScale;
++			expected.uv_w = 1.0f;
++			expected.fog = (v[2] + params.fogEnd) * params.fogSlope;
++			expected.color0_32 = color.ToRGBA();
++			expected.color1_32 = 0;
++			if (memcmp(&expected, &result[i], sizeof(expected)) != 0) {
++				printf("Round %d, vertex %d: got (%f, %f, %f, %f) %08x, expected (%f, %f, %f, %f) %08x\n", round, i,
++					result[i].x, result[i].y, result[i].z, result[i].pos_w, result[i].color0_32,
++					expected.x, expected.y, expected.z, expected.pos_w, expected.color0_32);
++				return false;
++			}
++		}
++		if (result[COUNT].color0_32 != 0xCDCDCDCD) {
++			printf("Wrote past the end\n");
++			return false;
++		}
++	}
++	return true;
++}
+diff --git a/unittest/UnitTest.cpp b/unittest/UnitTest.cpp
+index cc43500..c38d037 100644
+--- a/unittest/UnitTest.cpp
++++ b/unittest/UnitTest.cpp
+@@ -4598,6 +4598,7 @@ bool TestSplineTessellation();
+ bool TestGEMath();
+ bool TestBoundingBoxFast();
+ bool TestDepthRaster();
++bool TestTransformUnlit();
+ bool TestDemangle();
+ 
+ // The 8.3 short names games read out of d_private. These aren't verified against hardware yet (no
+@@ -5495,6 +5496,7 @@ TestItem availableTests[] = {
+ 	TEST_ITEM(VertexJit),
+ 	TEST_ITEM(BoundingBoxFast),
+ 	TEST_ITEM(DepthRaster),
++	TEST_ITEM(TransformUnlit),
+ 	TEST_ITEM(VFPUSinCos),
+ 	TEST_ITEM(VFPUDot),
+ 	TEST_ITEM(MathUtil),

@@ -275,6 +275,12 @@ def createPPSSPPConfig(iniConfig, system):
             infra_auto_dns = system.config["infra_auto_dns"] if system.isOptSet("infra_auto_dns") else "auto"
             iniConfig.set("Network", "InfrastructureAutoDNS", "False" if infra_auto_dns == "manual" else "True")
 
+    ## [CPU]
+    if not iniConfig.has_section("CPU"):
+        iniConfig.add_section("CPU")
+    # An existing ppsspp.ini keeps the old default
+    iniConfig.set("CPU", "SASMixingThread", "True")
+
     # Custom : allow the user to configure directly PPSSPP via knulli.conf via lines like : ppsspp.section.option=value
     for user_config in system.config:
         if user_config[:7] == "ppsspp.":

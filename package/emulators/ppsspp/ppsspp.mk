@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-PPSSPP_VERSION = v2.0
+PPSSPP_VERSION = v2.0.2
 PPSSPP_SITE = https://github.com/hrydgard/ppsspp.git
 PPSSPP_SITE_METHOD=git
 PPSSPP_GIT_SUBMODULES=YES
@@ -53,6 +53,27 @@ ifeq ($(BR2_arm),y)
 endif
 
 ifeq ($(BR2_aarch64),y)
+    # clang with a profile recorded in games on the RK3326, and ThinLTO
+    PPSSPP_DEPENDENCIES += host-clang host-lld
+    PPSSPP_CONF_OPTS += -DCMAKE_C_COMPILER=$(HOST_DIR)/bin/clang
+    PPSSPP_CONF_OPTS += -DCMAKE_CXX_COMPILER=$(HOST_DIR)/bin/clang++
+    PPSSPP_CONF_OPTS += -DCMAKE_AR=$(HOST_DIR)/bin/llvm-ar
+    PPSSPP_CONF_OPTS += -DCMAKE_RANLIB=$(HOST_DIR)/bin/llvm-ranlib
+    # the clang wrapper links in C mode; lld keeps the order, so libmali goes after SDL3
+    PPSSPP_CONF_OPTS += -DCMAKE_CXX_STANDARD_LIBRARIES="$(if $(BR2_PACKAGE_HAS_LIBMALI),-lmali) -lstdc++ -lm"
+    PPSSPP_CONF_OPTS += -DPPSSPP_PROFILE=$(@D)/ppsspp.profdata
+    PPSSPP_CONF_OPTS += -DCMAKE_EXE_LINKER_FLAGS=--ld-path=$(HOST_DIR)/bin/ld.lld
+    PPSSPP_CONF_OPTS += -DCMAKE_SHARED_LINKER_FLAGS=--ld-path=$(HOST_DIR)/bin/ld.lld
+    # clang has no big.LITTLE cpu names
+    PPSSPP_TARGET_CFLAGS = $(filter-out -mcpu=% -mtune=% -march=%,$(TARGET_CFLAGS)) -O3 -fomit-frame-pointer
+    ifeq ($(BR2_cortex_a55),y)
+        PPSSPP_TARGET_CFLAGS += -mcpu=cortex-a55
+    else ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_SMGEN),y)
+        PPSSPP_TARGET_CFLAGS += -march=armv8.2-a
+    else
+        PPSSPP_TARGET_CFLAGS += -march=armv8-a -mtune=cortex-a53
+    endif
+    PPSSPP_PRE_CONFIGURE_HOOKS += PPSSPP_EXTRACT_PROFILE
     PPSSPP_CONF_OPTS += -DARM=ON
     PPSSPP_CONF_OPTS += -DARM64=ON
     PPSSPP_CONF_OPTS += -DUSING_GLES2=ON
@@ -100,17 +121,22 @@ else
     PPSSPP_CONF_OPTS += -DUSE_WAYLAND_WSI=OFF
 endif
 
-ifeq ($(BR2_PACKAGE_HAS_LIBMALI),y)
+ifeq ($(BR2_PACKAGE_HAS_LIBMALI):$(BR2_aarch64),y:)
     PPSSPP_CONF_OPTS += -DCMAKE_EXE_LINKER_FLAGS=-lmali
     PPSSPP_CONF_OPTS += -DCMAKE_SHARED_LINKER_FLAGS=-lmali
 endif
 
 PPSSPP_CONF_OPTS += -DCMAKE_C_FLAGS="$(PPSSPP_TARGET_CFLAGS)"
 PPSSPP_CONF_OPTS += -DCMAKE_CXX_FLAGS="$(PPSSPP_TARGET_CFLAGS)"
+PPSSPP_CONF_OPTS += -DCMAKE_ASM_FLAGS="$(PPSSPP_TARGET_CFLAGS)"
 
 define PPSSPP_UPDATE_INCLUDES
 	sed -i 's/unknown/"$(shell echo $(PPSSPP_VERSION) | cut -c 1-7)"/g' $(@D)/git-version.cmake
 	sed -i "s+/opt/vc+$(STAGING_DIR)/usr+g" $(@D)/CMakeLists.txt
+endef
+
+define PPSSPP_EXTRACT_PROFILE
+	$(call suitable-extractor,ppsspp.profdata.xz) $(PPSSPP_PKGDIR)/ppsspp.profdata.xz > $(@D)/ppsspp.profdata
 endef
 
 define PPSSPP_INSTALL_TARGET_CMDS
