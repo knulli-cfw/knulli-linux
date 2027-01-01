@@ -566,12 +566,10 @@ phase "Formatting SHARE partition"
 # power cuts), real unix permissions (exFAT mounts umask=000 = everything
 # 777), better throughput.  The system side is fs-type agnostic: knulli-part
 # finds the share as "boot partition + 1", and S11share mounts whatever
-# blkid reports via knulli-mount's generic path.  p2 spans to last usable
-# and the shipped knulli-boot.conf carries autoresize=true but NO format
-# trigger: S02resize's resize of an already-extended p2 is a no-op and it
-# never reformats (audited 2026-12-16, ext4 SHARE survived multiple boots);
-# its per-boot pin_gpt_entry_array is a no-op because the entry array is
-# already @LBA 160.
+# blkid reports via knulli-mount's generic path.  p2 spans to last usable;
+# the resize triggers are disabled in the last phase, or S02resize would
+# reformat it as exfat.  Its per-boot pin_gpt_entry_array is a no-op because
+# the entry array is already @LBA 160.
 mkfs.ext4 -E nodiscard -L SHARE -q -F -F "${TGT}p2" >/dev/null 2>&1 \
 	|| fatal "mkfs.ext4 failed"
 mount "${TGT}p2" "$MNT_SHARE" || fatal "mount ${TGT}p2 failed"
@@ -683,6 +681,14 @@ if [ -f "$ELF" ]; then
 	fi
 else
 	fail "extlinux/extlinux.conf missing on the eMMC FAT (rewrite skipped)"
+fi
+# the card may not have been expanded yet: its resize trigger must not run here
+BCF="$MNT_FAT/knulli-boot.conf"
+sed -i -E 's/^ *(autoresize|format-internal)/#\1/' "$BCF" 2>/dev/null
+if [ -s "$BCF" ] && ! grep -qE '^ *(autoresize|format-internal)' "$BCF"; then
+	pass "resize triggers disabled in knulli-boot.conf"
+else
+	fail "resize triggers not disabled in knulli-boot.conf"
 fi
 # static completion marker: the S09 trigger's install/hide decisions key off it
 if echo "knulli-internal-install v1 board=$BOARD" > "$MNT_FAT/install-done" 2>/dev/null && \

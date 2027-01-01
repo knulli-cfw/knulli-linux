@@ -91,6 +91,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/reboot.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -948,16 +950,14 @@ static int run_real(Ui &ui, const std::vector<int> &fds,
 	if (rc == 0 && !fail) {
 		/* completion flow: removal + confirmation before the restart
 		 * (a card left in would boot the card system again) */
+		/* the rootfs leaves with the card: sync and load all our code
+		 * now, and run no external program afterwards */
+		sync();
+		if (mlockall(MCL_CURRENT) != 0)
+			perror("mlockall");
 		int g = completion_flow(ui, fds, false, update);
-		if (g == 0) {
-			sync();
-			system("/sbin/reboot");
-			/* reboot did not take effect: return 2 -- S09
-			 * re-verifies the marker and retries the reboot */
-		} else {
-			sync();
-			system("/sbin/poweroff");
-		}
+		reboot(g == 0 ? RB_AUTOBOOT : RB_POWER_OFF);
+		perror("reboot"); /* S09 retries on rc 2 */
 		return 2;
 	}
 	ui.frame({update ? "Update FAILED" : "Install FAILED", "",

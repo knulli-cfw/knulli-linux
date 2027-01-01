@@ -33,6 +33,26 @@ case "$BOARD" in
     *)              /usr/bin/progressbar_rk & ;;
 esac
 
+# Brick family: ask about the internal install/update before expanding the card
+RESIZE_LATE=0
+case "$BOARD" in
+    trimui-brick | trimui-brick-pro) RESIZE_LATE=1 ;;
+esac
+
+resize_late() {
+    echo /etc/init.d/S02resize > /tmp/status.txt
+    if grep -qE '^[ ]*(autoresize[ ]*=[ ]*true|format-internal[ ]*=)' /boot/knulli-boot.conf; then
+        # udev must not hold the partition while it is resized and formatted
+        udevadm settle --timeout=10
+        udevadm control --stop-exec-queue
+        /etc/init.d/S02resize start
+        udevadm control --start-exec-queue
+        udevadm settle --timeout=10
+    else
+        /etc/init.d/S02resize start
+    fi
+}
+
 # Start all init scripts in /etc/init.d
 # executing them in numerical order.
 #
@@ -40,6 +60,10 @@ for i in /etc/init.d/S??* ; do
 
     # Ignore dangling symlinks (if any).
     [ ! -f "$i" ] && continue
+
+    case "$i" in
+        *S02resize) [ "$RESIZE_LATE" = 1 ] && continue ;;
+    esac
 
     # Update status for progress bar
     echo "$i" > /tmp/status.txt
@@ -66,6 +90,10 @@ for i in /etc/init.d/S??* ; do
     esac
 
     echo $(date +"%F %T,%3N")": ${i} - started" >> /var/run/boot.log
+
+    case "$i" in
+        *S09install-internal) [ "$RESIZE_LATE" = 1 ] && resize_late ;;
+    esac
 done
 
 exit 0
