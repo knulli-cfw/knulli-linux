@@ -8,7 +8,7 @@ dot-product forms give the same results.
 
 --- a/src/shaders/draw.frag
 +++ b/src/shaders/draw.frag
-@@ -148,18 +148,11 @@
+@@ -170,18 +170,11 @@ ivec4 rowWrap(ivec4 j, int period) {
  
  // The RDP's divide (rdp.c texCoords). It normalizes w's top 15 bits, looks up the reciprocal in a
  // table, and saturates products that fall outside 16 bits.
@@ -32,7 +32,7 @@ dot-product forms give the same results.
  int rdpDivide(int st, int w, bool carry, int shift, int rcp) {
  	if (carry) return 0x7FFF;
  	int prod = int(uint(st) * uint(rcp));
-@@ -182,7 +175,7 @@
+@@ -211,7 +204,7 @@ ivec2 texCoord(int ahead) {
  		// findMSB would do, but GLSL ES 3.00 and GL 3.30, which gfx's GL backend targets, don't have it.
  		int shift = min(14 - ((floatBitsToInt(float(w)) >> 23) - 127), 14);
  		int norm = (w << shift) & 0x3FFF;
@@ -41,7 +41,7 @@ dot-product forms give the same results.
  		int rcp = ((e.y * (norm & 0xFF)) >> 10) + e.x;
  		s = rdpDivide(int(floor(top.x * 32.0 + 0.01)), w, carry, shift, rcp);
  		tt = rdpDivide(int(floor(top.y * 32.0 + 0.01)), w, carry, shift, rcp);
-@@ -272,8 +265,10 @@
+@@ -307,8 +300,10 @@ vec3 noise() { return vec3(float((pixelNoise(0u) & 7u) << 6 | 32u) / 255.0); }
  vec4 combined, tex0, tex1, shade;
  vec3 mem;
  float lodFrac;
@@ -54,8 +54,8 @@ dot-product forms give the same results.
  
  // Fetches a level's texel. It branches because the GPU can't pick a sampler by a number worked out per
  // pixel.
-@@ -322,14 +317,10 @@
- 	if (which == 1 && sel == 7) return vec3(u.k.x);
+@@ -361,14 +356,10 @@ vec3 rgbIn(int which, int sel) {
+ 	if (which == 1 && sel == 6) return u.keyCenter.rgb;
  	return (which == 0 || which == 3) && sel == 6 ? vec3(1.0) : vec3(0.0);
  }
 +// A dot product, not a select chain, for PowerVR Rogue's compiler (Shader Accuracy Fast)
@@ -72,7 +72,7 @@ dot-product forms give the same results.
  }
  // An input as the combiner's integer: 0-255, with 256 for one. After the first of two cycles, COMBINED
  // is read as its 9 bits.
-@@ -369,7 +360,8 @@
+@@ -423,7 +414,8 @@ float chromaKey(bool afterFirst, out vec3 first) {
  // memory, the blend color or fog, and without FETCH the pixel stands in for memory. A picks the pixel
  // alpha, fog alpha, shade alpha or 0.
  vec3 blendColorIn(int sel) { sel &= 3; return sel < 2 ? combined.rgb : sel == 2 ? u.blend.rgb : u.fog.rgb; }
@@ -82,7 +82,7 @@ dot-product forms give the same results.
  vec3 fetchColorIn(int sel) { sel &= 3; return sel == 0 ? combined.rgb : sel == 1 ? mem : sel == 2 ? u.blend.rgb : u.fog.rgb; }
  // Works out the blender's factors the way the RDP does, from alpha a scaled by keep. P gets a's top 5
  // bits (fa) and M gets B's top 5 bits plus one (fb1), both over 32, with memory alpha taken as 1. If A
-@@ -407,7 +399,7 @@
+@@ -461,7 +453,7 @@ ivec3 ditherMatrix(uint modes) {
  	}
  	ivec2 px = rdpPixel();
  	int i = (px.y & 3) * 4 + (px.x & 3);
@@ -91,7 +91,7 @@ dot-product forms give the same results.
  }
  // rdp.c's dither. A channel whose low 3 bits are above the matrix value rounds up. A 16-bit image only
  // keeps 5 bits, as the RDP's image would read back.
-@@ -458,11 +450,12 @@
+@@ -512,11 +504,12 @@ int coverage(out bool first, out ivec2 at) {
  // The depth image's words (rdp.c zCompress and zDecompress): 18 bits of depth kept as a 3-bit exponent and
  // an 11-bit mantissa from bit 2. The low 2 bits and the 2 hidden bits (here bits 16-17) hold the depth
  // slope's code.
@@ -107,7 +107,7 @@ dot-product forms give the same results.
  }
  // The highest set bit of v, from 1 up to 2^24, where a float holds it exactly (GLSL ES 3.00 has no findMSB).
  int topBit(int v) { return (floatBitsToInt(float(v)) >> 23) - 127; }
-@@ -470,7 +463,7 @@
+@@ -524,7 +517,7 @@ int zCompress(int z) {
  	// The exponent counts the depth's top bits that are set, up to 7.
  	int clear = (~z >> 11) & 0x7F;
  	int e = clear == 0 ? 7 : 6 - topBit(clear);
@@ -116,7 +116,7 @@ dot-product forms give the same results.
  }
  int dzEncode(int v) {
  	return ((v & 0xFF00) != 0 ? 8 : 0) | ((v & 0xF0F0) != 0 ? 4 : 0) | ((v & 0xCCCC) != 0 ? 2 : 0) | ((v & 0xAAAA) != 0 ? 1 : 0);
-@@ -662,7 +655,7 @@
+@@ -761,7 +754,7 @@ void main() {
  		if (alphaDither() != 3u && !SIMPLE) {
  			ivec2 ap = rdpPixel();
  			int rgbMode = (modes & 0x80000000u) != 0u ? 2 : (modes & 32u) != 0u ? ((modes & 64u) != 0u ? 1 : 0) : 3;
@@ -125,7 +125,7 @@ dot-product forms give the same results.
  			ad = alphaDither() == 2u ? int(pixelNoise(5u) & 7u) : alphaDither() == 1u ? ~mv & 7 : mv;
  		}
  		// Alpha with 255 counted as 256. Coverage times alpha scales the coverage, and alpha as coverage
-@@ -784,7 +777,7 @@
+@@ -885,7 +878,7 @@ void main() {
  			// pixel's alpha and the shade's alpha.
  			ivec2 ap = rdpPixel();
  			int rgbMode = (modes & 0x80000000u) != 0u ? 2 : (modes & 32u) != 0u ? ((modes & 64u) != 0u ? 1 : 0) : 3;
@@ -136,7 +136,7 @@ dot-product forms give the same results.
  			shade.a = min(floor(shade.a * 255.0 + 0.5) + float(ad), 255.0) / 255.0;
 --- a/src/shaders/rdp.comp
 +++ b/src/shaders/rdp.comp
-@@ -747,18 +747,23 @@
+@@ -776,18 +776,23 @@ int dzEncode(int v) {
  }
  
  // The magic square and Bayer dither matrices (paraLLEl-RDP's dither.h, MIT).
@@ -163,7 +163,7 @@ dot-product forms give the same results.
  		alpha = modeAlpha == 1 ? ~alpha & 7 : alpha;
  	}
  }
-@@ -913,18 +918,11 @@
+@@ -950,18 +955,11 @@ uvec2 neg64(uvec2 v) {
  	return add64(uvec2(~v.x, ~v.y), uvec2(1u, 0u));
  }
  
@@ -187,7 +187,7 @@ dot-product forms give the same results.
  
  // rdp.c texCoords. Takes the top 16 bits of s and t and, with perspective, multiplies them by w's
  // reciprocal from a table.
-@@ -936,7 +934,7 @@
+@@ -973,7 +971,7 @@ ivec2 texCoords(int sS, int sT, int sW, bool persp) {
  		w &= 0x7FFF;
  		int shift = min(14 - findMSB(w), 14);
  		int norm = (w << shift) & 0x3FFF;
@@ -198,7 +198,7 @@ dot-product forms give the same results.
  		for (int i = 0; i < 2; ++i) {
 --- a/src/shaders/vi.comp
 +++ b/src/shaders/vi.comp
-@@ -93,9 +93,10 @@
+@@ -93,9 +93,10 @@ ivec4 fetch(int x, int y) {
  	// largest value if the pixel has it, else the second largest (repeats count). The low end works the
  	// same way with the smallest.
  	ivec3 hi1 = c.rgb, hi2 = ivec3(-1), lo1 = c.rgb, lo2 = ivec3(256);

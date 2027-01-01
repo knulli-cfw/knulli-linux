@@ -1,0 +1,337 @@
+Fast paths with the SH-4's MMU on (Ikaruga): store queues, FMOV's pairs and PREF.
+
+--- a/src/dc.c
++++ b/src/dc.c
+@@ -1926,7 +1926,15 @@
+ 	int i = (*a >> 26) == 0x38 || sh4Translated(*a) ? sh4UtlbPeek(S, *a) : -1;
+ 	uint32_t data = i >= 0 ? S->utlb[i].data : 0;
+ 	sh4DataOk(S, a, (unsigned) size, write);
+-	return (*a >> 26) == 0x38 ? 0 : data;
++	return data;
++}
++
++// Where the UTLB sends a store queue's address, and its entry's data array 1 (0: no entry), changing nothing
++uint32_t dcJitQueuePage(struct DC* dc, uint32_t va, uint32_t* data) {
++	int i = sh4UtlbPeek(&dc->cpu, va);
++	*data = i >= 0 ? dc->cpu.utlb[i].data : 0;
++	uint32_t offset = sh4TlbOffset(*data);
++	return (*data & 0x1FFFFC00 & ~offset) | (va & offset);
+ }
+ 
+ bool dcJitTranslated(uint32_t pc) {
+--- a/src/jit/a64/backend.c
++++ b/src/jit/a64/backend.c
+@@ -604,6 +604,96 @@
+ 	return start;
+ }
+ 
++// w3 = the MMU's page of the address in w0 (dc->jitMmuMap), or on to `no` when it hasn't the right. Uses w2.
++static void mmuLookup(struct Emitter* e, uint32_t right, uint8_t** no, int* count) {
++	loadField(e, 3, OFF(jitMmuMap), 8);
++	uint8_t* mapped = aCbnzX(e, 3, NULL);
++	no[(*count)++] = aB(e, NULL);
++	patchHere(e, mapped);
++	aLsrImm(e, 2, 0, 12);
++	aLslImm(e, 2, 2, 2);
++	aLdst(e, L_LDR, 3, 3, 2, L_UXTW);
++	aLogicImm(e, A_ANDS_IMM, ZR, 3, right);
++	no[(*count)++] = aBcond(e, C_EQ, NULL);
++}
++
++// The UTLB search the exact CPU would make. Uses w3.
++static void mmuCount(struct Emitter* e) {
++	loadField(e, 3, OFF(utlbSearches), 4);
++	aDpImm(e, A_ADD_IMM, 3, 3, 1);
++	storeField(e, 3, OFF(utlbSearches), 4);
++}
++
++// FMOV's pair with MMUCR.AT set, privileged (w0 = the address, v0's low half the pair): RAM and a store
++// queue, with the one UTLB search the exact CPU makes. w0 = 1 then, else 0 with nothing done. Uses w1-w4.
++static uint8_t* emitMmuPair(struct Jit* jit, struct Emitter* e, bool store) {
++	uint8_t* start = e->p;
++	uint8_t* no[12];
++	int count = 0;
++	uint32_t const right = store ? 2 : 1;
++	aLogicImm(e, A_ANDS_IMM, ZR, 0, 7);
++	no[count++] = aBcond(e, C_NE, NULL);
++	aMovImm(e, 4, 0);
++	aMov(e, 1, 0);
++	// P1 and P2 as they are
++	aLsrImm(e, 2, 0, 30);
++	aDpImm(e, A_SUBS_IMM, ZR, 2, 2);
++	uint8_t* plain = aBcond(e, C_EQ, NULL);
++	aLsrImm(e, 2, 0, 29);
++	aDpImm(e, A_SUBS_IMM, ZR, 2, 6);
++	uint8_t* p3 = aBcond(e, C_EQ, NULL);
++	aLsrImm(e, 2, 0, 26);
++	aDpImm(e, A_SUBS_IMM, ZR, 2, 0x1F);
++	uint8_t* p0 = aBcond(e, C_LO, NULL);
++	if (store) {
++		aDpImm(e, A_SUBS_IMM, ZR, 2, 0x38);
++		no[count++] = aBcond(e, C_NE, NULL);
++		mmuLookup(e, right, no, &count);
++		mmuCount(e);
++		aLogicImm(e, A_AND_IMM, 2, 0, 0x38);
++		fieldAddress(e, 3, OFF(cpu.sq));
++		aLdst(e, L_STRD, 0, 3, 2, L_UXTW);
++		aMovImm(e, 0, 1);
++		aRet(e);
++	} else {
++		no[count++] = aB(e, NULL);
++	}
++	patchHere(e, p3);
++	patchHere(e, p0);
++	mmuLookup(e, right, no, &count);
++	aLogicImm(e, A_AND_IMM, 3, 3, 0xFFFFF000u);
++	aLogicImm(e, A_AND_IMM, 2, 0, 0xFFFu);
++	aDp(e, A_ORR, 1, 2, 3, S_LSL, 0);
++	aMovImm(e, 4, 1);
++	patchHere(e, plain);
++	aUbfx(e, 3, 1, 26, 3);
++	aDpImm(e, A_SUBS_IMM, ZR, 3, 3);
++	no[count++] = aBcond(e, C_NE, NULL);
++	aLogicImm(e, A_AND_IMM, 2, 1, jit->dc->ramMask);
++	if (store) {
++		// RAM no code was compiled from
++		aLsrImm(e, 1, 2, 2);
++		fieldAddress(e, 3, OFF(ramCode));
++		aLdst(e, L_LDRH, 1, 3, 1, L_UXTW);
++		uint8_t* clean = aCbz(e, 1, NULL);
++		no[count++] = aB(e, NULL);
++		patchHere(e, clean);
++	}
++	fieldAddress(e, 3, OFF(ram));
++	aLdst(e, store ? L_STRD : L_LDRD, 0, 3, 2, L_UXTW);
++	loadField(e, 3, OFF(utlbSearches), 4);
++	aDp(e, A_ADD, 3, 3, 4, S_LSL, 0);
++	storeField(e, 3, OFF(utlbSearches), 4);
++	aMovImm(e, 0, 1);
++	aRet(e);
++	for (int i = 0; i < count; ++i) {
++		patchHere(e, no[i]);
++	}
++	aMovImm(e, 0, 0);
++	aRet(e);
++	return start;
++}
++
+ // A privileged access with MMUCR.AT set (w0 = the address, w1 = a store's value): an address the MMU
+ // translates through dc->jitMmuMap (jit.c), to RAM inline, counting the UTLB search the exact CPU makes;
+ // any other through the plain routine, but a store queue's, which the UTLB checks. What the map doesn't
+@@ -612,7 +702,7 @@
+ 	uint8_t* start = e->p;
+ 	bool store = kind >= MEM_STORE32;
+ 	int size = accessSize(kind);
+-	uint8_t* toSlow[8];
++	uint8_t* toSlow[10];
+ 	int slowCount = 0;
+ 	if (size > 1) {
+ 		aLogicImm(e, A_ANDS_IMM, ZR, 0, (uint32_t) (size - 1));
+@@ -620,6 +710,7 @@
+ 	}
+ 	uint8_t* toMap = NULL;
+ 	uint8_t* toMap2 = NULL;
++	uint8_t* toQueue = NULL;
+ 	if (user) {
+ 		// user mode: below H'7C000000 through the map, all else the exact CPU's
+ 		aLsrImm(e, 2, 0, 26);
+@@ -636,9 +727,16 @@
+ 	toMap2 = aBcond(e, C_LO, NULL);
+ 	if (kind == MEM_STORE32) {
+ 		aDpImm(e, A_SUBS_IMM, ZR, 2, 0x38);
+-		toSlow[slowCount++] = aBcond(e, C_EQ, NULL);
++		toQueue = aBcond(e, C_EQ, NULL);
+ 	}
+ 	aB(e, jit->memRoutines[kind]);
++	if (toQueue) {
++		// a store queue's page the UTLB passed before
++		patchHere(e, toQueue);
++		mmuLookup(e, 2, toSlow, &slowCount);
++		mmuCount(e);
++		aB(e, jit->memRoutines[kind]);
++	}
+ 	patchHere(e, toMap);
+ 	patchHere(e, toMap2);
+ map:
+@@ -687,18 +785,28 @@
+ 
+ // A store queue sent (w0 = PREF's address, in P4's H'E0000000-H'E3FFFFFF) to the tile accelerator's FIFO
+ // while its thread takes vertices: queued as dcTaFeed() does it, when that is all there is to do (struct
+-// DcTaQueue's plain); or to RAM. w0 = 1 then, else 0 with nothing done. For privileged code without the MMU. Uses
+-// w1-w5, x16, x17, v0 and v1.
+-static void emitSend(struct Jit* jit, struct Emitter* e) {
++// DcTaQueue's plain); or to RAM. w0 = 1 then, else 0 with nothing done. For privileged code; with MMUCR.AT set the
++// MMU's page says where to. Uses w1-w5, x16, x17, v0 and v1.
++static void emitSend(struct Jit* jit, struct Emitter* e, bool mmu) {
+ #define TAQ(field) ((unsigned) offsetof(struct DcTaQueue, field))
+-	uint8_t* no[8];
++	uint8_t* no[10];
+ 	int count = 0;
+-	// where to: area 4 or 3 by QACR
+-	aLogicImm(e, A_AND_IMM, 2, 0, 0x20);
+-	fieldAddress(e, 3, OFF(cpu.qacr));
+-	aLsrImm(e, 4, 2, 3);
+-	aLdst(e, L_LDR, 4, 3, 4, L_UXTW);
+-	aLogicImm(e, A_AND_IMM, 4, 4, 0x1C);
++	if (mmu) {
++		mmuLookup(e, 1, no, &count);
++		aLogicImm(e, A_AND_IMM, 3, 3, 0xFFFFF000u);
++		aLogicImm(e, A_AND_IMM, 2, 0, 0xFFFu);
++		aDp(e, A_ORR, 0, 2, 3, S_LSL, 0);
++		aLogicImm(e, A_AND_IMM, 2, 0, 0x20);
++		aLsrImm(e, 4, 0, 24);
++		aLogicImm(e, A_AND_IMM, 4, 4, 0x1C);
++	} else {
++		// where to: area 4 or 3 by QACR
++		aLogicImm(e, A_AND_IMM, 2, 0, 0x20);
++		fieldAddress(e, 3, OFF(cpu.qacr));
++		aLsrImm(e, 4, 2, 3);
++		aLdst(e, L_LDR, 4, 3, 4, L_UXTW);
++		aLogicImm(e, A_AND_IMM, 4, 4, 0x1C);
++	}
+ 	fieldAddress(e, 3, OFF(cpu.sq));
+ 	aDp(e, A_ADD | W64, 3, 3, 2, S_LSL, 0);
+ 	aDpImm(e, A_SUBS_IMM, ZR, 4, 3 << 2);
+@@ -741,6 +849,9 @@
+ 	aStrb(e, 5, 16, TAQ(half));
+ 	aDpImm(e, A_ADD_IMM | W64, 4, 4, 1);
+ 	aStrX(e, 4, 16, TAQ(queued));
++	if (mmu) {
++		mmuCount(e);
++	}
+ 	aMovImm(e, 0, 1);
+ 	aRet(e);
+ 	// RAM no code was compiled from, as dcSqBurst()
+@@ -754,6 +865,9 @@
+ 	fieldAddress(e, 3, OFF(ram));
+ 	aDp(e, A_ADD | W64, 3, 3, 2, S_LSL, 0);
+ 	emit32(e, 0xAD000000 | 1 << 10 | 3 << 5 | 0);  // STP q0, q1, [x3]
++	if (mmu) {
++		mmuCount(e);
++	}
+ 	aMovImm(e, 0, 1);
+ 	aRet(e);
+ 	for (int i = 0; i < count; ++i) {
+@@ -779,7 +893,11 @@
+ 	jit->exitLinkRoutine = e.p;
+ 	emitExitLink(jit, &e);
+ 	jit->sendRoutine = e.p;
+-	emitSend(jit, &e);
++	emitSend(jit, &e, false);
++	jit->mmuSendRoutine = e.p;
++	emitSend(jit, &e, true);
++	jit->mmuPairRoutines[0] = emitMmuPair(jit, &e, false);
++	jit->mmuPairRoutines[1] = emitMmuPair(jit, &e, true);
+ 	jit->dispatchKey = e.p;
+ 	emitDispatchKey(jit, &e);
+ 	uint8_t* exact = emitExactPc(jit, &e);
+@@ -2656,6 +2774,19 @@
+ 		if (in->id == SH4_OP_FMOV) {
+ 			fpLoadPair(e, 0, pairReg(m));
+ 			fpStorePair(e, 0, pairReg(n));
++		} else if (c->mmu && !c->block->user) {
++			int const reg = pairReg(in->load ? n : m);
++			fpuAddress(c, in, 8);
++			if (!in->load) {
++				fpLoadPair(e, 0, reg);
++			}
++			aBl(e, c->jit->mmuPairRoutines[!in->load]);
++			lateAdd = post - (int) in->clocks;
++			late[lateCount++] = aCbz(e, 0, NULL);
++			if (in->load) {
++				fpStorePair(e, 0, reg);
++			}
++			fpuWriteBack(c, in, 8);
+ 		} else if (c->mmu) {
+ 			// (with MMUCR.AT set, the exact CPU's: it makes one UTLB search for the pair, which two
+ 			// accesses here would count twice)
+@@ -2749,9 +2880,9 @@
+ 		aAddImm(e, R_CYC, R_CYC, s->add, 17);
+ 	}
+ 	uint8_t* sent = NULL;
+-	if (s->helper == (const void*) jitHelperPref && !c->mmu && !c->block->user) {
++	if (s->helper == (const void*) jitHelperPref && !c->block->user) {
+ 		aMov(e, 0, hostReg[in->n]);
+-		aBl(e, c->jit->sendRoutine);
++		aBl(e, c->mmu ? c->jit->mmuSendRoutine : c->jit->sendRoutine);
+ 		sent = aCbnz(e, 0, NULL);
+ 	}
+ 	spill(c);
+--- a/src/jit/jit.c
++++ b/src/jit/jit.c
+@@ -629,12 +629,11 @@
+ // A slow access with MMUCR.AT set, which dcJitDataOk() passed: translated as the exact CPU does, and
+ // its page put in the map when the map can hold it (a page of 4 KB or more, to RAM). User mode's rights
+ // go in too where user mode would match the entry: filled in user mode, or a shared page, or with
+-// MMUCR.SV clear (privileged mode then matches ASIDs as user mode does).
+-static void mmuAccess(struct DC* dc, uint32_t* address, int size, bool write) {
++// MMUCR.SV clear (privileged mode then matches ASIDs as user mode does). A store queue's page goes in
++// wherever it sends to.
++static void mmuFill(struct DC* dc, uint32_t va, uint32_t pa, uint32_t data) {
+ 	struct Jit* jit = dc->jit;
+-	uint32_t va = *address;
+-	uint32_t data = dcJitTranslate(dc, address, size, write);
+-	if (!data || !jit->mmuMemRoutines[0] || !((data >> 7 & 1) | (data >> 4 & 1)) || ((*address >> 26) & 7) != 3) {
++	if (!data || !jit->mmuMemRoutines[0] || !((data >> 7 & 1) | (data >> 4 & 1)) || ((va >> 26) != 0x38 && ((pa >> 26) & 7) != 3)) {
+ 		return;
+ 	}
+ 	if (!dc->jitMmuMap) {
+@@ -655,10 +654,26 @@
+ 		bits |= ((pr & 2) ? MMU_USER_READ : 0) | (pr == 3 && (data & 4) ? MMU_USER_WRITE : 0);
+ 	}
+ 	uint32_t old = dc->jitMmuMap[page];
+-	if (!((old ^ *address) & 0xFFFFF000u)) {
++	if (!((old ^ pa) & 0xFFFFF000u)) {
+ 		bits |= old & 0xFu;
+ 	}
+-	dc->jitMmuMap[page] = (*address & 0xFFFFF000u) | bits;
++	dc->jitMmuMap[page] = (pa & 0xFFFFF000u) | bits;
++}
++
++static void mmuFillQueue(struct DC* dc, uint32_t va) {
++	uint32_t data;
++	uint32_t pa = dcJitQueuePage(dc, va, &data);
++	mmuFill(dc, va, pa, data);
++}
++
++static void mmuAccess(struct DC* dc, uint32_t* address, int size, bool write) {
++	uint32_t va = *address;
++	uint32_t data = dcJitTranslate(dc, address, size, write);
++	if ((va >> 26) == 0x38) {
++		mmuFillQueue(dc, va);
++	} else {
++		mmuFill(dc, va, *address, data);
++	}
+ }
+ 
+ // Handles a compiled load or store that left the inline path. An access the exact CPU would take an
+@@ -2956,6 +2971,10 @@
+ 		}
+ 		return blockKey(dc->cpu.regs.pc, userMode(dc));
+ 	}
++	uint32_t const sent = dc->cpu.regs.r[(opcode >> 8) & 15];
++	if ((dc->cpu.mmucr & 1) && (sent >> 26) == 0x38 && !(dc->jitMmuMap && dc->jitMmuMap[sent >> 12])) {
++		mmuFillQueue(dc, sent);
++	}
+ 	// as jitHelperExecute(): what the send did may need the exact CPU next
+ 	if (dcJitInterruptDue(dc) || dc->resetPending || dc->jit->flushRequested) {
+ 		yield(dc);
+--- a/src/jit/jit-internal.h
++++ b/src/jit/jit-internal.h
+@@ -522,6 +522,8 @@
+ 	// The shared tail of the exit stubs, for backends that use one.
+ 	uint8_t* exitLinkRoutine;
+ 	uint8_t* sendRoutine;  // a store queue into the tile accelerator's queue (AArch64)
++	uint8_t* mmuSendRoutine;  // the same with MMUCR.AT set, and FMOV's pairs (load, store)
++	uint8_t* mmuPairRoutines[2];
+ 	// The memory routines, by MemKind: with RAM inline in privileged mode, and all through the
+ 	// exact CPU's checks in user mode.
+ 	uint8_t* memRoutines[6];
+@@ -691,6 +693,7 @@
+ // A data access's checks without the exception: false where the exact CPU would take one.
+ bool dcJitDataOk(struct DC*, uint32_t address, int size, bool write);
+ uint32_t dcJitTranslate(struct DC*, uint32_t* address, int size, bool write);
++uint32_t dcJitQueuePage(struct DC*, uint32_t address, uint32_t* data);
+ bool dcJitTranslated(uint32_t pc);
+ uint32_t dcJitRead(struct DC*, uint32_t address, int size);
+ void dcJitWrite(struct DC*, uint32_t address, int size, uint32_t value);

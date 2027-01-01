@@ -212,6 +212,8 @@ gen_one() {
 		echo "set(CMAKE_SYSTEM_PROCESSOR ${uname_m})"
 		echo "set(CMAKE_C_COMPILER   \"${toolchain_bin}/$(kv_get "$prof" CC)\")"
 		echo "set(CMAKE_CXX_COMPILER \"${toolchain_bin}/$(kv_get "$prof" CXX)\")"
+		echo "set(CMAKE_NM      \"${sysroot_bin}/$(kv_get "$prof" CROSS_PREFIX)nm\")"
+		echo "set(CMAKE_OBJCOPY \"${sysroot_bin}/$(kv_get "$prof" CROSS_PREFIX)objcopy\")"
 		# NOT CMAKE_SYSROOT: the Buildroot gcc already has its sysroot baked
 		# in, and the wrapper prepends the ISA flags.  Only find_package needs
 		# steering, or it picks up host libraries.

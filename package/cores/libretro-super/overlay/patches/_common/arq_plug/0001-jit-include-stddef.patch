@@ -1,0 +1,15 @@
+Fix the build where the uSP recompiler has no backend.
+
+diff --git a/src/unsp/jit.c b/src/unsp/jit.c
+index 41d14ba..80a139c 100644
+--- a/src/unsp/jit.c
++++ b/src/unsp/jit.c
+@@ -2,6 +2,8 @@
+  *
+  * SPDX-License-Identifier: GPL-2.0-or-later */
+ 
++#include <stddef.h>
++
+ #include "jit.h"
+ 
+ #if UNSP_JIT

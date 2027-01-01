@@ -1,0 +1,110 @@
+GL: no dead discard in the shader text, which doubled a PowerVR's GPU time.
+
+--- b/arqulators/gfx/gfx.h
++++ c/arqulators/gfx/gfx.h
+@@ -262,6 +262,8 @@
+ 	int constantBytes, specs;
+ 	// Used in messages.
+ 	const char* name;
++	// Whether the fragment program never discards with these specialization constants (NULL: it may)
++	bool (*keepsAll)(const uint32_t* specs);
+ };
+ 
+ enum GfxTopology { GFX_TRIANGLES, GFX_TRIANGLE_STRIP, GFX_TRIANGLE_FAN, GFX_LINES, GFX_LINE_STRIP, GFX_POINTS };
+--- b/arqulators/gfx/gl/commands.c
++++ c/arqulators/gfx/gl/commands.c
+@@ -71,7 +71,7 @@
+ 		return NULL;
+ 	}
+ 	memcpy(p->bindings, info->bindings, sizeof p->bindings);
+-	p->constantBytes = info->constantBytes, p->specs = info->specs;
++	p->constantBytes = info->constantBytes, p->specs = info->specs, p->keepsAll = info->keepsAll;
+ 	GGL_LINK(d->programs, p);
+ 	// Link it once now, so a program the context can't take fails here and not at its first draw.
+ 	static const uint32_t none[GFX_SPECS_MAX];
+@@ -170,7 +170,7 @@
+ // defines, then the shader's body. It's checked right away, or when check is false (compiling in the
+ // background) any error is left for the link to report.
+ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArqulatorsGlsl* g, const char* version, const char* defines,
+-                      bool check) {
++                      bool check, bool keeps) {
+ 	const char* source = sourceOf(d, g);
+ 	const char* body = strchr(source, '\n');
+ 	body = body ? body + 1 : source;
+@@ -180,8 +180,15 @@
+ 	const char* at = kind == GL_VERTEX_SHADER && d->base.caps.depthZeroToOne ? strstr(body, adjust) : NULL;
+ 	const GLchar* parts[4] = { version, defines, body, at ? at + sizeof adjust - 1 : "" };
+ 	GLint const lengths[4] = { -1, -1, at ? (GLint) (at - body) : -1, -1 };
++	// A discard in the text, even one that never runs, turns off a PowerVR's hidden surface removal: blanked out.
++	char* kept = keeps && kind == GL_FRAGMENT_SHADER ? strdup(body) : NULL;
++	for (char* c = kept; c && (c = strstr(c, "discard;"));) {
++		memset(c, ' ', 8);
++	}
++	parts[2] = kept ? kept : body;
+ 	GLuint const shader = d->gl.CreateShader(kind);
+ 	d->gl.ShaderSource(shader, 4, parts, lengths);
++	free(kept);
+ 	d->gl.CompileShader(shader);
+ 	GLint ok = 1;
+ 	if (check) {
+@@ -407,12 +414,14 @@
+ 	}
+ 	char defines[GFX_SPECS_MAX * 64];
+ 	definesOf(p, specs, defines, sizeof defines);
++	bool const keeps = p->keepsAll && p->keepsAll(specs);
+ 	uint64_t key = 14695981039346656037ull;
+ 	key = hash(key, (const char*) d->gl.GetString(GL_RENDERER));
+ 	key = hash(key, (const char*) d->gl.GetString(GL_VERSION));
+ 	key = hash(key, version);
+ 	key = hash(key, defines);
+ 	key = hash(key, d->base.caps.depthZeroToOne ? "zero to one" : "");
++	key = hash(key, keeps ? "keeps all" : "");
+ 	for (int i = 0; i < count; ++i) {
+ 		key = hash(key, sourceOf(d, p->glsl[i]));
+ 	}
+@@ -429,7 +438,7 @@
+ 		++d->programsLoaded;
+ 	} else {
+ 		for (int i = 0; i < count; ++i) {
+-			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines, !later))) {
++			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines, !later, keeps))) {
+ 				for (int j = 0; j < i; ++j) {
+ 					d->gl.DeleteShader(shaders[j]);
+ 				}
+--- b/arqulators/gfx/gl/gl.h
++++ c/arqulators/gfx/gl/gl.h
+@@ -369,6 +369,7 @@
+ 	int* index;
+ 	int indexSize, last;
+ 	struct GglProg *prev, *next;
++	bool (*keepsAll)(const uint32_t* specs);
+ };
+ 
+ struct GglReadback {
+--- b/src/gpu/gpu.c
++++ c/src/gpu/gpu.c
+@@ -410,6 +410,11 @@
+ 	}
+ }
+ 
++// Whether pvr.frag specialized so never discards: not punch-through, nor one part of a translucent polygon
++static bool keepsAll(const uint32_t* specs) {
++	return (specs[2] & 1) && !(specs[2] & F_PUNCH_THROUGH << 4) && !(specs[2] >> 10);
++}
++
+ // pvr.frag's programs on a device, by variantOf(), exact and with Fast shading
+ static bool polygonPrograms(GfxDevice* device, bool linearDepth, GfxProgram** polygons, GfxProgram** fastPolygons) {
+ 	struct GfxCode vertex = linearDepth ? (struct GfxCode) GFX_CODE(linear_pvr_vert) : (struct GfxCode) GFX_CODE(pvr_vert);
+@@ -428,10 +433,10 @@
+ 		}
+ 		polygons[v] = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = vertex, .fragment = fragments[linearDepth][v],
+ 		                                                                  .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_UNIFORM },
+-		                                                                  .constantBytes = sizeof(struct Constants), .specs = 3, .name = "arqDC polygons" });
++		                                                                  .constantBytes = sizeof(struct Constants), .specs = 3, .keepsAll = keepsAll, .name = "arqDC polygons" });
+ 		fastPolygons[v] = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = vertex, .fragment = fastFragments[linearDepth][v],
+ 		                                                                      .bindings = { GFX_BIND_TEXTURE, GFX_BIND_TEXTURE, GFX_BIND_UNIFORM },
+-		                                                                      .constantBytes = sizeof(struct Constants), .specs = 3, .name = "arqDC polygons (fast)" });
++		                                                                      .constantBytes = sizeof(struct Constants), .specs = 3, .keepsAll = keepsAll, .name = "arqDC polygons (fast)" });
+ 		programs &= polygons[v] != NULL && fastPolygons[v] != NULL;
+ 	}
+ 	return programs;

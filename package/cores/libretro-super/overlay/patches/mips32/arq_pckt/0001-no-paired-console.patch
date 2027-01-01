@@ -1,0 +1,22 @@
+Drop the second console of Link Mode Together; mips ld crashes on its localised object.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fac5da5..8c89056 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,13 +87,12 @@ target_include_directories(arq_pckt_pair PRIVATE src arqulators/libretro)
+ target_link_libraries(arq_pckt_pair PRIVATE arqulators-v30 arqulators-tlcs900 arqulators-z80 arqulators-emit
+ 	arqulators-common arqulators-libretro arqulators-archive)
+ target_compile_options(arq_pckt_pair PRIVATE -O3 -falign-functions=64)
+-arqulators_pair_object(arq_pckt_pair PAIR_OBJECT)
+ find_package(Threads REQUIRED)
+ 
+ # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for
+ # games in a .zip or .7z (arqulators-archive)
+-add_library(arq_pckt_libretro SHARED libretro/libretro.c libretro/link.c ${PAIR_OBJECT})
+-target_compile_definitions(arq_pckt_libretro PRIVATE ARQ_PCKT_PAIR)
++add_library(arq_pckt_libretro SHARED libretro/libretro.c libretro/link.c)
++# (no second console)
+ if(ANDROID)
+ 	set_target_properties(arq_pckt_libretro PROPERTIES OUTPUT_NAME arq_pckt_libretro_android)
+ endif()

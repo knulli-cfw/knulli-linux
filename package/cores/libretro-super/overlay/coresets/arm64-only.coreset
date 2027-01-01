@@ -3,6 +3,11 @@
 # recipe lines and have no scope column, so exclusion is done by coreset
 # membership rather than by a per-line filter.
 #
+# arq_dc, arq_mdl, arq_n64: no 32-bit recompiler; dc and n64 do not build without 64-bit.
+arq_dc libretro-arq_dc https://github.com/Arqulation/arqDC.git main@a83d19ddb4ec38d2c5ae674e114d8d64fc4ba261 YES CMAKE Makefile build
+arq_mdl libretro-arq_mdl https://github.com/Arqulation/arqMDL.git main@e4134f9f8a277adb8f7a5081afccb9c8efdcbef5 YES CMAKE Makefile build
+arq_n64 libretro-arq_n64 https://github.com/Arqulation/arqN64.git main@48e75f2514997180c58c9087d56b214a09b5ab98 YES CMAKE Makefile build
+
 # mame (0.2xx): too heavy for the 32-bit devices (Cortex-A7/A9, Mali-400) --
 # they are not powerful enough to run it, so building it for them is waste.
 # It is the only core for a long tail of computers and consoles (the Sharp MZ

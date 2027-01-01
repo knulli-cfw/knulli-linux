@@ -1,0 +1,65 @@
+Skip waits on the video status register: the Atomiswave BIOS ran at 5 fps.
+
+diff --git a/src/jit/jit.c b/src/jit/jit.c
+index 1aa0ce0..b0036f7 100644
+--- a/src/jit/jit.c
++++ b/src/jit/jit.c
+@@ -2584,6 +2584,48 @@ static void idleNote(struct Jit* jit, const struct Block* constBlock) {
+ 	idleNominate(jit, span->head);
+ }
+ 
++// Waits on SPG_STATUS (MOV.L @Rm,Rn; TST Rk,Rn; BT or BF back to the load) for its line, field or vsync
++// bits, which only events change: goes round twice with the exact CPU, then skips the times round that
++// end before the next event.
++static bool idleStatusWait(struct DC* dc) {
++	struct SH4* S = &dc->cpu;
++	uint32_t const pc = S->regs.pc;
++	if (codeKindOf(dc, pc + 4) == CODE_NONE) {
++		return false;
++	}
++	uint16_t const load = (uint16_t) idlePeek(dc, pc, 2);
++	unsigned const n = (load >> 8) & 15, m = (load >> 4) & 15;
++	if ((load & 0xF00F) != 0x6002 || n == m || (S->regs.r[m] & 0x1FFFFFFF) != 0x005F810C) {
++		return false;
++	}
++	uint16_t const test = (uint16_t) idlePeek(dc, pc + 2, 2);
++	uint16_t const branch = (uint16_t) idlePeek(dc, pc + 4, 2);
++	unsigned const a = (test >> 8) & 15, b = (test >> 4) & 15, k = a == n ? b : a;
++	if ((test & 0xF00F) != 0x2008 || (a != n && b != n) || k == n || (S->regs.r[k] & 0x1800) || (branch != 0x89FC && branch != 0x8BFC)) {
++		return false;
++	}
++	uint32_t const runs = dc->eventRuns;
++	uint64_t from = S->cycles, period[2];
++	for (int lap = 0; lap < 2; ++lap) {
++		for (int i = 0; i < 3; ++i) {
++			step(dc);
++			if (dc->eventRuns != runs || S->sleeping || dc->resetPending) {
++				return true;
++			}
++		}
++		if (S->regs.pc != pc) {
++			return true;
++		}
++		period[lap] = S->cycles - from;
++		from = S->cycles;
++	}
++	if (period[0] && period[0] == period[1] && S->nextEvent > S->cycles) {
++		S->cycles += (S->nextEvent - S->cycles - 1) / period[0] * period[0];
++	}
++	idleHeadCount(dc->jit, pc, false);
++	return true;
++}
++
+ // Called at a PC compiled code is about to run from. At a known idle loop's start, skips ahead; at
+ // an unknown place, probes, unless probes there keep failing. Returns whether the CPU moved on.
+ static bool idleCheck(struct DC* dc) {
+@@ -2596,6 +2638,9 @@ static bool idleCheck(struct DC* dc) {
+ 	if (codeKindOf(dc, S->regs.pc) == CODE_NONE || S->nextEvent - S->cycles < 256) {
+ 		return false;
+ 	}
++	if (idleStatusWait(dc)) {
++		return true;
++	}
+ 	struct IdleState now;
+ 	bool captured = false;
+ 	uint32_t hash = 0;

@@ -1,0 +1,25 @@
+Drop the second console of Link Mode Together; mips ld crashes on its localised object.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 912fee9..5854e6b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -46,16 +46,15 @@ target_include_directories(arq_vb_pair PRIVATE src arqulators/common arqulators/
+ target_compile_definitions(arq_vb_pair PRIVATE ARQ_VB_VERSION="${ARQ_VB_VERSION}")
+ target_link_libraries(arq_vb_pair PRIVATE arqulators-v810 arqulators-libretro arqulators-archive)
+ target_compile_options(arq_vb_pair PRIVATE -O3)
+-arqulators_pair_object(arq_vb_pair PAIR_OBJECT)
+ find_package(Threads REQUIRED)
+ 
+ # The libretro core
+-add_library(arq_vb_libretro SHARED libretro/libretro.c libretro/link.c ${PAIR_OBJECT})
++add_library(arq_vb_libretro SHARED libretro/libretro.c libretro/link.c)
+ target_link_libraries(arq_vb_libretro Threads::Threads)
+ if(ANDROID)
+ 	set_target_properties(arq_vb_libretro PROPERTIES OUTPUT_NAME arq_vb_libretro_android)
+ endif()
+-target_compile_definitions(arq_vb_libretro PRIVATE ARQ_VB_VERSION="${ARQ_VB_VERSION}" ARQ_VB_PAIR)
++target_compile_definitions(arq_vb_libretro PRIVATE ARQ_VB_VERSION="${ARQ_VB_VERSION}")
+ target_link_libraries(arq_vb_libretro arq_vb arqulators-libretro arqulators-archive ZLIB::ZLIB)
+ set_target_properties(arq_vb_libretro PROPERTIES PREFIX "")
+ if(ARQ_VB_GPU)

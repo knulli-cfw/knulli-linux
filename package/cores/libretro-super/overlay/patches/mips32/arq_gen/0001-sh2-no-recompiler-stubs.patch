@@ -1,0 +1,28 @@
+No-op spin helpers where the SH-2 recompiler has no backend.
+
+diff --git a/arqulators/cpu/sh2/sh2jit.c b/arqulators/cpu/sh2/sh2jit.c
+index 4811a3e..53997f7 100644
+--- a/arqulators/cpu/sh2/sh2jit.c
++++ b/arqulators/cpu/sh2/sh2jit.c
+@@ -2129,6 +2129,21 @@ void sh2JitPrintStats(void)
+ {
+ }
+ 
++void sh2JitSpin(struct Sh2* c, uint32_t head, uint32_t slot)
++{
++	(void) c, (void) head, (void) slot;
++}
++
++bool sh2SpinStays(struct Sh2* c, int32_t until)
++{
++	(void) c, (void) until;
++	return false;
++}
++
++void sh2SpinLeave(void)
++{
++}
++
+ void sh2JitCodeRange(uintptr_t* start, uintptr_t* blocks, uintptr_t* end)
+ {
+ 	*start = *blocks = *end = 0;
