@@ -9,6 +9,9 @@ default:
     retroarch.ozone_font_scale: "1"
     retroarch.ozone_font_scale_factor_global: "1.200000"
 
+3ds:
+  emulator: azahar-rf
+  core:     azahar-rf
 nds:
   emulator: dsperate
   core:     dsperate

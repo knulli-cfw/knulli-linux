@@ -3,7 +3,7 @@
         {
            "trigger": ["hotkey", "start"],
             "type": "exec",
-            "target": "killall -9 azahar",
+            "target": "killall -9 azahar-rf",
             "description": "Exit emulator"
         },
         {

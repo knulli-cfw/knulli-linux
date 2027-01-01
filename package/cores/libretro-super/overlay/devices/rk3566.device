@@ -11,3 +11,7 @@ PROFILE aarch64-v8.2a
 # libmali.so.0, which such a board does not ship).  Cores are keyed on PROFILE
 # alone -- they link only libGLESv2/libEGL, which both stacks provide.
 GPU mali
+
+# Excluded for this device: azahar-rf covers 3DS in less memory
+EXCLUDE_CORE azahar
+EXCLUDE_EMULATOR AZAHAR

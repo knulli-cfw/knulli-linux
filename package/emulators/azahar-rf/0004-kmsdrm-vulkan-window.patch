@@ -1,0 +1,235 @@
+Run on KMSDRM: SDL-made VK_KHR_display surface, --fullscreen not taken for -c,
+no STENCIL_BYTES pipelines on the Mali driver (its compiler crashes).
+Separate windows: one fullscreen on each of two displays
+
+--- a/src/citra_cli/citra_cli.cpp
++++ b/src/citra_cli/citra_cli.cpp
+@@ -14,6 +14,13 @@
+ namespace CitraCLI {
+ 
+ bool CheckForOptions(const char* optstring, int argc, char* argv[]) {
++    // getopt reads "--fullscreen" as a cluster of short options, "-c reen" included
++    for (int i = 1; i < argc; ++i) {
++        if (argv[i][0] == '-' && argv[i][1] == '-') {
++            return false;
++        }
++    }
++
+     const int original_opterr = opterr;
+     opterr = 0; // Temporarily suppress invalid option messages
+ 
+--- a/src/citra_sdl/citra_sdl.cpp
++++ b/src/citra_sdl/citra_sdl.cpp
+@@ -356,6 +356,10 @@
+     );
+     if (is_bare_drm) {
+         fullscreen = true;
++        // VK_KHR_display drives one window here
++        if (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
++            Settings::values.layout_option = Settings::LayoutOption::Default;
++        }
+         Settings::values.async_presentation = false;
+         LOG_INFO(Frontend, "Bare KMS/DRM detected ({}), forcing fullscreen mode and disabling async presentation", video_driver);
+     }
+--- a/src/citra_sdl/emu_window/emu_window_sdl2.cpp
++++ b/src/citra_sdl/emu_window/emu_window_sdl2.cpp
+@@ -234,6 +234,10 @@
+                         break;
+                     }
+                 }
++                // With a window per screen there is nothing to cycle
++                if (cur == static_cast<u32>(Settings::LayoutOption::SeparateWindows)) {
++                    break;
++                }
+                 const auto next = static_cast<Settings::LayoutOption>(kLayouts[next_idx]);
+                 Settings::values.layout_option = next;
+                 LOG_INFO(Frontend, "Layout cycled to {}", static_cast<u32>(next));
+--- a/src/citra_sdl/emu_window/emu_window_sdl2_vk.cpp
++++ b/src/citra_sdl/emu_window/emu_window_sdl2_vk.cpp
+@@ -19,6 +19,7 @@
+ #include "citra_sdl/emu_window/emu_window_sdl2_vk.h"
+ #include "common/logging/log.h"
+ #include "common/scm_rev.h"
++#include "common/settings.h"
+ #include "core/frontend/emu_window.h"
+ #ifdef SDL_VIDEO_DRIVER_WAYLAND
+ #include <dlfcn.h>
+@@ -26,16 +27,39 @@
+ 
+ class DummyContext : public Frontend::GraphicsContext {};
+ 
++static u64 CreateKmsdrmSurface(void* window, void* instance) {
++    VkSurfaceKHR surface{};
++    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(window),
++                                  static_cast<VkInstance>(instance), &surface)) {
++        LOG_CRITICAL(Frontend, "SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
++        return 0;
++    }
++    return reinterpret_cast<u64>(surface);
++}
++
+ EmuWindow_SDL2_VK::EmuWindow_SDL2_VK(Core::System& system, bool fullscreen, bool is_secondary)
+     : EmuWindow_SDL2{system, is_secondary} {
+     const std::string window_title = fmt::format("Azahar {} | {}-{}", Common::g_build_fullname,
+                                                  Common::g_scm_branch, Common::g_scm_desc);
++    const char* video_driver = SDL_GetCurrentVideoDriver();
++    const bool is_kmsdrm = video_driver && SDL_strcasecmp(video_driver, "kmsdrm") == 0;
++    // Two panels: each window takes one
++    const bool two_panels =
++        Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows &&
++        SDL_GetNumVideoDisplays() > 1;
++    const int position = SDL_WINDOWPOS_UNDEFINED_DISPLAY(two_panels && is_secondary ? 1 : 0);
+     render_window =
+         SDL_CreateWindow(window_title.c_str(),
+-                         SDL_WINDOWPOS_UNDEFINED, // x position
+-                         SDL_WINDOWPOS_UNDEFINED, // y position
++                         position, // x position
++                         position, // y position
+                          Core::kScreenTopWidth, Core::kScreenTopHeight + Core::kScreenBottomHeight,
+-                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
++                         SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI |
++                             (is_kmsdrm || two_panels ? SDL_WINDOW_FULLSCREEN_DESKTOP
++                                                       : SDL_WINDOW_RESIZABLE));
++    if (!render_window) {
++        LOG_CRITICAL(Frontend, "Failed to create SDL2 window: {}", SDL_GetError());
++        std::exit(EXIT_FAILURE);
++    }
+     SDL_SysWMinfo wm;
+     SDL_VERSION(&wm.version);
+     if (SDL_GetWindowWMInfo(render_window, &wm) == SDL_FALSE) {
+@@ -69,6 +93,13 @@
+         window_info.render_surface = wm.info.wl.surface;
+         break;
+ #endif
++#ifdef SDL_VIDEO_DRIVER_KMSDRM
++    case SDL_SYSWM_TYPE::SDL_SYSWM_KMSDRM:
++        window_info.type = Frontend::WindowSystemType::KMSDRM;
++        window_info.render_surface = render_window;
++        window_info.create_surface = CreateKmsdrmSurface;
++        break;
++#endif
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+     case SDL_SYSWM_TYPE::SDL_SYSWM_COCOA:
+         window_info.type = Frontend::WindowSystemType::MacOS;
+--- a/src/core/frontend/emu_window.h
++++ b/src/core/frontend/emu_window.h
+@@ -30,6 +30,7 @@
+     Wayland,
+     EGLFS,
+     LibRetro,
++    KMSDRM,
+ };
+ 
+ struct Frame;
+@@ -163,6 +164,9 @@
+         // set to nullptr, the video backend will run in headless mode.
+         void* render_surface = nullptr;
+ 
++        // KMSDRM: the frontend creates the surface, returns a VkSurfaceKHR (0 on failure).
++        u64 (*create_surface)(void* window, void* instance) = nullptr;
++
+         // Scale of the render surface. For hidpi systems, this will be >1.
+         float render_surface_scale = 1.0f;
+     };
+--- a/src/video_core/renderer_vulkan/vk_blit_helper.cpp
++++ b/src/video_core/renderer_vulkan/vk_blit_helper.cpp
+@@ -342,40 +342,43 @@
+         depth_blit_pipeline = MakeDepthStencilBlitPipeline(blit_depth_stencil_frag);
+     }
+ 
+-    // The stencil read from a copy of it, as bytes: an image whose stencil is sampled is not
+-    // compressed on GPUs that sample it from depth and stencil as one (the Adreno 610)
+-    const u64 stencil_size = std::min<u64>(
+-        STENCIL_BUFFER_SIZE,
+-        instance.GetPhysicalDevice().getProperties().limits.maxTexelBufferElements);
+-    stencil_buffer = std::make_unique<StreamBuffer>(
+-        instance, scheduler,
+-        vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eUniformTexelBuffer,
+-        stencil_size, BufferType::Stream);
+-    stencil_capacity = stencil_size;
+-    stencil_view = device.createBufferView({
+-        .buffer = stencil_buffer->Handle(),
+-        .format = vk::Format::eR8Uint,
+-        .offset = 0,
+-        .range = VK_WHOLE_SIZE,
+-    });
+-    constexpr const char* BYTES = "#define STENCIL_BYTES\n";
+-    d24s8_to_rgba8_bytes_comp = Compile(HostShaders::VULKAN_D24S8_TO_RGBA8_COMP,
+-                                        vk::ShaderStageFlagBits::eCompute, device, BYTES);
+-    depth_to_buffer_bytes_comp = Compile(HostShaders::VULKAN_DEPTH_TO_BUFFER_COMP,
+-                                         vk::ShaderStageFlagBits::eCompute, device, BYTES);
+-    relayout_depth_bytes_comp =
+-        Compile(HostShaders::VULKAN_RELAYOUT_COMP, vk::ShaderStageFlagBits::eCompute, device,
+-                "#define DEPTH_SOURCE\n#define STENCIL_BYTES\n");
+-    d24s8_to_rgba8_bytes_pipeline =
+-        MakeComputePipeline(d24s8_to_rgba8_bytes_comp, compute_pipeline_layout);
+-    depth_to_buffer_bytes_pipeline =
+-        MakeComputePipeline(depth_to_buffer_bytes_comp, compute_buffer_pipeline_layout);
+-    relayout_depth_bytes_pipeline =
+-        MakeComputePipeline(relayout_depth_bytes_comp, relayout_pipeline_layout);
+-    if (instance.IsShaderStencilExportSupported()) {
+-        blit_depth_stencil_bytes_frag = Compile(HostShaders::VULKAN_BLIT_DEPTH_STENCIL_FRAG,
+-                                                vk::ShaderStageFlagBits::eFragment, device, BYTES);
+-        depth_blit_bytes_pipeline = MakeDepthStencilBlitPipeline(blit_depth_stencil_bytes_frag);
++    // Mali's shader compiler crashes on these; CopyStencil's callers sample the stencil instead
++    if (instance.GetDriverID() != vk::DriverIdKHR::eArmProprietary) {
++        // The stencil read from a copy of it, as bytes: an image whose stencil is sampled is not
++        // compressed on GPUs that sample it from depth and stencil as one (the Adreno 610)
++        const u64 stencil_size = std::min<u64>(
++            STENCIL_BUFFER_SIZE,
++            instance.GetPhysicalDevice().getProperties().limits.maxTexelBufferElements);
++        stencil_buffer = std::make_unique<StreamBuffer>(
++            instance, scheduler,
++            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eUniformTexelBuffer,
++            stencil_size, BufferType::Stream);
++        stencil_capacity = stencil_size;
++        stencil_view = device.createBufferView({
++            .buffer = stencil_buffer->Handle(),
++            .format = vk::Format::eR8Uint,
++            .offset = 0,
++            .range = VK_WHOLE_SIZE,
++        });
++        constexpr const char* BYTES = "#define STENCIL_BYTES\n";
++        d24s8_to_rgba8_bytes_comp = Compile(HostShaders::VULKAN_D24S8_TO_RGBA8_COMP,
++                                            vk::ShaderStageFlagBits::eCompute, device, BYTES);
++        depth_to_buffer_bytes_comp = Compile(HostShaders::VULKAN_DEPTH_TO_BUFFER_COMP,
++                                             vk::ShaderStageFlagBits::eCompute, device, BYTES);
++        relayout_depth_bytes_comp =
++            Compile(HostShaders::VULKAN_RELAYOUT_COMP, vk::ShaderStageFlagBits::eCompute, device,
++                    "#define DEPTH_SOURCE\n#define STENCIL_BYTES\n");
++        d24s8_to_rgba8_bytes_pipeline =
++            MakeComputePipeline(d24s8_to_rgba8_bytes_comp, compute_pipeline_layout);
++        depth_to_buffer_bytes_pipeline =
++            MakeComputePipeline(depth_to_buffer_bytes_comp, compute_buffer_pipeline_layout);
++        relayout_depth_bytes_pipeline =
++            MakeComputePipeline(relayout_depth_bytes_comp, relayout_pipeline_layout);
++        if (instance.IsShaderStencilExportSupported()) {
++            blit_depth_stencil_bytes_frag = Compile(HostShaders::VULKAN_BLIT_DEPTH_STENCIL_FRAG,
++                                                    vk::ShaderStageFlagBits::eFragment, device, BYTES);
++            depth_blit_bytes_pipeline = MakeDepthStencilBlitPipeline(blit_depth_stencil_bytes_frag);
++        }
+     }
+ 
+     d16_to_rg8_comp =
+--- a/src/video_core/renderer_vulkan/vk_platform.cpp
++++ b/src/video_core/renderer_vulkan/vk_platform.cpp
+@@ -178,6 +178,9 @@
+                       vk::to_string(res));
+             UNREACHABLE();
+         }
++    } else if (window_info.type == Frontend::WindowSystemType::KMSDRM) {
++        surface = vk::SurfaceKHR{reinterpret_cast<VkSurfaceKHR>(window_info.create_surface(
++            window_info.render_surface, static_cast<VkInstance>(instance)))};
+     }
+ #elif defined(VK_USE_PLATFORM_METAL_EXT)
+     if (window_info.type == Frontend::WindowSystemType::MacOS) {
+@@ -249,6 +252,9 @@
+     case Frontend::WindowSystemType::Wayland:
+         extensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+         break;
++    case Frontend::WindowSystemType::KMSDRM:
++        extensions.push_back(VK_KHR_DISPLAY_EXTENSION_NAME);
++        break;
+ #elif defined(VK_USE_PLATFORM_METAL_EXT)
+     case Frontend::WindowSystemType::MacOS:
+         extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);

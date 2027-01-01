@@ -1,0 +1,36 @@
+Shader JIT: absolute addresses in code that is copied after it is made
+
+MOVP2R takes them relative to address 0 when the program is loaded low
+(not a PIE), and the first geometry shader jumps into nowhere.
+
+--- a/src/common/aarch64/oaknut_util.h
++++ b/src/common/aarch64/oaknut_util.h
+@@ -44,7 +44,7 @@
+     // X16(IP0) and X17(IP1) is the standard veneer register
+     // LR is also available as an intermediate register
+     // https://developer.arm.com/documentation/102374/0101/Procedure-Call-Standard
+-    code.MOVP2R(oaknut::util::X16, reinterpret_cast<const void*>(f));
++    code.MOV(oaknut::util::X16, reinterpret_cast<std::uint64_t>(f));
+     code.BLR(oaknut::util::X16);
+ }
+ 
+--- a/src/video_core/shader/shader_jit_a64_compiler.cpp
++++ b/src/video_core/shader/shader_jit_a64_compiler.cpp
+@@ -874,7 +874,7 @@
+     CBNZ(XSCRATCH0, have_emitter);
+ 
+     ABI_PushRegisters(*this, PersistentCallerSavedRegs());
+-    MOVP2R(ABI_PARAM1, reinterpret_cast<const void*>("Execute EMIT on VS"));
++    MOV(ABI_PARAM1, reinterpret_cast<u64>("Execute EMIT on VS"));
+     CallFarFunction(*this, LogCritical);
+     ABI_PopRegisters(*this, PersistentCallerSavedRegs());
+     B(end);
+@@ -896,7 +896,7 @@
+     CBNZ(XSCRATCH0, have_emitter);
+ 
+     ABI_PushRegisters(*this, PersistentCallerSavedRegs());
+-    MOVP2R(ABI_PARAM1, reinterpret_cast<const void*>("Execute SETEMIT on VS"));
++    MOV(ABI_PARAM1, reinterpret_cast<u64>("Execute SETEMIT on VS"));
+     CallFarFunction(*this, LogCritical);
+     ABI_PopRegisters(*this, PersistentCallerSavedRegs());
+     B(end);
