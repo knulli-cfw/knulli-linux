@@ -5,6 +5,9 @@ A package's fingerprint is what buildroot would run for it: its expanded
 variables and hook macros (make printvars), the patches in the board's global
 patch dirs, the global toolchain/flags lines of .config, and the fingerprints
 of its dependencies.  linux-headers counts only uapi-touching kernel patches.
+Patches in package dirs and LOCAL_SOURCES are not in it: PATCHES in the entry
+records them, and an entry made with others is rebuilt and replaced.  OWN_FILES
+does the same for everything else in the package's own dir.
 
 Store: <store>/target/<build dir>@<fp>/ holds the finished build dir plus
 INSTALLED, a tar of what its install steps added to sysroot/, target/ and
@@ -17,6 +20,7 @@ other boards' copies; the kernel, its modules and U-Boot stay out of the store.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -31,6 +35,12 @@ LOCAL = ".knulli-local"
 DROPS = ("libretro-super", "knulli-emulators-drop", "knulli-armhf-drop")
 # v4: what its install steps added, tarred at install time (external.mk knulli_step_snap)
 INSTALLED = ".knulli-installed.v4.tar"
+# hash of the package-dir patches (own and dependencies') an entry was built with
+PATCHES = ".knulli-patches"
+# hash of the other files in its package dir an entry was built with
+OWN_FILES = ".knulli-files"
+# package subdirs copied whole into the build
+LOCAL_SOURCES = {"knulli-configgen": ("configgen", "data", "evmapy")}
 # files-list suffix -> tree subdir
 LISTS = ((".files-list-staging.txt", "sysroot"), (".files-list.txt", "target"),
          (".files-list-images.txt", "images"))
@@ -50,6 +60,16 @@ UAPI_RE = re.compile(rb"^\+\+\+ b/(include/uapi|arch/[^/]+/include/uapi|scripts/
                      rb"|scripts/unifdef)", re.M)
 SKIP_VAR_RE = re.compile(r"(RDEPENDENCIES|RECURSIVE_DEPENDENCIES|_HASH_FILES$|TOOLCHAIN_WRAPPER_ARGS$)")
 LH_SKIP = {"LINUX_HEADERS_PATCHES", "LINUX_HEADERS_PATCH", "LINUX_HEADERS_APPLY_LOCAL_PATCHES"}
+
+
+def load_stale():
+    """knulli-stale.py as a module: both scripts must agree on a package's own files."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(
+        "knulli_stale", os.path.join(REPO, "scripts", "knulli-stale.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def die(msg):
@@ -98,6 +118,24 @@ def cfg_value(lines, sym):
 
 def sha(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def repo_path(p):
+    """Host path of a patch; buildroot names its own relative to its top dir."""
+    if p.startswith(DOCKER_REPO + "/"):
+        return REPO + p[len(DOCKER_REPO):]
+    return p if p.startswith("/") else os.path.join(REPO, "buildroot", p)
+
+
+def local_sources(name, pkg_dir):
+    """(files, dirs) of the package's LOCAL_SOURCES, without Python caches."""
+    files, dirs = [], []
+    for sub in LOCAL_SOURCES.get(name, ()):
+        for dp, dn, fn in os.walk(os.path.join(pkg_dir, sub)):
+            dn[:] = [d for d in dn if d != "__pycache__"]
+            dirs.append(dp)
+            files += [os.path.join(dp, f) for f in fn if not f.endswith(".pyc")]
+    return sorted(f for f in files if os.path.isfile(f)), dirs
 
 
 class Paths:
@@ -247,7 +285,41 @@ def fingerprints(tree, vars_path, info_path):
     for k in sorted(G):
         topo(k)
 
-    return {k: {"fp": fp_actual(k), "nfp": fp(k), "dir": os.path.basename(G[k].get("stamp_dir") or ""),
+    pmemo = {}
+
+    def own_patches(k):
+        if k == "linux-headers" or G[k].get("type") == "host":
+            return []
+        files = [repo_path(p) for p in G[k].get("patches") or [] if "://" not in p]
+        return sorted(f for f in files if os.path.isfile(f)
+                      and not any(f.startswith(d.rstrip("/") + "/") for d in gpd))
+
+    def patches(k):
+        """(hash, newest own mtime, newest dependency mtime, own patches)"""
+        if k not in pmemo:
+            pmemo[k] = ("loop", 0, 0, [])
+            files = own_patches(k)
+            srcs, sdirs = local_sources(k, repo_path(G[k].get("package_dir") or ""))
+            deps = [patches(d) for d in G[k].get("dependencies", [])
+                    if d in G and G[d].get("type") != "host"]
+            h = sha("\n".join([os.path.relpath(f, REPO) + "#" + sha(open(f, "rb").read()) for f in files + srcs]
+                              + sorted(d[0] for d in deps)))[:16]
+            pmemo[k] = (h, max([os.stat(f).st_mtime for f in files + srcs + sdirs], default=0),
+                        max([max(d[1], d[2]) for d in deps], default=0),
+                        [os.path.relpath(f, REPO) for f in files])
+        return pmemo[k]
+
+    stale = load_stale()
+
+    def own_files(k):
+        """[hash, newest mtime] of the package dir's other files"""
+        d = repo_path(G[k].get("package_dir") or "")
+        if G[k].get("type") != "target" or G[k].get("virtual") or not os.path.isdir(d):
+            return ["", 0]
+        files = stale.own_files(d)
+        return [stale.hash_tree(files, d), max([os.lstat(f).st_mtime for f in files], default=0)]
+
+    return {k: {"patches": patches(k), "files": own_files(k), "fp": fp_actual(k), "nfp": fp(k), "dir": os.path.basename(G[k].get("stamp_dir") or ""),
                 "type": G[k].get("type"), "virtual": bool(G[k].get("virtual")),
                 "board": board_only(k), "order": order[k]} for k in G}
 
@@ -330,6 +402,8 @@ SNAP = ".knulli-snap.v4"
 
 def pack(d, out):
     """Merge the per-step tars external.mk's knulli_step_snap wrote at install time."""
+    if os.path.lexists(out):
+        os.unlink(out)  # a restored dir's own, hard-linked to the store
     subprocess.check_call(["tar", "-cf", out, "-T", "/dev/null"])
     for sub in ("sysroot", "images", "target"):
         t = os.path.join(d, ".knulli-inst-%s.tar" % sub)
@@ -356,6 +430,59 @@ def load_fps(tree):
     return json.load(open(path))
 
 
+def mtime(path):
+    return os.stat(path).st_mtime if os.path.exists(path) else 0
+
+
+def patches_current(d, p):
+    """Whether build dir d was made with the package-dir patches of today."""
+    if "patches" not in p:
+        return True  # fp.json of an older script
+    want, own_t, dep_t, files = p["patches"]
+    rec = os.path.join(d, PATCHES)
+    if os.path.isfile(rec):
+        return open(rec).read().strip() == want
+    # no record: patches older than the steps that used them, none added or removed
+    if own_t > mtime(os.path.join(d, ".stamp_patched")) or dep_t > mtime(os.path.join(d, ".stamp_configured")):
+        return False
+    path = os.path.join(d, ".applied_patches_list")
+    applied = [repo_path(l.strip()) for l in open(path)] if os.path.isfile(path) else []
+    return set(os.path.join(REPO, f) for f in files) <= set(applied) \
+        and all(os.path.isfile(f) for f in applied
+                if f.startswith(REPO + "/") and not f.startswith(REPO + "/buildroot/dl/"))
+
+
+def files_current(d, p):
+    """Whether build dir d was made with the package's own files of today."""
+    want, newest = p.get("files") or ("", 0)
+    rec = os.path.join(d, OWN_FILES)
+    if os.path.isfile(rec):
+        return open(rec).read().strip() == want
+    return newest <= mtime(os.path.join(d, ".stamp_built"))
+
+
+def has_target_files(d):
+    """False for a dir whose snapshot missed the files install-target added."""
+    listing, tar = os.path.join(d, ".files-list.txt"), os.path.join(d, ".knulli-inst-target.tar")
+    if not os.path.isfile(listing) or not os.path.getsize(listing) or not os.path.isfile(tar):
+        return True
+    with open(tar, "rb") as f:
+        return f.read(1) != b"\0"
+
+
+def usable(entry, p):
+    return os.path.isfile(os.path.join(entry, INSTALLED)) and has_target_files(entry) \
+        and patches_current(entry, p) and files_current(entry, p)
+
+
+def record_patches(entry, p):
+    for name, key in ((PATCHES, "patches"), (OWN_FILES, "files")):
+        rec = os.path.join(entry, name)
+        if key in p and not os.path.isfile(rec):
+            with open(rec, "w") as f:
+                f.write(p[key][0] + "\n")
+
+
 def cmd_restore(a):
     fps = load_fps(a.tree)
     store = store_of(a.tree)
@@ -363,12 +490,13 @@ def cmd_restore(a):
     os.makedirs(bdir, exist_ok=True)
     todo = []
     own = 0
+    skipped = []
     for k, p in sorted(fps.items(), key=lambda kv: kv[1].get("order", 0)):
         if not shareable(p):
             continue
         dst = os.path.join(bdir, p["dir"])
         src = os.path.join(store, "%s@%s" % (p["dir"], p["fp"]))
-        stored = os.path.isfile(os.path.join(src, INSTALLED))
+        stored = usable(src, p)
         if os.path.lexists(dst):
             if os.path.exists(os.path.join(dst, ".stamp_installed")) or not linked(dst):
                 continue
@@ -379,7 +507,10 @@ def cmd_restore(a):
                 own += 1
                 continue
         elif not stored:
+            if os.path.isdir(src):
+                skipped.append(p["dir"])
             continue
+        record_patches(src, p)
         subprocess.check_call(["cp", "-al", src, dst])
         todo.append(src)
     for src in todo:
@@ -389,10 +520,33 @@ def cmd_restore(a):
         f.write("".join(os.path.basename(x).rsplit("@", 1)[0] + "\n" for x in todo))
     log("%s: %d package(s) restored from the store, %d unfinished removed to rebuild"
         % (os.path.basename(a.tree), len(todo), own))
+    if skipped:
+        log("outdated or incomplete in the store, will be rebuilt: " + " ".join(skipped))
+
+
+def left_outdated(tree):
+    """Packages the check before this build left outdated; None if it did not finish."""
+    d = os.path.join(tree, ".knulli-stale")
+    man, raw = os.path.join(d, "manifest.json"), os.path.join(d, "show-info.raw")
+    if not os.path.isfile(man) or mtime(man) < mtime(raw):
+        return None
+    left = json.load(open(man)).get("left")
+    return None if left is None else set(left)
+
+
+def stored_elsewhere(src, dst):
+    """Whether build dir src is in the store under another fingerprint than dst's."""
+    f = os.path.join(src, ".stamp_built")
+    return os.path.isfile(f) and os.stat(f).st_nlink > 1 and not linked_from(dst, src)
 
 
 def cmd_collect(a):
     fps = load_fps(a.tree)
+    left = left_outdated(a.tree)
+    if left is None:
+        log("%s: no staleness check for this build, nothing added to the store"
+            % os.path.basename(a.tree))
+        return
     store = store_of(a.tree)
     os.makedirs(store, exist_ok=True)
     bdir = os.path.join(a.tree, "build")
@@ -406,17 +560,20 @@ def cmd_collect(a):
         dst = os.path.join(store, "%s@%s" % (p["dir"], p["fp"]))
         if os.path.islink(src) or not os.path.isfile(os.path.join(src, ".stamp_installed")) \
                 or os.path.exists(os.path.join(src, LOCAL)) \
-                or os.path.isfile(os.path.join(dst, INSTALLED)) \
-                or not os.path.exists(os.path.join(src, SNAP)):
+                or not os.path.exists(os.path.join(src, SNAP)) \
+                or usable(dst, p) or not has_target_files(src) or not patches_current(src, p) \
+                or not files_current(src, p) \
+                or k in left or stored_elsewhere(src, dst):
             continue  # also skips packages configured before install steps were snapshotted
         tmp = dst + ".tmp"
         if os.path.isdir(tmp):
             shutil.rmtree(tmp)
         subprocess.check_call(["cp", "-al", src, tmp])
         pack(src, os.path.join(tmp, INSTALLED))
+        record_patches(tmp, p)
         read_only(tmp)
         if os.path.isdir(dst):
-            # entry from an older INSTALLED format
+            # older INSTALLED format, other patches or no target files
             shutil.rmtree(dst)
         os.rename(tmp, dst)
         n += 1

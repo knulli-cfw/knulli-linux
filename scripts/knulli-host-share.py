@@ -250,6 +250,11 @@ def cmd_docker_args(a):
     print(args)
 
 
+def cmd_host_dir(a):
+    m = read_marker(a.tree)
+    print(store_dirs(m["STORE"], m["TUPLE"])["host"] if m else os.path.join(a.tree, "host"))
+
+
 def cmd_clean(a):
     m = read_marker(a.tree)
     if not m:
@@ -291,7 +296,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn in (("check", cmd_check), ("prepare", cmd_prepare), ("collect", cmd_collect),
-                     ("docker-args", cmd_docker_args), ("clean", cmd_clean)):
+                     ("docker-args", cmd_docker_args), ("clean", cmd_clean),
+                     ("host-dir", cmd_host_dir)):
         p = sub.add_parser(name)
         p.add_argument("--tree", required=True)
         p.add_argument("--hosts")

@@ -533,6 +533,9 @@ def main():
     for name in ("output_dir", "profile", "cache"):
         if not getattr(args, name):
             sys.exit("harvest-drop: --%s is required" % name.replace("_", "-"))
+    # an unrunnable readelf records no sonames and the check passes vacuously
+    if not shutil.which(args.readelf):
+        sys.exit("harvest-drop: readelf not found: %r" % args.readelf)
     if not args.strip and args.readelf.endswith("-readelf"):
         args.strip = args.readelf[:-len("-readelf")] + "-strip"
     harvest(args)

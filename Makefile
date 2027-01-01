@@ -5,7 +5,11 @@ CCACHE_DIR     ?= $(PROJECT_DIR)/buildroot-ccache
 LOCAL_MK       ?= $(PROJECT_DIR)/knulli.mk
 EXTRA_OPTS     ?=
 STALE_ARGS     ?=
-REBUILD        ?=
+# 1: rebuild whatever changed since it was built; 0: leave it
+REBUILD        ?= 1
+# rebuild even if nothing changed (%-pkg, %-cores-drop)
+FORCE          ?=
+UPDATE         ?= $(if $(filter 1,$(FORCE)),,$(REBUILD))
 DOCKER_OPTS    ?=
 MAKE_JLEVEL    ?= $(shell nproc)
 BATCH_MODE     ?=
@@ -189,43 +193,68 @@ else
 endif
 
 %-build: knulli-docker-image %-config ccache-dir dl-dir
-ifeq ($(REBUILD),1)
-	@$(call auto_rebuild_plan,$*)
-endif
+	@$(if $(CMD),,$(auto_drops))
+	@$(call auto_rebuild,$*,$(CMD))
 	@$(call target_restore,$*)
 	@$(MAKE_BUILDROOT) $(CMD)
 	@$(call host_collect,$*)
 	@$(call target_collect,$*)
-	@# keep the staleness manifest in step with what was just built; never
-	@# fatal -- a refresh problem must not fail an otherwise good build
-	@-$(MAKE) $*-stale-refresh
+	@$(if $(CMD),,$(drops_report))
 
-# REBUILD=1: before building, dirclean the packages whose inputs changed
-# since the last recorded state, plus their transitive dependents, so the
-# build that follows rebuilds exactly the stale set -- no hand-picked
-# -rebuild/-dirclean lists.  Opt-in because dirclean is destructive; a
-# failing staleness check never blocks the build (warning, then build as
-# usual).  Enable permanently by setting REBUILD in knulli.mk or the env.
-# Optional second argument scopes the plan to a package and its dependency
-# closure (used by %-pkg); see scripts/knulli-stale.py --plan-for.
-define auto_rebuild_plan
-	@mkdir -p $(OUTPUT_DIR)/$1/.knulli-stale
-	@$(if $(DIRECT_BUILD), \
+# Before a build: dirclean the packages whose inputs changed since they were
+# built, plus their dependents, then record what the build will build.  $2 limits
+# it to those packages and their dependencies.  REBUILD=0 or $3 only records.  A failing
+# check never blocks the build.  See docs/stale-check.md.
+STALE_PY = python3 $(PROJECT_DIR)/scripts/knulli-stale.py --repo $(PROJECT_DIR)
+define auto_rebuild
+	mkdir -p $(OUTPUT_DIR)/$1/.knulli-stale; \
+	stale="$(STALE_PY) --board $1 --output $(OUTPUT_DIR)/$1 --raw $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw"; \
+	if $(if $(DIRECT_BUILD), \
 		$(MAKE_BUILDROOT) show-info, \
 		$(DOCKER) run $(call RUN_DOCKER_OPTS) $(DOCKER_REPO)/$(IMAGE_NAME) \
 			make O=$(call br_o,$1) BR2_EXTERNAL=/build -C /build/buildroot show-info) \
 		> $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
-		|| echo "warning: show-info capture failed; skipping auto-rebuild"
-	@plan=$$(python3 $(PROJECT_DIR)/scripts/knulli-stale.py \
-		--repo $(PROJECT_DIR) --board $1 \
-		--output $(OUTPUT_DIR)/$1 \
-		--raw $(OUTPUT_DIR)/$1/.knulli-stale/show-info.raw \
-		--plan $(if $2,--plan-for $2)) || { echo "warning: staleness check failed; building without auto-rebuild"; plan=; }; \
-	if [ -n "$$plan" ]; then \
-		args=; \
-		for p in $$plan; do args="$$args $$p-dirclean"; done; \
-		echo "*** auto-rebuild: dircleaning$$args"; \
-		$(MAKE_BUILDROOT) $$args; \
+	&& plan=$$($(if $(or $(filter 0,$(REBUILD)),$3),:,$$stale --plan --plan-for "$(strip $2)")); then \
+		if [ -n "$$plan" ]; then \
+			args=; for p in $$plan; do args="$$args $$p-dirclean"; done; \
+			echo "*** auto-rebuild: dircleaning$$args"; \
+			{ $(MAKE_BUILDROOT) $$args; } || exit 1; \
+		fi; \
+		$$stale --record --planned "$$(echo $$plan)" || echo "warning: could not record the package states"; \
+	else \
+		echo "warning: staleness check failed; building without auto-rebuild"; \
+	fi
+endef
+
+# Before an image build: refresh the drops it installs if what they are made from
+# changed (scripts/knulli-drop.py); REBUILD=0 only says so.  See docs/build-drops.md.
+DROP_PY = python3 $(PROJECT_DIR)/scripts/knulli-drop.py
+define auto_drops
+	has() { grep -qs "^BR2_PACKAGE_$$1=y" $(OUTPUT_DIR)/$*/.config; }; \
+	fresh=; \
+	drop() { \
+		why=$$($(DROP_PY) need --kind $$1 --board $$2 --tree $$3) || exit 1; \
+		test -n "$$why" || return 0; \
+		$(if $(filter 0,$(REBUILD)),echo "warning: $$1 drop is outdated ($$why)"; return 0;) \
+		echo "*** $$1 drop: refreshing: $$why"; \
+		mkdir -p $(PROJECT_DIR)/$$1-cache; \
+		flock -o $(PROJECT_DIR)/$$1-cache/.lock $(MAKE) $$2-$$1-drop FORCE= \
+			$(if $(filter command,$(origin EXTRA_OPTS)),EXTRA_OPTS=) || { \
+			echo "the $$1 drop failed to build; REBUILD=0 builds the image with the one there is" >&2; exit 1; }; \
+		fresh=1; \
+	}; \
+	if has LIBRETRO_SUPER; then drop cores $* $(OUTPUT_DIR); fi; \
+	if has KNULLI_EMULATORS_DROP; then \
+		ref=$$($(EMULATORS_DROP_REFERENCE) $*) || exit 1; \
+		drop emulators $$ref $(EMULATORS_DROP_OUTPUT)/$$ref; \
+	fi; \
+	if has KNULLI_ARMHF_DROP; then drop armhf $* $(OUTPUT_DIR)/$*_armhf_libs; fi; \
+	if [ -n "$$fresh" ]; then $(MAKE) $*-config; fi
+endef
+
+define drops_report
+	if grep -qs "^BR2_PACKAGE_LIBRETRO_SUPER=y" $(OUTPUT_DIR)/$*/.config; then \
+		$(DROP_PY) partial --kind cores --board $* || true; \
 	fi
 endef
 
@@ -273,6 +302,7 @@ host_boards = $(foreach b,$(SHARED_HOST_BOARDS),$(if $(shell grep -sqx 'BR2_$1=y
 # add a built tree's target dirs to the store without building
 %-target-seed: knulli-docker-image %-config
 	$(if $(call is_tshared,$*),,$(error $* is not in SHARED_HOST_BOARDS or TARGET_SHARE=0))
+	@$(call auto_rebuild,$*,,record)
 	@$(call target_fingerprint,$*)
 	@$(call target_collect,$*)
 
@@ -292,7 +322,7 @@ host_boards = $(foreach b,$(SHARED_HOST_BOARDS),$(if $(shell grep -sqx 'BR2_$1=y
 # Staleness report: compare every built package's inputs (.mk, Config.in,
 # patches, .config slice) against a recorded manifest and report what is
 # stale plus everything that depends on it.  Read-only; for the automatic
-# variant see REBUILD above and docs/stale-check.md.  Run in the
+# variant see auto_rebuild above and docs/stale-check.md.  Run in the
 # same mode (docker or DIRECT_BUILD) as the last build -- the board .config
 # pins the build-env paths.  See scripts/knulli-stale.py.
 # Extra script flags via STALE_ARGS, e.g.  make a133-stale STALE_ARGS=--all
@@ -356,6 +386,7 @@ SYSROOT_EXTRA_OPTS = \
 
 %-sysroot: %-supported knulli-docker-image ccache-dir dl-dir
 	@$(MAKE) $*-config EXTRA_OPTS="$(EXTRA_OPTS) $(SYSROOT_EXTRA_OPTS)"
+	@$(call auto_rebuild,$*,,record)
 	@$(call target_restore,$*)
 	@$(MAKE_BUILDROOT) target-finalize staging-finalize
 	@$(call host_collect,$*)
@@ -388,9 +419,11 @@ endef
 	@$(MAKE) $*-build
 
 # Refresh the libretro core drop for this board's profile.  Runs build-cores.sh
-# directly, not buildroot.  FORCE=1 / UPDATE=1 / REQUIRE_ALL=1, see docs.
+# directly, not buildroot.  Builds missing/changed cores; FORCE=1: all of them,
+# REBUILD=0: none if there is a drop.  REQUIRE_ALL=1, see docs.
 %-cores-drop: %-supported knulli-docker-image output-dir-%
-	@device_file=$(CORES_DROP_OVERLAY)/devices/$*.device; \
+	@key=$$($(DROP_PY) key --kind cores --board $*) || exit 1; \
+	device_file=$(CORES_DROP_OVERLAY)/devices/$*.device; \
 	profile=$$(awk '$$1=="PROFILE"{print $$2}' $$device_file 2>/dev/null); \
 	test -n "$$profile" || { \
 		echo "cores-drop: no PROFILE for $* in $$device_file" >&2; \
@@ -413,8 +446,8 @@ endef
 	hostargs=$$($(HOST_SHARE) docker-args --consumer $(if $(DIRECT_BUILD),--direct) \
 		--tree $(OUTPUT_DIR)/$$sysroot_board) || exit 1; \
 	$(if $(DIRECT_BUILD),,$(DOCKER) run -t $(call RUN_DOCKER_BASE_OPTS) $$hostargs \
-		$(DOCKER_REPO)/$(IMAGE_NAME)) env LIBRETRO_SUPER_FORCE=$(FORCE) \
-		LIBRETRO_SUPER_UPDATE=$(UPDATE) \
+		$(DOCKER_REPO)/$(IMAGE_NAME)) env LIBRETRO_SUPER_FORCE=$(filter-out 0,$(FORCE)) \
+		LIBRETRO_SUPER_UPDATE=$(filter-out 0,$(UPDATE)) \
 		LIBRETRO_SUPER_REQUIRE_ALL=$(REQUIRE_ALL) \
 		$(BUILD_ENV_DIR)/package/cores/libretro-super/build-cores.sh \
 		$$profile \
@@ -422,7 +455,8 @@ endef
 		$(CORES_DROP_OUTPUT)/$$sysroot_board/host/bin \
 		$(BUILD_ENV_DIR)/package/cores/libretro-super/overlay \
 		$(BUILD_ENV_DIR)/package/cores/libretro-super/super-patches \
-		$$rev
+		$$rev || exit 1; \
+	$(DROP_PY) record --kind cores --board $* --key $$key
 
 # Refresh the emulator drop for this board's (profile, GPU).
 #
@@ -459,15 +493,22 @@ EMULATORS_DROP_REFERENCE = \
 # Gate-off config, then the emulators.set packages this board enables, by name.
 # Not one $(MAKE) call: the config must exist before the list can be computed.
 %-emulators-drop-run: %-supported %-emulators-reference
-	@$(MAKE) $*-config OUTPUT_DIR=$(EMULATORS_DROP_OUTPUT) $(EMULATORS_DROP_GATE_OFF)
-	@targets=$$(python3 $(EMULATORS_DROP_HARVEST) --print-targets \
+	@drop="--kind emulators --board $* --tree $(EMULATORS_DROP_DIR)"; \
+	key=$$($(DROP_PY) key $$drop) || exit 1; \
+	$(MAKE) $*-config OUTPUT_DIR=$(EMULATORS_DROP_OUTPUT) $(EMULATORS_DROP_GATE_OFF) || exit 1; \
+	targets=$$(python3 $(EMULATORS_DROP_HARVEST) --print-targets \
 		--config $(EMULATORS_DROP_DIR)/.config \
 		--set $(EMULATORS_DROP_SET) $(EMULATORS_DROP_PKGDIRS)); \
 	test -n "$$targets" || { echo "emulators-drop: no packages to build" >&2; exit 1; }; \
 	echo "emulators-drop: building $$(echo $$targets | wc -w) packages and their dependencies"; \
 	$(MAKE) $*-build OUTPUT_DIR=$(EMULATORS_DROP_OUTPUT) \
-		$(EMULATORS_DROP_GATE_OFF) CMD="$$targets"
-	@$(MAKE) $*-emulators-harvest
+		$(EMULATORS_DROP_GATE_OFF) CMD="$$targets" || exit 1; \
+	if $(if $(filter 1,$(FORCE)),false,$(DROP_PY) same $$drop); then \
+		echo "emulators-drop: nothing was rebuilt, keeping the drop"; \
+	else \
+		$(MAKE) $*-emulators-harvest || exit 1; \
+	fi; \
+	$(DROP_PY) record $$drop --key $$key
 
 # The drop must be harvested on the profile's reference board: the sysroot and
 # GPU stack leak into the payload via the sonames it records.
@@ -488,7 +529,7 @@ EMULATORS_DROP_REFERENCE = \
 			$(PROJECT_DIR)/package/cores/libretro-super/overlay/devices/$*.device) \
 		--cache $(PROJECT_DIR)/emulators-cache \
 		--set $(EMULATORS_DROP_SET) $(EMULATORS_DROP_PKGDIRS) \
-		--readelf $(EMULATORS_DROP_DIR)/host/bin/$$(ls $(EMULATORS_DROP_DIR)/host/bin | grep -m1 -- '-readelf$$')
+		--readelf $$(ls -d $$($(HOST_SHARE) host-dir --tree $(EMULATORS_DROP_DIR))/bin/*-buildroot-*-readelf | head -1)
 
 # Refresh the 32-bit (armhf) runtime drop.  Keyed on the BOARD, not the ABI
 # profile: each _armhf_libs config pins its own kernel headers and Mali stack.
@@ -501,33 +542,29 @@ ARMHF_DROP_CACHE   = $(PROJECT_DIR)/armhf-cache
 		echo "armhf-drop: $* has no 32-bit companion config" >&2; \
 		echo "  expected: configs/knulli-$*_armhf_libs.board" >&2; \
 		exit 1; }
-	@$(MAKE) $*_armhf_libs-build
-	@$(ARMHF_DROP_HARVEST) $* $(OUTPUT_DIR)/$*_armhf_libs/target $(ARMHF_DROP_CACHE)
+	@drop="--kind armhf --board $* --tree $(OUTPUT_DIR)/$*_armhf_libs"; \
+	key=$$($(DROP_PY) key $$drop) || exit 1; \
+	$(MAKE) $*_armhf_libs-build || exit 1; \
+	if $(if $(filter 1,$(FORCE)),false,$(DROP_PY) same $$drop); then \
+		echo "armhf-drop: nothing was rebuilt, keeping the drop"; \
+	else \
+		$(ARMHF_DROP_HARVEST) $* $(OUTPUT_DIR)/$*_armhf_libs/target $(ARMHF_DROP_CACHE) || exit 1; \
+	fi; \
+	$(DROP_PY) record $$drop --key $$key
 
 %-cleanbuild: %-clean %-build
 	@echo
 
+# FORCE=1, or REBUILD=1 typed on the command line as before
+pkg_force = $(or $(filter 1,$(FORCE)),$(if $(filter command,$(origin REBUILD)),$(filter 1,$(REBUILD))))
 %-pkg: knulli-docker-image %-config ccache-dir dl-dir
 	$(if $(PKG),,$(error "PKG not specified!"))
-ifeq ($(REBUILD),1)
-	@# force a shallow rebuild of PKG only: buildroot removes its build and
-	@# install stamps (source tree kept) and recompiles -- picks up edits made
-	@# inside output/<board>/build/$(PKG)-*.  No staleness check, no manifest
-	@# refresh: recipe inputs are untouched, so the baseline stays valid.
-	@$(call target_unshare,$*,$(PKG))
-	@$(MAKE_BUILDROOT) $(PKG)-rebuild
+	@# force: buildroot drops PKG's build and install stamps (source tree kept) and
+	@# recompiles -- picks up edits made inside output/<board>/build/$(PKG)-*
+	@# otherwise: dirclean what changed in PKG's dependency closure and rebuild
+	@$(if $(pkg_force),$(call target_unshare,$*,$(PKG)),$(call auto_rebuild,$*,$(PKG)))
+	@$(MAKE_BUILDROOT) $(PKG)$(if $(pkg_force),-rebuild)
 	@$(call host_collect,$*)
-else
-	@# change-driven: dirclean PKG's stale set (its own recipe changed, or a
-	@# dependency's did -- transitively) and rebuild; no-op when nothing in
-	@# PKG's dependency closure changed.
-	@$(call auto_rebuild_plan,$*,$(PKG))
-	@$(MAKE_BUILDROOT) $(PKG)
-	@$(call host_collect,$*)
-	@# the plan acted on recipe drift -- re-record the baseline so the next
-	@# check does not report the just-rebuilt packages as stale again
-	@-$(MAKE) $*-stale-refresh
-endif
 
 %-webserver: output-dir-%
 	$(if $(wildcard $(OUTPUT_DIR)/$*/images/knulli/*),,$(error "$* not built!"))

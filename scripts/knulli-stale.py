@@ -16,6 +16,10 @@ own tree only (no buildroot/batocera submodule changes):
                          versioned subdirs, mirroring buildroot's
                          pkg-patches-dirs logic)
       kernel patches    (BR2_LINUX_KERNEL_PATCH dir, for linux* packages)
+      its own files     (everything else in the package dir: scripts, configs,
+                         configgen's Python code; target packages only)
+      its config files  (repo files named in its .config lines, e.g. the
+                         kernel config and fragments)
       its drop payload  (libretro-super / knulli-emulators-drop /
                          knulli-armhf-drop read a prebuilt drop from the
                          repo-root caches; hashed as metadata contents +
@@ -23,7 +27,10 @@ own tree only (no buildroot/batocera submodule changes):
       its .config slice (lines for its own Kconfig symbols)
       its dependency set
 
-State is kept in a manifest (output/<board>/.knulli-stale/manifest.json).
+State is kept in a manifest (output/<board>/.knulli-stale/manifest.json):
+the inputs each build dir was made from.  An entry is only updated when its
+package is about to be built (--record), so a build that leaves a stale
+package alone does not mark it current.
 On check, changed inputs mark a package stale; staleness then propagates
 transitively through the reverse-dependency graph (from buildroot's own
 `show-info` output). The check only reports -- it never removes or
@@ -39,7 +46,10 @@ Usage:
                   [--clean-orphans]
 
   --raw      stdout of `make ... show-info` (the package graph JSON)
-  --refresh  record the current state as the new baseline and exit
+  --plan     list the packages to dirclean, one per line (changes nothing)
+  --record   after that dirclean, before the build: record the inputs of the
+             packages in --planned and of those without a build dir
+  --refresh  accept the current state of everything as built and exit
   --mtime    without a manifest, fall back to an mtime heuristic: inputs
              newer than the package's newest stamp are reported stale
   --json     machine-readable report on stdout
@@ -52,6 +62,7 @@ Exit status: 0 = nothing stale, 1 = stale packages found, 2 = error.
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -67,6 +78,11 @@ MAX_LISTED = 30
 # than to the package system -- never reported as orphans
 ORPHAN_IGNORE = {"buildroot-config", "buildroot-fs"}
 ORPHAN_IGNORE_PREFIXES = ("boot_package-",)
+
+# input parts older manifests lack: judged by mtime until recorded
+NEW_PARTS = ("files", "config_files")
+REASONS = {"config_in": "Config.in", "kernel_patches": "kernel-patches",
+           "config_files": "config-files"}
 
 # --------------------------------------------------------------------------
 # hashing helpers
@@ -324,6 +340,79 @@ def patch_files_for(pkg_dir: str, global_patch_dirs, rawname: str, version: str)
     return files
 
 
+def own_files(pkg_dir):
+    """Files of a package dir that no other input covers."""
+    files = []
+    for dp, dns, fns in os.walk(pkg_dir):
+        if dp != pkg_dir and any(f.endswith(".mk") for f in fns):
+            dns[:] = []     # another package
+            continue
+        dns[:] = [d for d in dns if d != "__pycache__"]
+        for f in fns:
+            if f.startswith(("Config.in", "series")) or f.endswith(
+                    (".mk", ".hash", ".patch", ".diff", ".pyc", ".md", ".disabled", "~", ".swp")):
+                continue
+            files.append(os.path.join(dp, f))
+    return sorted(files)
+
+
+def hash_tree(files, base) -> str:
+    """Hash over files (path relative to base + contents, or link target)."""
+    h = hashlib.sha256()
+    for p in files:
+        if os.path.islink(p):
+            c = "link:" + os.readlink(p)
+        elif os.path.isfile(p):
+            c = sha256_file(p)
+        else:
+            continue
+        h.update(("%s\0%s\0" % (os.path.relpath(p, base), c)).encode())
+    return h.hexdigest()
+
+
+def config_files(slice_lines, repo):
+    """Repo files the package's .config lines point at (kernel patches apart)."""
+    out = set()
+    for line in slice_lines:
+        sym, val = line.split("=", 1)
+        if sym == "BR2_LINUX_KERNEL_PATCH":
+            continue
+        for tok in expand_external_refs(val.strip('"'), repo).split():
+            p = de_dockerize(tok, repo)
+            if not p.startswith(repo + "/"):
+                if p.startswith("/") or "/" not in p:
+                    continue
+                p = os.path.join(repo, "buildroot", p)
+            if p.startswith((os.path.join(repo, "output"), os.path.join(repo, "dl"))):
+                continue
+            for m in glob.glob(p):
+                if os.path.isfile(m):
+                    out.add(m)
+                elif os.path.isdir(m):
+                    out.update(os.path.join(dp, f) for dp, _d, fs in os.walk(m) for f in fs)
+    return sorted(out)
+
+
+def unapplied_patches(stamp_abs, patches, repo):
+    """Whether the build dir was made with another set of patch files."""
+    if not os.path.isfile(os.path.join(stamp_abs, ".stamp_patched")):
+        return False
+    try:
+        with open(os.path.join(stamp_abs, ".applied_patches_list")) as f:
+            applied = [l.strip() for l in f if l.strip()]
+    except OSError:
+        applied = []
+    want = {os.path.basename(p) for p in patches if p.endswith(".patch")}
+    if want - {os.path.basename(p) for p in applied}:
+        return True
+    for p in applied:
+        p = de_dockerize(p, repo)
+        p = p if p.startswith("/") else os.path.join(repo, "buildroot", p)
+        if p.startswith(repo + "/") and "/dl/" not in p and not os.path.isfile(p):
+            return True
+    return False
+
+
 def config_slice(config_text: str, rawname: str, is_kernel: bool):
     """Best-effort .config lines that belong to this package's Kconfig
     symbols. Over-matching only causes extra rebuilds, never missed ones
@@ -352,6 +441,10 @@ def de_dockerize(path: str, repo: str) -> str:
     if path.startswith("/build/"):
         return os.path.join(repo, path[len("/build/"):])
     return path
+
+
+def resolve_kernel_patch_dirs(value: str, repo: str):
+    return [d for d in (resolve_kernel_patch_dir(v, repo) for v in value.split()) if d]
 
 
 def resolve_kernel_patch_dir(value: str, repo: str) -> str:
@@ -401,13 +494,14 @@ def package_inputs(key, pkg, cfg, repo, mkindex, config_text):
     # linux-* packages (linux-pam, linux-headers, kernel-*) have their own
     # patch dirs covered by the package_dir hash.
     is_kernel = rawname == "linux"
-    kdir = resolve_kernel_patch_dir(cfg.get("kernel_patch_dir", ""), repo) if is_kernel else ""
     kfiles = []
-    if kdir:
+    for kdir in resolve_kernel_patch_dirs(cfg.get("kernel_patch_dir", ""), repo) if is_kernel else []:
         for dirpath, _dn, fns in os.walk(kdir):
             kfiles.extend(os.path.join(dirpath, fn) for fn in fns)
 
     slice_lines = config_slice(config_text, rawname, is_kernel)
+    cfiles = config_files(slice_lines, repo)
+    ofiles = own_files(pkg_dir) if pkg_dir and pkg.get("type") != "host" else []
 
     parts = {
         "mk": sha256_file(mk) if mk and os.path.isfile(mk) else "MISSING",
@@ -416,6 +510,8 @@ def package_inputs(key, pkg, cfg, repo, mkindex, config_text):
         "kernel_patches": hash_files(kfiles),
         "config": sha256_bytes("\n".join(slice_lines).encode()),
         "deps": sha256_bytes("\n".join(sorted(pkg.get("dependencies", []))).encode()),
+        "files": hash_tree(ofiles, pkg_dir),
+        "config_files": hash_tree(cfiles, repo),
     }
     # drop-consuming packages: the drop is a real input, and it lives
     # outside the tracked tree and output/ -- hash it explicitly
@@ -424,7 +520,8 @@ def package_inputs(key, pkg, cfg, repo, mkindex, config_text):
         parts["drop"] = hash_drop(drop_dir)
     combined = sha256_bytes(json.dumps(parts, sort_keys=True).encode())
     files = ([mk] if mk else []) + ([cin] if cin else []) + patches + kfiles
-    return combined, parts, mk, files
+    new_files = {"files": ofiles, "config_files": cfiles}
+    return combined, parts, mk, files, patches, new_files
 
 
 # --------------------------------------------------------------------------
@@ -488,44 +585,78 @@ def forward_closure(name, graph):
     return seen
 
 
-def compute_staleness(current, manifest, graph):
-    """Content-based staleness: (stale, affected) dicts.
+def newer_than_build(paths, stamp_abs):
+    try:
+        t = os.path.getmtime(os.path.join(stamp_abs, ".stamp_built"))
+    except OSError:
+        return False    # unfinished: buildroot goes on with today's files
+    return any(os.path.lexists(p) and os.lstat(p).st_mtime > t for p in paths)
 
-    stale    = built packages whose own inputs changed since the manifest
-    affected = built packages with a stale dependency, transitively
-               ({name: nearest stale ancestor})
+
+def changed_inputs(p, o, repo):
+    """Why package p no longer matches its manifest entry o ([] = it does)."""
+    op, pp = o.get("parts", {}), p["parts"]
+    reasons = []
+    for k in pp:
+        if k in op:
+            if op[k] != pp[k]:
+                reasons.append(REASONS.get(k, k))
+        elif k in NEW_PARTS:
+            if p["exists"] and newer_than_build(p["new_files"][k], p["stamp_abs"]):
+                reasons.append(REASONS.get(k, k))
+        else:
+            reasons.append(REASONS.get(k, k))
+    if "drop" in op and "drop" not in pp:
+        reasons.append("drop")
+    if o.get("stamp_dir") != p["stamp_dir"]:
+        reasons.append("version")
+    # entries not written by --record may claim patches their build never saw
+    if p["exists"] and not o.get("rebuilt") and "patches" not in reasons \
+            and unapplied_patches(p["stamp_abs"], p["patches"], repo):
+        reasons.append("patches-not-applied")
+    return reasons
+
+
+def compute_staleness(pkgs, manifest, graph, repo, planned=()):
+    """Content-based staleness: (stale, affected) dicts of built packages.
+
+    stale    = own inputs changed since the manifest entry
+    affected = a dependency is stale, was replaced by another version, or was
+               rebuilt without this package (manifest "pending"), transitively
+               ({name: that dependency})
     """
     old = manifest.get("packages", {})
-    stale = {}
-    for name, p in current.items():
-        o = old.get(name)
-        if o is None:
-            continue    # new since manifest: informational only
-        reasons = []
-        if o.get("input") != p["input"]:
-            op, pp = o.get("parts", {}), p["parts"]
-            if op.get("mk") != pp["mk"]:
-                reasons.append("mk")
-            if op.get("config_in") != pp["config_in"]:
-                reasons.append("Config.in")
-            if op.get("patches") != pp["patches"]:
-                reasons.append("patches")
-            if op.get("kernel_patches") != pp["kernel_patches"]:
-                reasons.append("kernel-patches")
-            if op.get("drop") != pp.get("drop"):
-                reasons.append("drop")
-            if op.get("config") != pp["config"]:
-                reasons.append("config")
-            if not reasons:
-                reasons.append("inputs")
-        if sorted(o.get("deps", [])) != p["deps"]:
-            reasons.append("dep-set")
-        if reasons:
+    built = {n for n, p in pkgs.items() if p["exists"]}
+    stale, seeds = {}, set()
+    for name, p in pkgs.items():
+        # no entry: new since the manifest, informational only
+        reasons = changed_inputs(p, old[name], repo) if name in old else []
+        if not reasons:
+            continue
+        if p["exists"]:
             stale[name] = reasons
-
-    rgraph = reverse_graph(graph)
-    affected = propagate(set(stale), rgraph, set(current))
+            seeds.add(name)
+        elif name in planned or p["info"].get("type") != "host":
+            # gone or not built yet: its users still need a rebuild.  A new
+            # version of a host tool is not a reason to rebuild its users.
+            seeds.add(name)
+    affected = propagate(seeds, reverse_graph(graph), built)
+    for name, origin in manifest.get("pending", {}).items():
+        if name in built and name not in stale:
+            affected.setdefault(name, origin)
     return stale, affected
+
+
+def plan_scope(words, graph):
+    """Packages named in words plus their dependencies; None = everything."""
+    names = words.split()
+    if not names or "all" in names or "world" in names:
+        return None
+    scope = set()
+    for n in names:
+        if n in graph:      # foo-rebuild, menuconfig, ... plan nothing
+            scope |= forward_closure(n, graph)
+    return scope
 
 
 def propagate(stale_seeds, rgraph, built_names):
@@ -627,9 +758,15 @@ def main():
     ap.add_argument("--plan", action="store_true",
                     help="content-based dirclean list (stale + dependents), "
                          "one name per line on stdout; used by REBUILD=1")
-    ap.add_argument("--plan-for", metavar="PKG",
-                    help="with --plan: scope the list to PKG and its "
-                         "transitive dependencies (used by <board>-pkg)")
+    ap.add_argument("--plan-for", metavar="PKGS", default="",
+                    help="with --plan: scope the list to these packages and "
+                         "their transitive dependencies")
+    ap.add_argument("--unfinished", action="store_true",
+                    help="with --plan: also list packages not built to the end")
+    ap.add_argument("--record", action="store_true",
+                    help="record what the build about to run will build")
+    ap.add_argument("--planned", metavar="PKGS", default="",
+                    help="with --record: the packages just dircleaned")
     ap.add_argument("--mtime", action="store_true",
                     help="without a manifest, use mtimes (inputs newer than the newest stamp)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
@@ -672,28 +809,27 @@ def main():
     with open(args.raw, encoding="utf-8", errors="replace") as f:
         graph = extract_show_info(f.read())
 
-    # keep only packages that actually have a build directory on disk;
+    # built: packages that actually have a build directory on disk;
     # virtual packages (toolchain, skeleton, openssl, ...) build nothing and
     # must not become staleness seeds -- they only matter as graph nodes.
-    built = {}
-    n_virtual = 0
+    pkgs = {}
     for name, info in graph.items():
         if info.get("virtual"):
-            n_virtual += 1
             continue
         stamp_dir = info.get("stamp_dir") or ""
         if not stamp_dir:
             continue
         abs_stamp = os.path.join(outdir, stamp_dir)
-        if os.path.isdir(abs_stamp):
-            built[name] = {
-                "info": info,
-                "stamp_dir": stamp_dir,
-                "stamp_abs": abs_stamp,
-                "deps": sorted(info.get("dependencies", [])),
-            }
+        pkgs[name] = {
+            "info": info,
+            "stamp_dir": stamp_dir,
+            "stamp_abs": abs_stamp,
+            "exists": os.path.isdir(abs_stamp),
+            "deps": sorted(info.get("dependencies", [])),
+        }
+    built = {n: p for n, p in pkgs.items() if p["exists"]}
 
-    if not built:
+    if not built and not (args.plan or args.record):
         raise SystemExit("error: no built packages found under %s/build" % outdir)
 
     # ---- clean-orphans mode: delete build dirs the graph does not know ----
@@ -738,43 +874,46 @@ def main():
 
     mkindex = MkIndex(repo)
 
-    # compute current inputs for every built package
-    current = {}
-    for name, p in built.items():
-        combined, parts, mk, files = package_inputs(name, p["info"], cfg, repo, mkindex,
-                                                    config_text)
+    # compute current inputs for every package
+    for name, p in pkgs.items():
+        combined, parts, mk, files, p["patches"], p["new_files"] = package_inputs(
+            name, p["info"], cfg, repo, mkindex, config_text)
         p["input"] = combined
         p["parts"] = parts
         p["mk"] = mk
         p["files"] = files
-        current[name] = p
+    current = built
 
     manifest = load_manifest(manifest_path)
 
-    def record_baseline():
-        import datetime
-        entries = {
-            name: {
-                "stamp_dir": p["stamp_dir"],
-                "version": p["info"].get("version", ""),
-                "input": p["input"],
-                "parts": p["parts"],
-                "deps": p["deps"],
-            }
-            for name, p in current.items()
+    def entry(p, rebuilt):
+        return {
+            "stamp_dir": p["stamp_dir"],
+            "version": p["info"].get("version", ""),
+            "input": p["input"],
+            "parts": p["parts"],
+            "deps": p["deps"],
+            "rebuilt": rebuilt,
         }
+
+    def record_baseline(accepted=False, entries=None, pending=None, left=None):
+        import datetime
+        if entries is None:
+            entries = {name: entry(p, accepted) for name, p in current.items()}
         write_manifest(manifest_path, {
             "version": MANIFEST_VERSION,
             "board": args.board,
             "generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "config_sha": sha256_bytes(stable_config_text(config_text).encode()),
             "packages": entries,
+            "pending": pending or {},
+            "left": left,
         })
         return len(entries)
 
     # ---- refresh mode: record baseline ----
     if args.refresh:
-        n = record_baseline()
+        n = record_baseline(accepted=True)
         if not args.json:
             print("baseline written: %s (%d packages)" % (manifest_path, n))
         else:
@@ -782,56 +921,71 @@ def main():
                               "manifest": manifest_path}))
         return 0
 
+    # ---- record mode: runs between the plan's dirclean and the build, so an
+    # edit made during the build, or a build that fails, is not lost ----
+    if args.record:
+        old = manifest or {}
+        planned = set(args.planned.split())
+        stale, affected = compute_staleness(pkgs, old, graph, repo, planned)
+        entries = {}
+        for name, e in old.get("packages", {}).items():
+            if name in pkgs or os.path.isdir(os.path.join(outdir, e.get("stamp_dir") or "?")):
+                entries[name] = e
+        for name, p in pkgs.items():
+            if name in planned or not p["exists"]:
+                entries[name] = entry(p, True)
+            elif name not in entries:
+                entries[name] = entry(p, False)
+            elif name not in stale:
+                for k in NEW_PARTS:
+                    entries[name]["parts"].setdefault(k, p["parts"][k])
+        left = sorted(n for n in set(stale) | set(affected) if n not in planned)
+        record_baseline(entries=entries, left=left, pending={
+            n: o for n, o in affected.items() if n not in planned})
+        if left:
+            print("auto-rebuild: %d outdated package(s) left as they are: %s%s"
+                  % (len(left), " ".join(left[:10]), " ..." if len(left) > 10 else ""),
+                  file=sys.stderr)
+        return 0
+
     # ---- no manifest yet: record one for future hash checks, and give an
     # immediate (noisy by nature) signal with the mtime heuristic ----
     first_run = manifest is None
-    if first_run:
+    if first_run and not args.plan:
         record_baseline()
-        if not (args.json or args.plan):
+        if not args.json:
             print("note: no baseline found -- recorded one (%s) for future "
                   "hash-based checks. The report below uses the one-shot "
                   "mtime heuristic." % manifest_path)
 
     # ---- plan mode: content-based dirclean list, one package name per line
-    # on stdout (stderr carries the human summary).  Used by
-    # `make <board>-build REBUILD=1` (global) and `make <board>-pkg PKG=x`
-    # (scoped via --plan-for).  No baseline yet -> empty plan: the mtime
-    # heuristic is too noisy to drive destructive actions. ----
+    # on stdout (stderr carries the human summary).  No baseline yet: only
+    # packages whose build lacks a current patch; the mtime heuristic is too
+    # noisy to drive destructive actions. ----
     if args.plan:
         if first_run:
-            print("auto-rebuild: no baseline yet -- recorded one; "
-                  "nothing to dirclean with this build.", file=sys.stderr)
-            return 0
-        stale, affected = compute_staleness(current, manifest, graph)
-        if args.plan_for:
-            # scoped plan: only the requested package and its dependency
-            # closure -- stale members get dircleaned, affected ones (stale
-            # dep, transitively) are included so buildroot rebuilds them:
-            # its configure stamps do NOT invalidate on dep changes.
-            pkg = args.plan_for
-            if pkg not in graph:
-                print("auto-rebuild: %r not in the package graph -- "
-                      "building without a scoped plan." % pkg, file=sys.stderr)
-                return 0
-            closure = forward_closure(pkg, graph)
-            need = set(stale) | set(affected)
-            plan = sorted(p for p in closure if p in need)
-            for name in plan:
-                print(name)
-            if plan:
-                print("auto-rebuild plan (scoped to %s): %d package(s) to "
-                      "dirclean" % (pkg, len(plan)), file=sys.stderr)
-            else:
-                print("auto-rebuild: %s and its dependencies are up to "
-                      "date." % pkg, file=sys.stderr)
-            return 0
-        plan = sorted(stale) + sorted(n for n in affected if n not in stale)
+            manifest = {"packages": {n: entry(p, False) for n, p in current.items()}}
+        stale, affected = compute_staleness(pkgs, manifest, graph, repo)
+        scope = plan_scope(args.plan_for, graph)
+        plan = [n for n in sorted(stale) + sorted(n for n in affected if n not in stale)
+                if scope is None or n in scope]
         for name in plan:
             print(name)
+        if args.unfinished:
+            for n, p in sorted(pkgs.items()):
+                if (scope is None or n in scope) and n not in plan \
+                        and not os.path.isfile(os.path.join(p["stamp_abs"], ".stamp_installed")):
+                    print(n)
+        n_stale = sum(1 for n in plan if n in stale)
+        where = "" if scope is None else " for " + " ".join(args.plan_for.split()[:3]) \
+            + (" ..." if len(args.plan_for.split()) > 3 else "")
         if plan:
-            print("auto-rebuild plan: %d package(s) to dirclean "
-                  "(%d stale, %d affected)" % (len(plan), len(stale), len(affected)),
-                  file=sys.stderr)
+            print("auto-rebuild%s: %d changed, %d depending on a change"
+                  % (where, n_stale, len(plan) - n_stale), file=sys.stderr)
+            for name in plan[:n_stale]:
+                print("  %-40s %s" % (name, ", ".join(stale[name])), file=sys.stderr)
+        else:
+            print("auto-rebuild%s: nothing outdated" % where, file=sys.stderr)
         return 0
 
     if first_run or args.mtime:
@@ -842,7 +996,7 @@ def main():
 
     # ---- check mode: hash comparison ----
     old = manifest.get("packages", {})
-    stale, affected = compute_staleness(current, manifest, graph)
+    stale, affected = compute_staleness(pkgs, manifest, graph, repo)
 
     removed = sorted(set(old) - set(current))
     added = sorted(set(current) - set(old))

@@ -7,8 +7,8 @@ KNULLI_OVERRIDE_PACKAGES = libretro-flycastvl es-background-musics retroarch-ass
 							batocera-triggerhappy azahar zramswap syncthing \
 							libretro-gpsp libretro-melonds-ds dolphin-emu vita3k gzdoom \
 							rocknix-abl rocknix-joypad libretro-gearcoleco \
-							cargo-c sdl3 wildmidi \
-							ppsspp mangohud toolchain-optional-linaro-aarch64 \
+							cargo-c sdl3 wildmidi armsx2 \
+							ppsspp flycast mangohud toolchain-optional-linaro-aarch64 \
 							uboot-rk3326 rk915 \
 							uboot-ps5000 uboot-ps7000 uboot-powkiddy-a13 \
 							mali-mp400-gbm
@@ -50,6 +50,13 @@ $(BR2_EXTERNAL_KNULLI_PATH)/batocera/package/batocera/*/*/*.mk \
 $(BR2_EXTERNAL_KNULLI_PATH)/batocera/package/batocera/*/*/*/*.mk \
 $(BR2_EXTERNAL_KNULLI_PATH)/batocera/package/batocera/*/*/*/*/*.mk )))
 
+# gcc rebuilt in a populated tree "fixes" package headers too; keep a clean build's
+define KNULLI_GCC_DROP_FIXED_HEADERS
+	find $(HOST_DIR)/lib/gcc/$(GNU_TARGET_NAME)/$(GCC_VERSION)/include-fixed -mindepth 1 \
+		! -name README ! -name pthread.h -delete
+endef
+HOST_GCC_FINAL_POST_INSTALL_HOOKS += KNULLI_GCC_DROP_FIXED_HEADERS
+
 # shared host store (scripts/knulli-host-share.py): toolchain at the tuple baseline, wrapper per board
 -include $(BASE_DIR)/.knulli-host
 ifneq ($(KNULLI_HOST_KEY),)
@@ -89,9 +96,9 @@ define knulli_snap
 			rm -f $$f.after; [ -z "$(2)" ] || rm -f $$f.before; fi; \
 	done
 endef
-# install steps run target, staging, images; the last one drops the snapshots
-knulli_last_step = $(lastword $(if $(filter YES,$($(PKG)_INSTALL_TARGET)),install-target) \
-	$(if $(filter YES,$($(PKG)_INSTALL_STAGING)),install-staging) $(if $(filter YES,$($(PKG)_INSTALL_IMAGES)),install-image))
+# install steps run staging, target, images (pkg-generic.mk); the last one drops the snapshots
+knulli_last_step = $(lastword $(if $(filter YES,$($(PKG)_INSTALL_STAGING)),install-staging) \
+	$(if $(filter YES,$($(PKG)_INSTALL_TARGET)),install-target) $(if $(filter YES,$($(PKG)_INSTALL_IMAGES)),install-image))
 define knulli_step_snap
 	$(if $(filter target,$($(PKG)_TYPE)),$(if $(filter start-configure,$(1)-$(2)),$(call knulli_snap,before))$(if $(filter end-install-staging end-install-target end-install-image,$(1)-$(2)),$(call knulli_snap,after,$(filter $(2),$(knulli_last_step)))))
 endef
