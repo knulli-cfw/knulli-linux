@@ -1,0 +1,358 @@
+From: jokubasver
+Subject: [PATCH] Vulkan: let the GPU skip hidden pixels
+
+patch/flycast-v2.7-vulkan-depth.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/rend/vulkan/drawer.cpp b/core/rend/vulkan/drawer.cpp
+index a0704718..2830f094 100644
+--- a/core/rend/vulkan/drawer.cpp
++++ b/core/rend/vulkan/drawer.cpp
+@@ -232,6 +232,18 @@ void Drawer::DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sor
+ 			DrawPoly(cmdBuffer, listType, sortTriangles, *pp, pp->first, pp->count);
+ }
+ 
++// The vertices of modifier volumes can be out of range, and clipping them would open the volume
++bool Drawer::canUseModVolVertexDepth() const
++{
++	if (settings.platform.isNaomi2() || !ShaderManager::useVertexDepth(config::NativeDepthInterpolation))
++		return false;
++	const float max = ShaderManager::MAX_VERTEX_DEPTH * config::ExtraDepthScale;
++	for (const ModTriangle& t : rendContext->modtrig)
++		if (!(t.z0 >= 0.f && t.z0 <= max && t.z1 >= 0.f && t.z1 <= max && t.z2 >= 0.f && t.z2 <= max))
++			return false;
++	return true;
++}
++
+ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count)
+ {
+ 	if (count == 0 || rendContext->modtrig.empty() || !config::ModifierVolumes)
+@@ -243,6 +255,7 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
+ 	cmdBuffer.bindVertexBuffers(0, curMainBuffer, offsets.modVolOffset);
+ 
+ 	ModifierVolumeParam* params = &rendContext->global_param_mvo[first];
++	const bool vertexDepth = canUseModVolVertexDepth();
+ 
+ 	int mod_base = -1;
+ 	vk::Pipeline pipeline;
+@@ -261,9 +274,9 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
+ 			mod_base = param.first;
+ 
+ 		if (!param.isp.VolumeLast && mv_mode > 0)
+-			pipeline = pipelineManager->GetModifierVolumePipeline(ModVolMode::Or, param.isp.CullMode, param.isNaomi2());	// OR'ing (open volume or quad)
++			pipeline = pipelineManager->GetModifierVolumePipeline(ModVolMode::Or, param.isp.CullMode, param.isNaomi2(), vertexDepth);	// OR'ing (open volume or quad)
+ 		else
+-			pipeline = pipelineManager->GetModifierVolumePipeline(ModVolMode::Xor, param.isp.CullMode, param.isNaomi2());	// XOR'ing (closed volume)
++			pipeline = pipelineManager->GetModifierVolumePipeline(ModVolMode::Xor, param.isp.CullMode, param.isNaomi2(), vertexDepth);	// XOR'ing (closed volume)
+ 
+ 		BindPipeline(cmdBuffer, pipeline);
+ 		descriptorSets.bindPerPolyDescriptorSets(cmdBuffer, param, first + cmv, curMainBuffer, offsets.naomi2ModVolOffset);
+@@ -515,7 +528,7 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
+ 	const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
+ 	commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(rttPipelineManager->GetRenderPass(),	*framebuffers[GetCurrentImage()],
+ 			vk::Rect2D( { 0, 0 }, { width, height }), clear_colors), vk::SubpassContents::eInline);
+-	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, 1.0f, 0.0f));
++	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f));
+ 	Rect scissor = matrices.getBaseScissor();
+ 	baseScissor = vk::Rect2D(vk::Offset2D(scissor.origin.x, scissor.origin.y), vk::Extent2D(scissor.size.x, scissor.size.y));
+ 	commandBuffer.setScissor(0, baseScissor);
+@@ -707,7 +720,7 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
+ 		currentCommandBuffer = commandBuffer;
+ 		renderPassStarted = true;
+ 	}
+-	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, 1.0f, 0.0f));
++	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, 0.0f, 1.0f));
+ 
+ 	matrices.CalcMatrices(rendContext, viewport.width, viewport.height);
+ 
+diff --git a/core/rend/vulkan/drawer.h b/core/rend/vulkan/drawer.h
+index ee896f35..61f77427 100644
+--- a/core/rend/vulkan/drawer.h
++++ b/core/rend/vulkan/drawer.h
+@@ -288,6 +288,7 @@ private:
+ 	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass);
+ 	void DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const std::vector<PolyParam>& polys, u32 first, u32 last);
+ 	void DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count);
++	bool canUseModVolVertexDepth() const;
+ 	void UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const FragmentShaderUniforms& fragmentUniforms);
+ 
+ 	int imageIndex = 0;
+diff --git a/core/rend/vulkan/pipeline.cpp b/core/rend/vulkan/pipeline.cpp
+index a113f3c4..0456ffe2 100644
+--- a/core/rend/vulkan/pipeline.cpp
++++ b/core/rend/vulkan/pipeline.cpp
+@@ -21,7 +21,7 @@
+ #include "pipeline.h"
+ #include "hw/pvr/Renderer_if.h"
+ 
+-void PipelineManager::CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2)
++void PipelineManager::CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2, bool vertexDepth)
+ {
+ 	// Vertex input state
+ 	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo;
+@@ -127,9 +127,10 @@ void PipelineManager::CreateModVolPipeline(ModVolMode mode, int cullMode, bool n
+ 	std::array<vk::DynamicState, 2> dynamicStates = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
+ 	vk::PipelineDynamicStateCreateInfo pipelineDynamicStateCreateInfo(vk::PipelineDynamicStateCreateFlags(), dynamicStates);
+ 
+-	ModVolShaderParams shaderParams { naomi2, !settings.platform.isNaomi2() && config::NativeDepthInterpolation };
++	ModVolShaderParams shaderParams { naomi2, !settings.platform.isNaomi2() && config::NativeDepthInterpolation, vertexDepth };
+ 	vk::ShaderModule vertex_module = shaderManager->GetModVolVertexShader(shaderParams);
+-	vk::ShaderModule fragment_module = shaderManager->GetModVolShader(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
++	vk::ShaderModule fragment_module = shaderManager->GetModVolShader(!settings.platform.isNaomi2() && config::NativeDepthInterpolation,
++			(mode == ModVolMode::Xor || mode == ModVolMode::Or) && !vertexDepth);
+ 
+ 	std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+ 			vk::PipelineShaderStageCreateInfo(vk::PipelineShaderStageCreateFlags(), vk::ShaderStageFlagBits::eVertex, vertex_module, "main"),
+@@ -152,7 +153,7 @@ void PipelineManager::CreateModVolPipeline(ModVolMode mode, int cullMode, bool n
+ 	  renderPass                                  // renderPass
+ 	);
+ 
+-	modVolPipelines[hash(mode, cullMode, naomi2)] =
++	modVolPipelines[hash(mode, cullMode, naomi2, vertexDepth)] =
+ 			GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
+ 					graphicsPipelineCreateInfo).value;
+ }
+diff --git a/core/rend/vulkan/pipeline.h b/core/rend/vulkan/pipeline.h
+index 4f9ef6fb..df5720a8 100644
+--- a/core/rend/vulkan/pipeline.h
++++ b/core/rend/vulkan/pipeline.h
+@@ -272,13 +272,13 @@ public:
+ 		return *pipelines[pipehash];
+ 	}
+ 
+-	vk::Pipeline GetModifierVolumePipeline(ModVolMode mode, int cullMode, bool naomi2)
++	vk::Pipeline GetModifierVolumePipeline(ModVolMode mode, int cullMode, bool naomi2, bool vertexDepth = false)
+ 	{
+-		u32 pipehash = hash(mode, cullMode, naomi2);
++		u32 pipehash = hash(mode, cullMode, naomi2, vertexDepth);
+ 		const auto &pipeline = modVolPipelines.find(pipehash);
+ 		if (pipeline != modVolPipelines.end())
+ 			return pipeline->second.get();
+-		CreateModVolPipeline(mode, cullMode, naomi2);
++		CreateModVolPipeline(mode, cullMode, naomi2, vertexDepth);
+ 
+ 		return *modVolPipelines[pipehash];
+ 	}
+@@ -306,7 +306,7 @@ public:
+ 	vk::RenderPass GetRenderPass() const { return renderPass; }
+ 
+ private:
+-	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2);
++	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2, bool vertexDepth);
+ 	void CreateDepthPassPipeline(int cullMode, bool naomi2);
+ 
+ 	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering) const
+@@ -326,9 +326,9 @@ private:
+ 
+ 		return hash;
+ 	}
+-	u32 hash(ModVolMode mode, int cullMode, bool naomi2) const
++	u32 hash(ModVolMode mode, int cullMode, bool naomi2, bool vertexDepth) const
+ 	{
+-		return ((int)mode << 2) | cullMode | ((int)naomi2 << 5) | ((int)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 6);
++		return ((int)mode << 2) | cullMode | ((int)naomi2 << 5) | ((int)vertexDepth << 7) | ((int)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 6);
+ 	}
+ 	u32 hash(int cullMode, bool naomi2) const
+ 	{
+diff --git a/core/rend/vulkan/shaders.cpp b/core/rend/vulkan/shaders.cpp
+index 9321d084..bc038b40 100644
+--- a/core/rend/vulkan/shaders.cpp
++++ b/core/rend/vulkan/shaders.cpp
+@@ -21,6 +21,7 @@
+ #include "vulkan.h"
+ #include "shaders.h"
+ #include "compiler.h"
++#include "vulkan_context.h"
+ #include "utils.h"
+ 
+ static const char VertexShaderSource[] = R"(
+@@ -56,7 +57,11 @@ void main()
+ #if DIV_POS_Z != 1
+ 	vtx_uv.xy *= vpos.z;
+ 	vpos.w = 1.0;
++#if VERTEX_DEPTH == 1
++	vpos.z = clamp(vpos.z * DEPTH_SCALE, 0.0, 1.0);
++#else
+ 	vpos.z = 0.0;
++#endif
+ #endif
+ 	gl_Position = vpos;
+ }
+@@ -285,12 +290,14 @@ void main()
+ 
+ 	//color.rgb = vec3(gl_FragCoord.w * uniformBuffer.sp_FOG_DENSITY / 128.0);
+ 
++#if VERTEX_DEPTH != 1
+ #if DIV_POS_Z == 1
+ 	highp float w = 100000.0 / vtx_uv.z;
+ #else
+ 	highp float w = 100000.0 * vtx_uv.z;
+ #endif
+ 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
++#endif
+ 
+ #if DITHERING == 1
+ 	float ditherTable[16] = float[](
+@@ -326,7 +333,11 @@ void main()
+ #else
+ 	depth = vpos.z;
+ 	vpos.w = 1.0;
++#if VERTEX_DEPTH == 1
++	vpos.z *= DEPTH_SCALE;
++#else
+ 	vpos.z = 0.0;
++#endif
+ #endif
+ 	gl_Position = vpos;
+ }
+@@ -343,12 +354,19 @@ layout (push_constant) uniform pushBlock
+ 
+ void main()
+ {
++#if WRITE_DEPTH == 1
++#if VERTEX_DEPTH == 1
++	// Used when a vertex is out of range: clamp each pixel instead
++	gl_FragDepth = clamp(depth * DEPTH_SCALE, 0.0, 1.0);
++#else
+ #if DIV_POS_Z == 1
+ 	highp float w = 100000.0 / depth;
+ #else
+ 	highp float w = 100000.0 * depth;
+ #endif
+ 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
++#endif
++#endif
+ 	FragColor = vec4(0.0, 0.0, 0.0, pushConstants.sp_ShaderColor);
+ }
+ )";
+@@ -649,7 +667,11 @@ void wDivide(inout vec4 vpos)
+ #endif
+ 	vtx_uv = vec3(vtx_uv.xy * vpos.z, vpos.z);
+ 	vpos.w = 1.0;
++#if VERTEX_DEPTH == 1
++	vpos.z = clamp(vpos.z * DEPTH_SCALE, 0.0, 1.0);
++#else
+ 	vpos.z = 0.0;
++#endif
+ }
+ 
+ void main()
+@@ -722,9 +744,23 @@ void main()
+ }
+ )";
+ 
++bool ShaderManager::useVertexDepth(bool divPosZ)
++{
++	return !divPosZ && VulkanContext::Instance()->GetDepthFormat() == vk::Format::eD32SfloatS8Uint;
++}
++
++static const char DEPTH_SCALE[] = "3.814697265625e-06";	// 1 / MAX_VERTEX_DEPTH
++
++static void addDepthConstants(VulkanSource& src, bool divPosZ)
++{
++	src.addConstant("VERTEX_DEPTH", (int)ShaderManager::useVertexDepth(divPosZ))
++		.addConstant("DEPTH_SCALE", DEPTH_SCALE);
++}
++
+ vk::UniqueShaderModule ShaderManager::compileShader(const VertexShaderParams& params)
+ {
+ 	VulkanSource src;
++	addDepthConstants(src, !params.naomi2 && params.divPosZ);
+ 	if (!params.naomi2)
+ 	{
+ 		src.addConstant("pp_Gouraud", (int)params.gouraud)
+@@ -746,6 +782,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const VertexShaderParams& pa
+ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams& params)
+ {
+ 	VulkanSource src;
++	addDepthConstants(src, params.divPosZ);
+ 	src.addConstant("cp_AlphaTest", (int)params.alphaTest)
+ 		.addConstant("pp_ClipInside", (int)params.insideClipTest)
+ 		.addConstant("pp_UseAlpha", (int)params.useAlpha)
+@@ -772,14 +809,19 @@ vk::UniqueShaderModule ShaderManager::compileShader(const ModVolShaderParams& pa
+ {
+ 	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eVertex,
+ 			VulkanSource().addConstant("DIV_POS_Z", (int)params.divPosZ)
++				.addConstant("VERTEX_DEPTH", (int)params.vertexDepth)
++				.addConstant("DEPTH_SCALE", DEPTH_SCALE)
+ 				.addSource(params.naomi2 ? N2ModVolVertexShaderSource : ModVolVertexShaderSource).generate());
+ }
+ 
+-vk::UniqueShaderModule ShaderManager::compileModVolFragmentShader(bool divPosZ)
++vk::UniqueShaderModule ShaderManager::compileModVolFragmentShader(bool divPosZ, bool writeDepth)
+ {
+-	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment,
+-			VulkanSource().addConstant("DIV_POS_Z", (int)divPosZ)
+-				.addSource(ModVolFragmentShaderSource).generate());
++	VulkanSource src;
++	addDepthConstants(src, divPosZ);
++	src.addConstant("DIV_POS_Z", (int)divPosZ)
++		.addConstant("WRITE_DEPTH", (int)writeDepth)
++		.addSource(ModVolFragmentShaderSource);
++	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment, src.generate());
+ }
+ 
+ vk::UniqueShaderModule ShaderManager::compileQuadVertexShader(bool rotate)
+diff --git a/core/rend/vulkan/shaders.h b/core/rend/vulkan/shaders.h
+index f938265c..da8de727 100644
+--- a/core/rend/vulkan/shaders.h
++++ b/core/rend/vulkan/shaders.h
+@@ -67,8 +67,9 @@ struct ModVolShaderParams
+ {
+ 	bool naomi2;
+ 	bool divPosZ;
++	bool vertexDepth = false;
+ 
+-	u32 hash() { return (u32)naomi2 | ((u32)divPosZ << 1); }
++	u32 hash() { return (u32)naomi2 | ((u32)divPosZ << 1) | ((u32)vertexDepth << 2); }
+ };
+ 
+ // std140 alignment required
+@@ -106,15 +107,20 @@ struct N2VertexShaderUniforms
+ class ShaderManager
+ {
+ public:
++	// Interpolated depth can be used directly when the depth buffer is floating point: scaling 1/z by a power of two loses
++	// no precision. Otherwise the fragment shader stores its logarithm, which prevents early depth tests.
++	static bool useVertexDepth(bool divPosZ);
++	static constexpr float MAX_VERTEX_DEPTH = 262144.f;
++
+ 	vk::ShaderModule GetVertexShader(const VertexShaderParams& params) { return getShader(vertexShaders, params); }
+ 	vk::ShaderModule GetFragmentShader(const FragmentShaderParams& params) { return getShader(fragmentShaders, params); }
+ 	vk::ShaderModule GetModVolVertexShader(const ModVolShaderParams& params) { return getShader(modVolVertexShaders, params); }
+ 
+-	vk::ShaderModule GetModVolShader(bool divPosZ)
++	vk::ShaderModule GetModVolShader(bool divPosZ, bool writeDepth = true)
+ 	{
+-		auto& modVolShader = modVolShaders[divPosZ];
++		auto& modVolShader = modVolShaders[writeDepth ? (int)divPosZ : 2];
+ 		if (!modVolShader)
+-			modVolShader = compileModVolFragmentShader(divPosZ);
++			modVolShader = compileModVolFragmentShader(divPosZ, writeDepth);
+ 		return *modVolShader;
+ 	}
+ 	vk::ShaderModule GetQuadVertexShader(bool rotate = false)
+@@ -155,6 +161,7 @@ public:
+ 		modVolVertexShaders.clear();
+ 		modVolShaders[0].reset();
+ 		modVolShaders[1].reset();
++		modVolShaders[2].reset();
+ 		quadVertexShader.reset();
+ 		quadRotateVertexShader.reset();
+ 		quadFragmentShader.reset();
+@@ -175,14 +182,14 @@ private:
+ 	vk::UniqueShaderModule compileShader(const VertexShaderParams& params);
+ 	vk::UniqueShaderModule compileShader(const FragmentShaderParams& params);
+ 	vk::UniqueShaderModule compileShader(const ModVolShaderParams& params);
+-	vk::UniqueShaderModule compileModVolFragmentShader(bool divPosZ);
++	vk::UniqueShaderModule compileModVolFragmentShader(bool divPosZ, bool writeDepth);
+ 	vk::UniqueShaderModule compileQuadVertexShader(bool rotate);
+ 	vk::UniqueShaderModule compileQuadFragmentShader(bool ignoreTexAlpha);
+ 
+ 	std::map<u32, vk::UniqueShaderModule> vertexShaders;
+ 	std::map<u32, vk::UniqueShaderModule> fragmentShaders;
+ 	std::map<u32, vk::UniqueShaderModule> modVolVertexShaders;
+-	vk::UniqueShaderModule modVolShaders[2];
++	vk::UniqueShaderModule modVolShaders[3];
+ 	vk::UniqueShaderModule quadVertexShader;
+ 	vk::UniqueShaderModule quadRotateVertexShader;
+ 	vk::UniqueShaderModule quadFragmentShader;

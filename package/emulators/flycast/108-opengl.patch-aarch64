@@ -1,0 +1,409 @@
+From: jokubasver
+Subject: [PATCH] OpenGL: swap on a second thread, glDrawRangeElements
+
+patch/flycast-v2.7-opengl.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/rend/gles/gldraw.cpp b/core/rend/gles/gldraw.cpp
+index 76bb580..8ae923d 100644
+--- a/core/rend/gles/gldraw.cpp
++++ b/core/rend/gles/gldraw.cpp
+@@ -282,6 +282,29 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
+ 		setN2Uniforms(gp, CurrentShader, *gl.rendContext);
+ }
+ 
++static void drawIndexed(GLenum mode, u32 first, u32 count)
++{
++	const GLvoid *offset = (const GLvoid *)(gl.get_index_size() * first);
++#ifndef GLES2
++	if (gl.gl_major >= 3)
++	{
++		// The Mali driver looks for the range by itself if it isn't given, which takes more time than drawing
++		const u32 *idx = &gl.rendContext->idx[first];
++		u32 start = ~0u;
++		u32 end = 0;
++		for (u32 i = 0; i < count; i++)
++		{
++			start = std::min(start, idx[i]);
++			end = std::max(end, idx[i] + 1);	// 0 for primitive restarts
++		}
++		if (end != 0)
++			glDrawRangeElements(mode, start, end - 1, count, gl.index_type, offset);
++	}
++	else
++#endif
++		glDrawElements(mode, count, gl.index_type, offset);
++}
++
+ template <u32 Type, bool SortingEnabled>
+ void DrawList(const std::vector<PolyParam>& gply, int first, int count)
+ {
+@@ -302,8 +325,7 @@ void DrawList(const std::vector<PolyParam>& gply, int first, int count)
+ 			// depthFunc = never
+ 			continue;
+ 		SetGPState<Type,SortingEnabled>(params);
+-		glDrawElements(GL_TRIANGLE_STRIP, params->count, gl.index_type,
+-				(GLvoid*)(gl.get_index_size() * params->first)); glCheck();
++		drawIndexed(GL_TRIANGLE_STRIP, params->first, params->count); glCheck();
+ 	}
+ }
+ 
+@@ -320,8 +342,7 @@ static void drawSorted(int first, int count, bool multipass)
+ 	{
+ 		const PolyParam* params = &gl.rendContext->global_param_tr[gl.rendContext->sortedTriangles[p].polyIndex];
+ 		SetGPState<ListType_Translucent,true>(params);
+-		glDrawElements(GL_TRIANGLES, gl.rendContext->sortedTriangles[p].count, gl.index_type,
+-				(GLvoid*)(gl.get_index_size() * gl.rendContext->sortedTriangles[p].first));
++		drawIndexed(GL_TRIANGLES, gl.rendContext->sortedTriangles[p].first, gl.rendContext->sortedTriangles[p].count);
+ 	}
+ 
+ 	if (multipass && config::TranslucentPolygonDepthMask)
+diff --git a/core/rend/gles/opengl_driver.cpp b/core/rend/gles/opengl_driver.cpp
+index 9c665f4..bf67c18 100644
+--- a/core/rend/gles/opengl_driver.cpp
++++ b/core/rend/gles/opengl_driver.cpp
+@@ -56,7 +56,7 @@ void OpenGLDriver::renderDrawData(ImDrawData* drawData, bool gui_open)
+ 	if (gui_open)
+ 	{
+ #ifndef TARGET_IPHONE
+-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
++		glBindFramebuffer(GL_FRAMEBUFFER, GLGraphicsContext::Instance()->getDefaultFramebuffer());
+ #endif
+ 		glcache.Disable(GL_SCISSOR_TEST);
+ 		glcache.ClearColor(0, 0, 0, 0);
+diff --git a/core/wsi/CMakeLists.txt b/core/wsi/CMakeLists.txt
+index 7aa00a0..42b868a 100644
+--- a/core/wsi/CMakeLists.txt
++++ b/core/wsi/CMakeLists.txt
+@@ -11,6 +11,8 @@ if(USE_OPENGL)
+             egl.h
+             gl_context.cpp
+             gl_context.h
++            gl_presenter.cpp
++            gl_presenter.h
+             osx.cpp
+             osx.h
+             sdl.cpp
+diff --git a/core/wsi/gl_context.h b/core/wsi/gl_context.h
+index 0d3940c..5774b90 100644
+--- a/core/wsi/gl_context.h
++++ b/core/wsi/gl_context.h
+@@ -66,6 +66,9 @@ class GLGraphicsContext : public GraphicsContext
+ {
+ public:
+ 	virtual void swap() = 0;
++	virtual GLuint getDefaultFramebuffer() const {
++		return 0;
++	}
+ 	int getMajorVersion() const {
+ 		return majorVersion;
+ 	}
+diff --git a/core/wsi/gl_presenter.cpp b/core/wsi/gl_presenter.cpp
+new file mode 100644
+index 0000000..da2690f
+--- /dev/null
++++ b/core/wsi/gl_presenter.cpp
+@@ -0,0 +1,169 @@
++#if defined(USE_SDL) && defined(USE_OPENGL)
++#include "gl_presenter.h"
++#include "oslib/oslib.h"
++
++#include <chrono>
++
++bool GLPresenter::init(SDL_Window *window, SDL_GLContext context, int swapInterval)
++{
++	if (!SDL_GL_ExtensionSupported("GL_OES_surfaceless_context"))
++		return false;
++	GLint majorVersion = 0;
++	glGetIntegerv(GL_MAJOR_VERSION, &majorVersion);
++	if (majorVersion < 3)
++		return false;
++	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
++	presentContext = SDL_GL_CreateContext(window);
++	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
++	if (presentContext == nullptr || SDL_GL_MakeCurrent(nullptr, context) != 0)
++	{
++		WARN_LOG(RENDERER, "GL presenter not available: %s", SDL_GetError());
++		SDL_GL_MakeCurrent(window, context);
++		if (presentContext != nullptr)
++			SDL_GL_DeleteContext(presentContext);
++		presentContext = nullptr;
++		return false;
++	}
++	this->window = window;
++	this->context = context;
++	this->swapInterval = swapInterval;
++	swapIntervalChanged = true;
++	int width, height;
++	SDL_GL_GetDrawableSize(window, &width, &height);
++	for (Frame& frame : frames)
++		allocate(frame, width, height);
++	current = 0;
++	glBindFramebuffer(GL_FRAMEBUFFER, frames[current].framebuffer);
++	thread = std::thread(&GLPresenter::run, this);
++
++	return true;
++}
++
++void GLPresenter::term()
++{
++	if (!isActive())
++		return;
++	{
++		std::lock_guard<std::mutex> lock(mutex);
++		stopping = true;
++	}
++	condition.notify_all();
++	thread.join();
++	stopping = false;
++	queued = -1;
++	glBindFramebuffer(GL_FRAMEBUFFER, 0);
++	for (Frame& frame : frames)
++	{
++		glDeleteFramebuffers(1, &frame.framebuffer);
++		glDeleteTextures(1, &frame.texture);
++		if (frame.fence != nullptr)
++			glDeleteSync(frame.fence);
++		frame = {};
++	}
++	SDL_GL_MakeCurrent(window, context);
++	SDL_GL_DeleteContext(presentContext);
++	presentContext = nullptr;
++}
++
++void GLPresenter::allocate(Frame& frame, int width, int height)
++{
++	if (frame.width == width && frame.height == height)
++		return;
++	if (frame.framebuffer != 0)
++	{
++		glDeleteFramebuffers(1, &frame.framebuffer);
++		glDeleteTextures(1, &frame.texture);
++	}
++	GLint boundTexture;
++	glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
++	glGenTextures(1, &frame.texture);
++	glBindTexture(GL_TEXTURE_2D, frame.texture);
++	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
++	glBindTexture(GL_TEXTURE_2D, boundTexture);
++	glGenFramebuffers(1, &frame.framebuffer);
++	glBindFramebuffer(GL_FRAMEBUFFER, frame.framebuffer);
++	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, frame.texture, 0);
++	frame.width = width;
++	frame.height = height;
++}
++
++void GLPresenter::present(int width, int height, bool canDrop)
++{
++	Frame& frame = frames[current];
++	frame.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++	// Start the GPU. glFlush isn't enough with the Mali driver.
++	glClientWaitSync(frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
++	{
++		std::unique_lock<std::mutex> lock(mutex);
++		while (queued != -1)
++		{
++			if (canDrop)
++			{
++				// Don't get ahead of the GPU by more than one frame
++				GLint status = GL_UNSIGNALED;
++				glGetSynciv(frames[queued].fence, GL_SYNC_STATUS, 1, nullptr, &status);
++				if (status == GL_SIGNALED)
++				{
++					glDeleteSync(frames[queued].fence);
++					frames[queued].fence = nullptr;
++					break;
++				}
++			}
++			condition.wait_for(lock, std::chrono::milliseconds(1));
++		}
++		queued = current;
++		for (current = 0; current == queued || current == displayed; current++)
++			;
++	}
++	condition.notify_all();
++	allocate(frames[current], width, height);
++	glBindFramebuffer(GL_FRAMEBUFFER, frames[current].framebuffer);
++}
++
++void GLPresenter::setSwapInterval(int interval)
++{
++	std::lock_guard<std::mutex> lock(mutex);
++	swapInterval = interval;
++	swapIntervalChanged = true;
++}
++
++void GLPresenter::run()
++{
++	ThreadName _("Flycast-present");
++	SDL_GL_MakeCurrent(window, presentContext);
++	GLuint framebuffer;
++	glGenFramebuffers(1, &framebuffer);
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
++
++	std::unique_lock<std::mutex> lock(mutex);
++	while (true)
++	{
++		condition.wait(lock, [this] { return queued != -1 || stopping; });
++		if (stopping)
++			break;
++		displayed = queued;
++		queued = -1;
++		if (swapIntervalChanged)
++		{
++			swapIntervalChanged = false;
++			SDL_GL_SetSwapInterval(swapInterval);
++		}
++		Frame& frame = frames[displayed];
++		lock.unlock();
++		condition.notify_all();
++
++		glWaitSync(frame.fence, 0, GL_TIMEOUT_IGNORED);
++		glDeleteSync(frame.fence);
++		frame.fence = nullptr;
++		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, frame.texture, 0);
++		glBlitFramebuffer(0, 0, frame.width, frame.height, 0, 0, frame.width, frame.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++		SDL_GL_SwapWindow(window);
++
++		lock.lock();
++		displayed = -1;
++	}
++	lock.unlock();
++	glDeleteFramebuffers(1, &framebuffer);
++	SDL_GL_MakeCurrent(window, nullptr);
++}
++#endif
+diff --git a/core/wsi/gl_presenter.h b/core/wsi/gl_presenter.h
+new file mode 100644
+index 0000000..da5ca13
+--- /dev/null
++++ b/core/wsi/gl_presenter.h
+@@ -0,0 +1,54 @@
++#pragma once
++#include "gl_context.h"
++
++#include <SDL.h>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++
++// The Mali driver blocks in eglSwapBuffers until the GPU has completed the frame, so the CPU and the GPU never work at the
++// same time. This draws the frames into textures and lets another thread copy them to the window and swap.
++class GLPresenter
++{
++public:
++	~GLPresenter() { term(); }
++	// Both must be called with the GL context of the renderer current
++	bool init(SDL_Window *window, SDL_GLContext context, int swapInterval);
++	void term();
++
++	bool isActive() const { return thread.joinable(); }
++	// Framebuffer to use in place of the default one
++	GLuint getFramebuffer() const { return frames[current].framebuffer; }
++	// Queue the current frame and bind the framebuffer of the next one. A queued frame that is complete but not displayed yet
++	// is replaced if canDrop is true.
++	void present(int width, int height, bool canDrop);
++	void setSwapInterval(int interval);
++
++private:
++	struct Frame
++	{
++		GLuint texture = 0;
++		GLuint framebuffer = 0;
++		GLsync fence = nullptr;
++		int width = 0;
++		int height = 0;
++	};
++
++	void allocate(Frame& frame, int width, int height);
++	void run();
++
++	SDL_Window *window = nullptr;
++	SDL_GLContext context = nullptr;
++	SDL_GLContext presentContext = nullptr;
++	Frame frames[3];	// one being displayed, one queued and one being drawn
++	int current = 0;
++
++	std::thread thread;
++	std::mutex mutex;
++	std::condition_variable condition;
++	int queued = -1;
++	int displayed = -1;
++	int swapInterval = 0;
++	bool swapIntervalChanged = false;
++	bool stopping = false;
++};
+diff --git a/core/wsi/sdl.cpp b/core/wsi/sdl.cpp
+index c99ef7a..3923306 100644
+--- a/core/wsi/sdl.cpp
++++ b/core/wsi/sdl.cpp
+@@ -111,6 +111,7 @@ bool SDLGLGraphicsContext::init()
+ 	}
+ #endif
+ 	postInit();
++	presenter.init(sdlWindow, glcontext, swapInterval);
+ 	
+ 	return true;
+ }
+@@ -119,10 +120,14 @@ void SDLGLGraphicsContext::swap()
+ {
+ 	do_swap_automation();
+ 	changeGLSwapInterval();
+-	SDL_GL_SwapWindow((SDL_Window *)window);
++	if (!presenter.isActive())
++		SDL_GL_SwapWindow((SDL_Window *)window);
+ 
+ 	// Check if drawable has been resized
+ 	SDL_GL_GetDrawableSize((SDL_Window *)window, &settings.display.width, &settings.display.height);
++	if (presenter.isActive())
++		// Without waiting for the display if possible, except in the menu where nothing else limits the frame rate
++		presenter.present(settings.display.width, settings.display.height, !gui_is_open());
+ #ifdef __SWITCH__
+ 	float newScaling = settings.display.height == 720 ? 1.5f : 1.4f;
+ 	if (newScaling != settings.display.uiScale)
+@@ -149,13 +154,17 @@ void SDLGLGraphicsContext::changeGLSwapInterval()
+ 			swapInterval = gameSwapInterval;
+ 		INFO_LOG(RENDERER, "Swap interval changed to %d", swapInterval);
+ 	}
+-	SDL_GL_SetSwapInterval(swapInterval);
++	if (presenter.isActive())
++		presenter.setSwapInterval(swapInterval);
++	else
++		SDL_GL_SetSwapInterval(swapInterval);
+ }
+ 
+ 
+ void SDLGLGraphicsContext::term()
+ {
+ 	preTerm();
++	presenter.term();
+ 	if (glcontext != nullptr)
+ 	{
+ 		SDL_GL_DeleteContext(glcontext);
+diff --git a/core/wsi/sdl.h b/core/wsi/sdl.h
+index 202aa65..639308f 100644
+--- a/core/wsi/sdl.h
++++ b/core/wsi/sdl.h
+@@ -20,6 +20,7 @@
+ */
+ #pragma once
+ #include "gl_context.h"
++#include "gl_presenter.h"
+ 
+ #include <SDL.h>
+ 
+@@ -28,6 +29,9 @@ class SDLGLGraphicsContext : public GLGraphicsContext
+ public:
+ 	~SDLGLGraphicsContext();
+ 	void swap() override;
++	GLuint getDefaultFramebuffer() const override {
++		return presenter.isActive() ? presenter.getFramebuffer() : 0;
++	}
+ 	static void Create(void *window, void *display);
+ 
+ private:
+@@ -38,4 +42,5 @@ private:
+ 
+ 	SDL_GLContext glcontext = nullptr;
+ 	bool swapOnVSync = false;
++	GLPresenter presenter;
+ };

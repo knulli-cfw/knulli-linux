@@ -1,0 +1,139 @@
+From: jokubasver
+Subject: [PATCH] direct access to the SH4 on-chip RAM
+
+patch/flycast-v2.7-onchip-ram.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/hw/sh4/sh4_mmr.cpp b/core/hw/sh4/sh4_mmr.cpp
+index 69c7b00..f5445ad 100644
+--- a/core/hw/sh4/sh4_mmr.cpp
++++ b/core/hw/sh4/sh4_mmr.cpp
+@@ -557,6 +557,10 @@ void DYNACALL WriteMem_p4mmr(u32 addr, T data)
+ //On Chip Ram
+ //***********
+ 
++u8 *sh4_getOnChipRam() {
++	return OnChipRAM.data();
++}
++
+ inline static u32 onChipRamOffset(u32 addr) {
+ 	return ((addr >> (CCN_CCR.OIX == 1 ? 13 : 1)) & 0x1000) | (addr & 0xfff);
+ }
+diff --git a/core/hw/sh4/sh4_mmr.h b/core/hw/sh4/sh4_mmr.h
+index 6b6e554..dc3ccc2 100644
+--- a/core/hw/sh4/sh4_mmr.h
++++ b/core/hw/sh4/sh4_mmr.h
+@@ -11,6 +11,7 @@ void map_p4();
+ 
+ void sh4_mmr_init();
+ void sh4_mmr_reset(bool hard);
++u8 *sh4_getOnChipRam();
+ void sh4_mmr_term();
+ 
+ namespace sh4
+diff --git a/core/rec-ARM64/rec_arm64.cpp b/core/rec-ARM64/rec_arm64.cpp
+index fd9eeb8..25441ff 100644
+--- a/core/rec-ARM64/rec_arm64.cpp
++++ b/core/rec-ARM64/rec_arm64.cpp
+@@ -2470,6 +2470,7 @@ public:
+ 	static u32 *decodeMmuAccess(u32 *code, DirectAccess& access)
+ 	{
+ 		const u32 insn = *code;
++		access.insn = insn;
+ 		if ((insn & 0xffbf83e0) == 0x2d000000)
+ 		{
+ 			// ldp/stp s, s, [x0]
+@@ -2498,6 +2499,7 @@ public:
+ 	static u32 *decodeDirectAccess(u32 *code, DirectAccess& access)
+ 	{
+ 		const u32 insn = *code;
++		access.insn = insn;
+ 		u32 *start;
+ 		if ((insn & 0xffbf83e0) == 0x2d000020)
+ 		{
+@@ -2528,8 +2530,45 @@ public:
+ 		return start;
+ 	}
+ 
++	// Access to the on-chip RAM (7C000000-7FFFFFFF), same as ReadMem_area7_OCR() and WriteMem_area7_OCR().
++	// The boot program of the games uses it a lot. x1 and x3 to x5 aren't used here and by GenSlowAccess() before.
++	void GenOnChipRamAccess(const DirectAccess& access, const WRegister& addr, const void *returnAddress)
++	{
++		Label slow;
++		// Ordered to avoid waiting for the results
++		Ldr(x3, reinterpret_cast<uintptr_t>(&CCN_CCR));
++		Lsr(w5, addr, 26);
++		Lsr(w1, addr, 1);
++		Ldr(x4, reinterpret_cast<uintptr_t>(sh4_getOnChipRam()));
++		And(w1, w1, 0x1000);
++		Ldr(w3, MemOperand(x3));
++		Bfxil(w1, addr, 0, 12);
++		Cmp(w5, 0x7C000000 >> 26);
++		// Must be enabled (ORA), and indexed by bit 13 of the address (no OIX)
++		And(w3, w3, 0xA0);
++		Ccmp(w3, 0x20, NoFlag, eq);
++		B(&slow, ne);
++		if (access.fpu && access.size == 8)
++		{
++			const VRegister data0(access.data[0], 32);
++			const VRegister data1(access.data[1], 32);
++			Add(x1, x4, x1);
++			if (access.read)
++				Ldp(data0, data1, MemOperand(x1));
++			else
++				Stp(data0, data1, MemOperand(x1));
++		}
++		else
++		{
++			// Same instruction with another address: ldr/str reg, [x4, x1]
++			dc32((access.insn & 0xffc0001f) | 0x00216880);
++		}
++		GenBranch((DynaCode *)returnAddress);
++		Bind(&slow);
++	}
++
+ 	// Out of line handler for an access that isn't a plain memory one
+-	void GenSlowAccess(const DirectAccess& access, bool storeQueue, const void *returnAddress)
++	void GenSlowAccess(const DirectAccess& access, bool storeQueue, bool onChipRam, const void *returnAddress)
+ 	{
+ 		if (access.addr == 1)
+ 			// w1 is used below
+@@ -2539,6 +2578,8 @@ public:
+ 		const VRegister data0(access.data[0], 32);
+ 		const VRegister data1(access.data[1], 32);
+ 
++		if (onChipRam)
++			GenOnChipRamAccess(access, addr, returnAddress);
+ 		if (access.read)
+ 		{
+ 			Mov(w0, addr);
+@@ -3356,16 +3397,17 @@ public:
+ 	// Replaces a memory access that has faulted by a jump to a new handler
+ 	void replaceAccess(host_context_t &context, u32 *start, u32 *code_ptr, const Arm64Assembler::DirectAccess& access, void *faultAddress)
+ 	{
+-		// The store queues share their 29-bit address with area 0
+-		replaceAccess(context, start, code_ptr, access, (uintptr_t)((u8 *)faultAddress - addrspace::ram_base) < 64_MB);
++		// The store queues share their 29-bit address with area 0, and the on-chip RAM with area 7
++		const uintptr_t addr = (u8 *)faultAddress - addrspace::ram_base;
++		replaceAccess(context, start, code_ptr, access, addr < 64_MB, addr >= 0x1C000000 && addr < 0x20000000);
+ 	}
+ 
+-	void replaceAccess(host_context_t &context, u32 *start, u32 *code_ptr, const Arm64Assembler::DirectAccess& access, bool storeQueue)
++	void replaceAccess(host_context_t &context, u32 *start, u32 *code_ptr, const Arm64Assembler::DirectAccess& access, bool storeQueue, bool onChipRam)
+ 	{
+ 		jitWriteProtect(*codeBuffer, false);
+ 		void *handler = codeBuffer->getCold();
+ 		Arm64Assembler assembler(*sh4ctx, *codeBuffer, handler);
+-		assembler.GenSlowAccess(access, storeQueue, code_ptr + 1);
++		assembler.GenSlowAccess(access, storeQueue, onChipRam, code_ptr + 1);
+ 		assembler.Finalize(true);
+ 		codeBuffer->advanceCold(assembler.GetBuffer()->GetSizeInBytes());
+ 
+@@ -3505,7 +3547,7 @@ public:
+ 			if (Arm64Assembler::decodeSpaceAccess(code_ptr, access))
+ 			{
+ 				const u32 addr = (u8 *)faultAddress - mmuspace::directBase;
+-				replaceAccess(context, code_ptr, code_ptr, access, (addr >> 26) == 0x38);
++				replaceAccess(context, code_ptr, code_ptr, access, (addr >> 26) == 0x38, (addr >> 26) == 0x1f);
+ 				return true;
+ 			}
+ 		}

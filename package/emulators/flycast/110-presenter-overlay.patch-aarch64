@@ -1,0 +1,17 @@
+Subject: [PATCH] OpenGL: keep the picture when an overlay draws in the swap
+
+knulli-overlay unbinds the presenter thread's read framebuffer.
+---
+--- a/core/wsi/gl_presenter.cpp	2026-12-31 01:06:07.824459856 +0000
++++ b/core/wsi/gl_presenter.cpp	2026-12-31 01:06:07.839459856 +0000
+@@ -155,6 +155,10 @@
+ 		glWaitSync(frame.fence, 0, GL_TIMEOUT_IGNORED);
+ 		glDeleteSync(frame.fence);
+ 		frame.fence = nullptr;
++		// an overlay hooked into the swap may have changed these
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
++		glDisable(GL_SCISSOR_TEST);
+ 		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, frame.texture, 0);
+ 		glBlitFramebuffer(0, 0, frame.width, frame.height, 0, 0, frame.width, frame.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+ 		SDL_GL_SwapWindow(window);

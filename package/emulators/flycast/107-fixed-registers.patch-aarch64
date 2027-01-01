@@ -1,0 +1,763 @@
+From: jokubasver
+Subject: [PATCH] keep the most used SH4 registers in CPU registers
+
+patch/flycast-v2.7-fixed-registers.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/hw/sh4/dyna/ssa_regalloc.h b/core/hw/sh4/dyna/ssa_regalloc.h
+index 7d67f3e5..1313bf55 100644
+--- a/core/hw/sh4/dyna/ssa_regalloc.h
++++ b/core/hw/sh4/dyna/ssa_regalloc.h
+@@ -52,6 +52,12 @@ public:
+ 			host_fregs.push_back(*regsf_avail++);
+ 	}
+ 
++	// Keep an integer register in the same host register in all blocks. The caller has to load and save it.
++	void SetFixedReg(Sh4RegType reg, nreg_t host)
++	{
++		fixed_regs[reg] = (int)host;
++	}
++
+ 	void OpBegin(shil_opcode* op, int opid)
+ 	{
+ 		opnum = opid;
+@@ -231,6 +237,8 @@ public:
+ 	// Host register that holds the current value of an SH4 register, or -1
+ 	int hostRegister(Sh4RegType reg)
+ 	{
++		if (IsFixed(reg))
++			return fixedReg(reg);
+ 		auto it = reg_alloced.find(reg);
+ 		return it == reg_alloced.end() ? -1 : (int)it->second.host_reg;
+ 	}
+@@ -282,8 +290,20 @@ private:
+ 		return reg >= reg_fr_0 && reg <= reg_xf_15;
+ 	}
+ 
++	int fixedReg(Sh4RegType reg) const
++	{
++		auto it = fixed_regs.find(reg);
++		return it == fixed_regs.end() ? -1 : it->second;
++	}
++
++	bool IsFixed(Sh4RegType reg) const {
++		return !fixed_regs.empty() && fixedReg(reg) != -1;
++	}
++
+ 	nreg_t mapg(Sh4RegType reg)
+ 	{
++		if (IsFixed(reg))
++			return (nreg_t)fixedReg(reg);
+ 		verify(reg_alloced.count(reg));
+ 		return (nreg_t)reg_alloced[reg].host_reg;
+ 	}
+@@ -305,7 +325,7 @@ private:
+ 	{
+ 		if (IsFloat(reg))
+ 			return false;
+-		return reg_alloced.find(reg) != reg_alloced.end();
++		return IsFixed(reg) || reg_alloced.find(reg) != reg_alloced.end();
+ 	}
+ 
+ 	bool IsAllocAny(Sh4RegType reg)
+@@ -374,6 +394,8 @@ private:
+ 		for (u32 i = 0; i < param.count(); i++)
+ 		{
+ 			Sh4RegType sh4reg = (Sh4RegType)(param._reg + i);
++			if (IsFixed(sh4reg))
++				continue;
+ 			auto it = reg_alloced.find(sh4reg);
+ 			if (it == reg_alloced.end())
+ 			{
+@@ -452,6 +474,8 @@ private:
+ 		for (u32 i = 0; i < param.count(); i++)
+ 		{
+ 			Sh4RegType sh4reg = (Sh4RegType)(param._reg + i);
++			if (IsFixed(sh4reg))
++				continue;
+ 			auto it = reg_alloced.find(sh4reg);
+ 			if (it == reg_alloced.end())
+ 			{
+@@ -665,6 +689,7 @@ private:
+ 	std::deque<nregf_t> host_fregs;
+ 	std::vector<Sh4RegType> pending_flushes;
+ 	std::map<Sh4RegType, reg_alloc> reg_alloced;
++	std::map<Sh4RegType, int> fixed_regs;
+ 	int opnum = 0;
+ 
+ 	bool final_opend = false;
+diff --git a/core/linux/context.cpp b/core/linux/context.cpp
+index 8cc2825c..37dbf47e 100644
+--- a/core/linux/context.cpp
++++ b/core/linux/context.cpp
+@@ -1,4 +1,5 @@
+ #include "oslib/host_context.h"
++#include <iterator>
+ 
+ #if defined(__ANDROID__)
+ 	#include <asm/sigcontext.h>
+@@ -63,24 +64,24 @@ static void context_segfault(host_context_t* hostctx, void* segfault_ctx)
+ #elif HOST_CPU == CPU_ARM64
+ 	#if defined(__APPLE__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(->__ss.__pc));
+-		bicopy<ToSegfault>(hostctx->x0, MCTX(->__ss.__x[0]));
+-		bicopy<ToSegfault>(hostctx->x12, MCTX(->__ss.__x[12]));
++		for (size_t i = 0; i < std::size(hostctx->x); i++)
++			bicopy<ToSegfault>(hostctx->x[i], MCTX(->__ss.__x[i]));
+ 	#elif defined(__FreeBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(.mc_gpregs.gp_elr));
+-		bicopy<ToSegfault>(hostctx->x0, MCTX(.mc_gpregs.gp_x[0]));
+-		bicopy<ToSegfault>(hostctx->x12, MCTX(.mc_gpregs.gp_x[12]));
++		for (size_t i = 0; i < std::size(hostctx->x); i++)
++			bicopy<ToSegfault>(hostctx->x[i], MCTX(.mc_gpregs.gp_x[i]));
+ 	#elif defined(__NetBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(.__gregs[_REG_ELR]));
+-		bicopy<ToSegfault>(hostctx->x0, MCTX(.__gregs[_REG_X0]));
+-		bicopy<ToSegfault>(hostctx->x12, MCTX(.__gregs[_REG_X0 + 12]));
++		for (size_t i = 0; i < std::size(hostctx->x); i++)
++			bicopy<ToSegfault>(hostctx->x[i], MCTX(.__gregs[_REG_X0 + i]));
+ 	#elif defined(__OpenBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(->sc_elr));
+-		bicopy<ToSegfault>(hostctx->x0, MCTX(->sc_x[0]));
+-		bicopy<ToSegfault>(hostctx->x12, MCTX(->sc_x[12]));
++		for (size_t i = 0; i < std::size(hostctx->x); i++)
++			bicopy<ToSegfault>(hostctx->x[i], MCTX(->sc_x[i]));
+  	#else
+  		bicopy<ToSegfault>(hostctx->pc, MCTX(.pc));
+- 		bicopy<ToSegfault>(hostctx->x0, MCTX(.regs[0]));
+- 		bicopy<ToSegfault>(hostctx->x12, MCTX(.regs[12]));
++		for (size_t i = 0; i < std::size(hostctx->x); i++)
++			bicopy<ToSegfault>(hostctx->x[i], MCTX(.regs[i]));
+  	#endif
+ #elif HOST_CPU == CPU_X86
+ 	#if defined(__FreeBSD__)
+diff --git a/core/oslib/host_context.h b/core/oslib/host_context.h
+index aac26702..45b7fa5d 100644
+--- a/core/oslib/host_context.h
++++ b/core/oslib/host_context.h
+@@ -19,7 +19,6 @@ struct host_context_t {
+ #elif HOST_CPU == CPU_ARM
+ 	u32 reg[15];
+ #elif HOST_CPU == CPU_ARM64
+-	u64 x0;
+-	u64 x12;
++	u64 x[22];	// x0 to x21
+ #endif
+ };
+diff --git a/core/rec-ARM64/arm64_regalloc.h b/core/rec-ARM64/arm64_regalloc.h
+index 4b74fbbd..65039406 100644
+--- a/core/rec-ARM64/arm64_regalloc.h
++++ b/core/rec-ARM64/arm64_regalloc.h
+@@ -33,6 +33,20 @@ enum eFReg {
+ };
+ 
+ static eReg alloc_regs[] = { W19, W20, W21, W22, W23, W24, W25, W26, (eReg)-1 };
++// Used with fixedRegs
++static eReg alloc_regs_fixed[] = { W22, W23, W24, W25, W26, (eReg)-1 };
++struct FixedReg {
++	Sh4RegType reg;
++	eReg host;
++};
++// These are lost when calling a function
++static constexpr FixedReg fixedCallerRegs[] = {
++		{ reg_r0, W8 }, { reg_r1, W10 }, { reg_r2, W11 }, { reg_r3, W13 }, { reg_r4, W14 }, { reg_r5, W15 }, { reg_r6, W18 },
++};
++// and these aren't
++static constexpr FixedReg fixedCalleeRegs[] = {
++		{ reg_sr_T, W19 }, { reg_r14, W20 }, { reg_r15, W21 },
++};
+ static eFReg alloc_fregs[] = { S8, S9, S10, S11, S12, S13, S14, S15, (eFReg)-1 };
+ 
+ class Arm64Assembler;
+@@ -41,9 +55,16 @@ struct Arm64RegAlloc : RegAlloc<eReg, eFReg, ALLOC_F64>
+ {
+ 	Arm64RegAlloc(Arm64Assembler *assembler) : assembler(assembler) {}
+ 
+-	void DoAlloc(RuntimeBlockInfo* block)
++	void DoAlloc(RuntimeBlockInfo* block, bool fixedRegs)
+ 	{
+-		RegAlloc::DoAlloc(block, alloc_regs, alloc_fregs);
++		if (fixedRegs)
++		{
++			for (const FixedReg& fixed : fixedCallerRegs)
++				SetFixedReg(fixed.reg, fixed.host);
++			for (const FixedReg& fixed : fixedCalleeRegs)
++				SetFixedReg(fixed.reg, fixed.host);
++		}
++		RegAlloc::DoAlloc(block, fixedRegs ? alloc_regs_fixed : alloc_regs, alloc_fregs);
+ 	}
+ 
+ 	void Preload(u32 reg, eReg nreg) override;
+diff --git a/core/rec-ARM64/rec_arm64.cpp b/core/rec-ARM64/rec_arm64.cpp
+index 3f8a2f88..fd9eeb81 100644
+--- a/core/rec-ARM64/rec_arm64.cpp
++++ b/core/rec-ARM64/rec_arm64.cpp
+@@ -72,6 +72,10 @@ static void (*handleException)();
+ 
+ struct DynaCode;
+ 
++// The most used SH4 registers stay in host registers (see arm64_regalloc.h). They are only saved to the context when
++// a function needs them. Set when the main loop is generated: the code of the cache depends on it.
++static bool fixedRegs;
++
+ static DynaCode *arm64_intc_sched;
+ static DynaCode *arm64_no_update;
+ static DynaCode *blockCheckFail;
+@@ -234,8 +238,8 @@ public:
+ 			else
+ 			{
+ 				Ldr(*ret_reg, sh4_context_mem_operand(op.rs1._reg));
+-				Ldr(w8, sh4_context_mem_operand(op.rs3._reg));
+-				Add(*ret_reg, *ret_reg, w8);
++				Ldr(w9, sh4_context_mem_operand(op.rs3._reg));
++				Add(*ret_reg, *ret_reg, w9);
+ 			}
+ 		}
+ 		else if (!op.rs3.is_null())
+@@ -273,7 +277,7 @@ public:
+ 		CheckBlock(force_checks, block);
+ 		
+ 		// run register allocator
+-		regalloc.DoAlloc(block);
++		regalloc.DoAlloc(block, fixedRegs);
+ 
+ 		// scheduler
+ 		Label expired;
+@@ -290,22 +294,22 @@ public:
+ 			case shop_ifb:	// Interpreter fallback
+ 				if (op.rs1._imm)	// if NeedPC()
+ 				{
+-					Mov(w10, op.rs2._imm);
+-					Str(w10, sh4_context_mem_operand(&sh4ctx.pc));
++					Mov(w9, op.rs2._imm);
++					Str(w9, sh4_context_mem_operand(&sh4ctx.pc));
+ 				}
+ 
+ 				Mov(x0, x28);
+ 				Mov(w1, op.rs3._imm);
+ 				if (!mmu_enabled())
+ 				{
+-					GenCallRuntime(OpDesc[op.rs3._imm]->oph);
++					GenCallRuntime(OpDesc[op.rs3._imm]->oph, true);
+ 				}
+ 				else
+ 				{
+ 					Mov(x2, reinterpret_cast<uintptr_t>(*OpDesc[op.rs3._imm]->oph));	// op handler
+ 					Mov(w3, block->vaddr + op.guest_offs - (op.delay_slot ? 1 : 0));	// pc
+ 
+-					GenCallRuntime(interpreter_fallback);
++					GenCallRuntime(interpreter_fallback, true);
+ 					GenLoadMmuBase();
+ 				}
+ 
+@@ -358,8 +362,8 @@ public:
+ 					if (!regalloc.IsAllocf(op.rd))
+ 					{
+ 						verify(!regalloc.IsAllocf(op.rs1));
+-						shil_param_to_host_reg(op.rs1, x15);
+-						host_reg_to_shil_param(op.rd, x15);
++						shil_param_to_host_reg(op.rs1, x9);
++						host_reg_to_shil_param(op.rd, x9);
+ 					}
+ 					else
+ 					{
+@@ -393,7 +397,7 @@ public:
+ 				break;
+ 
+ 			case shop_sync_sr:
+-				GenCallRuntime(UpdateSR);
++				GenCallRuntime(UpdateSR, true);
+ 				break;
+ 			case shop_sync_fpscr:
+ 				Mov(x0, x28);
+@@ -715,9 +719,9 @@ public:
+ 					{
+ 						reg2 = regalloc.MapRegister(op.rs2);
+ 					}
+-					Uxth(w10, regalloc.MapRegister(op.rs1));
+-					Uxth(w11, reg2);
+-					Mul(regalloc.MapRegister(op.rd), w10, w11);
++					Uxth(w3, regalloc.MapRegister(op.rs1));
++					Uxth(w4, reg2);
++					Mul(regalloc.MapRegister(op.rd), w3, w4);
+ 				}
+ 				break;
+ 			case shop_mul_s16:
+@@ -732,9 +736,9 @@ public:
+ 					{
+ 						reg2 = regalloc.MapRegister(op.rs2);
+ 					}
+-					Sxth(w10, regalloc.MapRegister(op.rs1));
+-					Sxth(w11, reg2);
+-					Mul(regalloc.MapRegister(op.rd), w10, w11);
++					Sxth(w3, regalloc.MapRegister(op.rs1));
++					Sxth(w4, reg2);
++					Mul(regalloc.MapRegister(op.rd), w3, w4);
+ 				}
+ 				break;
+ 			case shop_mul_i32:
+@@ -799,14 +803,14 @@ public:
+ 					if (mmu_enabled())
+ 					{
+ 						Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 1 : 0));	// pc
+-						GenCallRuntime(do_sqw_mmu_no_ex);
++						GenCallRuntime(do_sqw_mmu_no_ex, true);
+ 					}
+ 					else
+ 					{
+ 						Ldr(x9, sh4_context_mem_operand(&sh4ctx.doSqWrite));
+-						Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++						GenSaveRegs();
+ 						Blr(x9);
+-						Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++						GenLoadRegs();
+ 					}
+ 					Bind(&not_sqw);
+ 				}
+@@ -971,11 +975,11 @@ public:
+ 
+ 			case shop_frswap:
+ 				Add(x9, x28, op.rs1.reg_offset());
+-				Add(x10, x28, op.rd.reg_offset());
++				Add(x3, x28, op.rd.reg_offset());
+ 				Ld4(v0.V2D(), v1.V2D(), v2.V2D(), v3.V2D(), MemOperand(x9));
+-				Ld4(v4.V2D(), v5.V2D(), v6.V2D(), v7.V2D(), MemOperand(x10));
++				Ld4(v4.V2D(), v5.V2D(), v6.V2D(), v7.V2D(), MemOperand(x3));
+ 				St4(v4.V2D(), v5.V2D(), v6.V2D(), v7.V2D(), MemOperand(x9));
+-				St4(v0.V2D(), v1.V2D(), v2.V2D(), v3.V2D(), MemOperand(x10));
++				St4(v0.V2D(), v1.V2D(), v2.V2D(), v3.V2D(), MemOperand(x3));
+ 				break;
+ 
+ 			case shop_cvt_f2i_t:
+@@ -1051,8 +1055,8 @@ public:
+ 			break;
+ 
+ 		case CPT_u64rvH:
+-			Lsr(x10, x0, 32);
+-			host_reg_to_shil_param(*prm, w10);
++			Lsr(x3, x0, 32);
++			host_reg_to_shil_param(*prm, w3);
+ 			break;
+ 
+ 		case CPT_f32rv:
+@@ -1106,7 +1110,7 @@ public:
+ 				break;
+ 			}
+ 		}
+-		GenCallRuntime((void (*)())function);
++		GenCallRuntime((void (*)())function, op->op == shop_illegal);
+ 		for (const CC_PS& ccParam : CC_pars)
+ 		{
+ 			const shil_param& prm = *ccParam.prm;
+@@ -1158,7 +1162,8 @@ public:
+ 			die("1..8 bytes");
+ 			break;
+ 		}
+-		EnsureCodeSize(start_instruction, read_memory_rewrite_size);
++		if (!fixedRegs)
++			EnsureCodeSize(start_instruction, read_memory_rewrite_size);
+ 	}
+ 
+ 	void GenWriteMemorySlow(u32 size)
+@@ -1189,7 +1194,8 @@ public:
+ 			die("1..8 bytes");
+ 			break;
+ 		}
+-		EnsureCodeSize(start_instruction, write_memory_rewrite_size);
++		if (!fixedRegs)
++			EnsureCodeSize(start_instruction, write_memory_rewrite_size);
+ 	}
+ 
+ 	void Mov_2ops(const Register& rd, uint64_t imm)
+@@ -1226,7 +1232,7 @@ public:
+ 		case BET_Cond_1:
+ 			{
+ 				const int reg = static_cast<DynaRBI *>(block)->condRegister;
+-				const Register cond = reg == -1 ? Register(w11) : Register(reg, 32);
++				const Register cond = reg == -1 ? Register(w9) : Register(reg, 32);
+ 				if (reg == -1)
+ 					Ldr(cond, sh4_context_mem_operand(&sh4ctx.sr.T));
+ 
+@@ -1297,11 +1303,11 @@ public:
+ 				//   next_pc = branch_pc_value;
+ 
+ 				if (block->has_jcond)
+-					Ldr(w11, sh4_context_mem_operand(&sh4ctx.jdyn));
++					Ldr(w9, sh4_context_mem_operand(&sh4ctx.jdyn));
+ 				else
+-					Ldr(w11, sh4_context_mem_operand(&sh4ctx.sr.T));
++					Ldr(w9, sh4_context_mem_operand(&sh4ctx.sr.T));
+ 
+-				Cmp(w11, block->BlockType & 1);
++				Cmp(w9, block->BlockType & 1);
+ 
+ 				Label branch_not_taken;
+ 
+@@ -1381,8 +1387,8 @@ public:
+ 					Ubfx(w1, w29, 1, 24);
+ 				else
+ 					Ubfx(w1, w29, 1, 23);
+-				Ldr(x15, MemOperand(x2, x1, LSL, 3));	// Get block entry point
+-				Br(x15);
++				Ldr(x9, MemOperand(x2, x1, LSL, 3));	// Get block entry point
++				Br(x9);
+ 				// sadly no any easy way to check this at compile time
+ 				verify(GetBuffer()->GetCursorOffset() - start == 6 * 4);
+ 			}
+@@ -1404,7 +1410,7 @@ public:
+ 
+ 			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 
+-			GenCallRuntime(UpdateINTC);
++			GenCallRuntime(UpdateINTC, true);
+ 
+ 			Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 			GenBranch(arm64_no_update);
+@@ -1461,6 +1467,7 @@ public:
+ 
+ 	void GenMainloop()
+ 	{
++		fixedRegs = addrspace::virtmemEnabled();
+ 		Label no_update;
+ 		Label intc_sched;
+ 		Label end_mainloop;
+@@ -1475,13 +1482,13 @@ public:
+ 		rdv_SetFailedToFindBlockHandler((void (*)())CC_RW2RX(GetCursorAddress<uintptr_t>()));
+ 		if (mmu_enabled())
+ 		{
+-			GenCallRuntime(rdv_FailedToFindBlock_pc);
++			GenCallRuntime(rdv_FailedToFindBlock_pc, true);
+ 			Ldr(w29, MemOperand(x28, offsetof(Sh4Context, pc)));
+ 		}
+ 		else
+ 		{
+ 			Mov(w0, w29);
+-			GenCallRuntime(rdv_FailedToFindBlock);
++			GenCallRuntime(rdv_FailedToFindBlock, true);
+ 		}
+ 		Br(x0);
+ 
+@@ -1554,7 +1561,7 @@ public:
+ 				Add(x27, x28, sizeof(Sh4Context));	// just after the context
+ 		}
+ 		Label do_interrupts;
+-		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		GenLoadRegs(true);
+ 
+ 		// w29 is next_pc
+ 		Ldr(w29, MemOperand(x28, offsetof(Sh4Context, pc)));
+@@ -1599,13 +1606,13 @@ public:
+ 
+ 			Bind(&lookup);
+ 			Mov(w0, w29);
+-			GenCallRuntime(bm_GetCodeByVAddr);
++			GenCallRuntime(bm_GetCodeByVAddr, true);
+ 			Ldr(w29, MemOperand(x28, offsetof(Sh4Context, pc)));
+ 		}
+ 		Br(x0);
+ 
+ 		Bind(&end_mainloop);
+-		Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		GenSaveRegs(true);
+ 		if (mmu_enabled())
+ 			// Pop context
+ 			Add(sp, sp, 16);
+@@ -1633,7 +1640,7 @@ public:
+ 		Ldr(w0, sh4_context_mem_operand(&sh4ctx.CpuRunning));
+ 		Cbz(w0, &end_mainloop);
+ 		Mov(x29, lr);				// Save link register in case we return
+-		GenCallRuntime(UpdateSystem_INTC);
++		GenCallRuntime(UpdateSystem_INTC, true);
+ 		Cbnz(w0, &do_interrupts);
+ 		Mov(lr, x29);
+ 		Mov(w0, w12);
+@@ -1660,7 +1667,7 @@ public:
+ 		// w0: vaddr
+ 		checkBlockFpu = GetCursorAddress<DynaCode *>();
+ 		Mov(w1, Sh4Ex_FpuDisabled);	// exception code
+-		GenCallRuntime(Do_Exception);
++		GenCallRuntime(Do_Exception, true);
+ 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 		B(&no_update);
+ 		Label blockCheckFailLabel;
+@@ -1668,13 +1675,13 @@ public:
+ 		// Block check fail
+ 		// w0: addr
+ 		Bind(&blockCheckFailLabel);
+-		GenCallRuntime(rdv_BlockCheckFail);
++		GenCallRuntime(rdv_BlockCheckFail, true);
+ 		if (mmu_enabled())
+ 		{
+ 			Label jumpblockLabel;
+ 			Cbnz(x0, &jumpblockLabel);
+ 			Ldr(w0, sh4_context_mem_operand(&sh4ctx.pc));
+-			GenCallRuntime(bm_GetCodeByVAddr);
++			GenCallRuntime(bm_GetCodeByVAddr, true);
+ 			Bind(&jumpblockLabel);
+ 			Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 		}
+@@ -1695,13 +1702,13 @@ public:
+ 
+ 		Bind(&linkBlockShared);
+ 		Sub(x0, lr, 4);	// go before the call
+-		GenCallRuntime(rdv_LinkBlock);	// returns an RX addr
++		GenCallRuntime(rdv_LinkBlock, true);	// returns an RX addr
+ 		Br(x0);
+ 
+ 		// Block linking when the MMU is on. The address of the next block is already in the context.
+ 		linkBlockMmuStub = GetCursorAddress<DynaCode *>();
+ 		Sub(x0, lr, 4);
+-		GenCallRuntime(rdv_LinkBlockMmu);
++		GenCallRuntime(rdv_LinkBlockMmu, true);
+ 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 		Br(x0);
+ 
+@@ -1714,7 +1721,7 @@ public:
+ 		Mov(w1, 0);
+ 		Bind(&exitBlockShared);
+ 		Sub(x0, lr, 4);
+-		GenCallRuntime(rdv_NextPc);
++		GenCallRuntime(rdv_NextPc, true);
+ 		Mov(w29, w0);
+ 		Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+ 		B(&no_update);
+@@ -1763,12 +1770,12 @@ public:
+ 		Stp(w0, w6, MemOperand(x3));
+ 		restartBlock();
+ 		Bind(&try_skip);
+-		GenCallRuntime(idleskip::skip);
++		GenCallRuntime(idleskip::skip, true);
+ 		restartBlock();
+ 
+ 		Bind(&expired_slow);
+ 		Mov(x29, x2);
+-		GenCallRuntime(UpdateSystem_INTC);
++		GenCallRuntime(UpdateSystem_INTC, true);
+ 		Cbnz(w0, &do_interrupts);
+ 		Ldr(w0, sh4_context_mem_operand(&sh4ctx.pc));
+ 		B(&find_idle);
+@@ -1833,11 +1840,64 @@ private:
+ 	// Runtime branches/calls need to be adjusted if rx space is different to rw space.
+ 	// Therefore can't mix GenBranch with GenBranchRuntime!
+ 
+-	template <typename R, typename... P>
+-	void GenCallRuntime(R (*function)(P...))
++	template<bool Load, size_t N>
++	void GenFixedRegs(const FixedReg (&regs)[N])
++	{
++		size_t i = 0;
++		// Two at a time when they are next to each other in the context
++		while (i < N)
++		{
++			const Register reg(regs[i].host, 32);
++			const MemOperand mem = sh4_context_mem_operand(regs[i].reg);
++			if (i + 1 < N && getRegOffset(regs[i + 1].reg) == getRegOffset(regs[i].reg) + 4)
++			{
++				const Register reg2(regs[i + 1].host, 32);
++				if (Load)
++					Ldp(reg, reg2, mem);
++				else
++					Stp(reg, reg2, mem);
++				i += 2;
++			}
++			else
++			{
++				if (Load)
++					Ldr(reg, mem);
++				else
++					Str(reg, mem);
++				i++;
++			}
++		}
++	}
++
++	// Saves the registers used by the generated code that a function doesn't preserve,
++	// or all of them if the function uses the SH4 registers of the context.
++	void GenSaveRegs(bool all = false)
+ 	{
+ 		// w12 is the cycle counter while the generated code runs
+ 		Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		if (fixedRegs)
++		{
++			GenFixedRegs<false>(fixedCallerRegs);
++			if (all)
++				GenFixedRegs<false>(fixedCalleeRegs);
++		}
++	}
++
++	void GenLoadRegs(bool all = false)
++	{
++		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		if (fixedRegs)
++		{
++			GenFixedRegs<true>(fixedCallerRegs);
++			if (all)
++				GenFixedRegs<true>(fixedCalleeRegs);
++		}
++	}
++
++	template <typename R, typename... P>
++	void GenCallRuntime(R (*function)(P...), bool sh4Regs = false)
++	{
++		GenSaveRegs(sh4Regs);
+ 		ptrdiff_t offset = reinterpret_cast<uintptr_t>(function) - reinterpret_cast<uintptr_t>(CC_RW2RX(GetBuffer()->GetStartAddress<void*>()));
+ 		verify((offset & 3) == 0);
+ 		if (offset < -128 * 1024 * 1024 || offset > 128 * 1024 * 1024)
+@@ -1851,7 +1911,7 @@ private:
+ 			BindToOffset(&function_label, offset);
+ 			Bl(&function_label);
+ 		}
+-		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		GenLoadRegs(sh4Regs);
+ 	}
+ 
+ 	void GenCall(DynaCode *function)
+@@ -1938,7 +1998,7 @@ private:
+ 			Cbnz(w1, &inCache);
+ 			Mov(w1, write);
+ 			Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0));	// pc
+-			GenCallRuntime(mmuDynarecLookup);
++			GenCallRuntime(mmuDynarecLookup, true);
+ 			B(&done);
+ 			Bind(&inCache);
+ 			And(w0, w0, 0xFFF);
+@@ -2143,7 +2203,7 @@ private:
+ 				Mov(w0, WRegister(miss.addrReg));
+ 			Mov(w1, miss.write);
+ 			Mov(w2, miss.pc);
+-			GenCallRuntime(mmuDynarecLookup);
++			GenCallRuntime(mmuDynarecLookup, true);
+ 			Mov(w1, w0);
+ 			B(&miss.resume);
+ 		}
+@@ -2254,12 +2314,15 @@ private:
+ 		case BET_Cond_0:
+ 		case BET_Cond_1:
+ 			{
+-				Ldr(w11, block->has_jcond ? sh4_context_mem_operand(&sh4ctx.jdyn) : sh4_context_mem_operand(&sh4ctx.sr.T));
++				const bool fixedT = fixedRegs && !block->has_jcond;
++				const Register cond(fixedT ? W19 : W9, 32);
++				if (!fixedT)
++					Ldr(cond, block->has_jcond ? sh4_context_mem_operand(&sh4ctx.jdyn) : sh4_context_mem_operand(&sh4ctx.sr.T));
+ 				Label not_taken;
+ 				if (block->BlockType & 1)
+-					Cbz(w11, &not_taken);
++					Cbz(cond, &not_taken);
+ 				else
+-					Cbnz(w11, &not_taken);
++					Cbnz(cond, &not_taken);
+ 				GenMmuJump(block, block->BranchBlock, block->pBranchBlock, true);
+ 				Bind(&not_taken);
+ 				GenMmuJump(block, block->NextBlock, block->pNextBlock, false);
+@@ -2607,7 +2670,7 @@ public:
+ 			Mov(w0, addr);
+ 		Mov(w1, !access.read);
+ 		Mov(w2, pc);
+-		GenCallRuntime(mmuDynarecLookup);
++		GenCallRuntime(mmuDynarecLookup, true);
+ 		if (saveData)
+ 			Ldr(x2, MemOperand(sp, 16, PostIndex));
+ 		Mov(w1, w0);
+@@ -3048,25 +3111,25 @@ private:
+ 				{
+ 					if (sz >= 8)
+ 					{
+-						Ldr(x10, MemOperand(x9, 8, PostIndex));
+-						Ldr(x11, *(u64*)ptr);
+-						Cmp(x10, x11);
++						Ldr(x3, MemOperand(x9, 8, PostIndex));
++						Ldr(x4, *(u64*)ptr);
++						Cmp(x3, x4);
+ 						sz -= 8;
+ 						ptr += 8;
+ 					}
+ 					else if (sz >= 4)
+ 					{
+-						Ldr(w10, MemOperand(x9, 4, PostIndex));
+-						Ldr(w11, *(u32*)ptr);
+-						Cmp(w10, w11);
++						Ldr(w3, MemOperand(x9, 4, PostIndex));
++						Ldr(w4, *(u32*)ptr);
++						Cmp(w3, w4);
+ 						sz -= 4;
+ 						ptr += 4;
+ 					}
+ 					else
+ 					{
+-						Ldrh(w10, MemOperand(x9, 2, PostIndex));
+-						Mov(w11, *(u16*)ptr);
+-						Cmp(w10, w11);
++						Ldrh(w3, MemOperand(x9, 2, PostIndex));
++						Mov(w4, *(u16*)ptr);
++						Cmp(w3, w4);
+ 						sz -= 2;
+ 						ptr += 2;
+ 					}
+@@ -3116,8 +3179,8 @@ private:
+ 					Ldr(reg.W(), sh4_context_mem_operand(param._reg));
+ 				if (param.is_r64f())
+ 				{
+-					Fmov(w15, regalloc.MapVRegister(param, 1));
+-					Bfm(reg, x15, 32, 31);
++					Fmov(w9, regalloc.MapVRegister(param, 1));
++					Bfm(reg, x9, 32, 31);
+ 				}
+ 			}
+ 			else
+@@ -3317,9 +3380,9 @@ public:
+ 		if (!Arm64Assembler::decodeSpaceAccess(code, access))
+ 			return false;
+ 		// The address translation takes some time
+-		sh4ctx->cycle_counter = (int)context.x12;
++		sh4ctx->cycle_counter = (int)context.x[12];
+ 		const bool rc = handleMmuFault(context, code, vaddr, access);
+-		context.x12 = (u32)sh4ctx->cycle_counter;
++		context.x[12] = (u32)sh4ctx->cycle_counter;
+ 		return rc;
+ 	}
+ 
+@@ -3353,6 +3416,14 @@ public:
+ 			if (error != MmuError::NONE)
+ 			{
+ 				sh4ctx->pc = pc;
++				if (fixedRegs)
++				{
++					// The exception handler of the game needs the current values
++					for (const FixedReg& fixed : fixedCallerRegs)
++						*GetRegPtr(*sh4ctx, fixed.reg) = (u32)context.x[fixed.host];
++					for (const FixedReg& fixed : fixedCalleeRegs)
++						*GetRegPtr(*sh4ctx, fixed.reg) = (u32)context.x[fixed.host];
++				}
+ 				DoMMUException(vaddr, error, access.read ? MMU_TT_DREAD : MMU_TT_DWRITE);
+ 				handleException(context);
+ 				return true;
+@@ -3480,7 +3551,7 @@ public:
+ 		Arm64Assembler *assembler = new Arm64Assembler(*sh4ctx, *codeBuffer, code_rewrite);
+ 		if (is_read)
+ 			assembler->GenReadMemorySlow(size);
+-		else if (!is_read && size >= 4 && (context.x0 >> 26) == 0x38)
++		else if (!is_read && size >= 4 && (context.x[0] >> 26) == 0x38)
+ 			assembler->GenWriteStoreQueue(size);
+ 		else
+ 			assembler->GenWriteMemorySlow(size);
+diff --git a/core/windows/fault_handler.cpp b/core/windows/fault_handler.cpp
+index ceed7f00..252d72f5 100644
+--- a/core/windows/fault_handler.cpp
++++ b/core/windows/fault_handler.cpp
+@@ -59,7 +59,7 @@ static void readContext(const EXCEPTION_POINTERS *ep, host_context_t &context)
+ 	context.reg[14] = ep->ContextRecord->Lr;
+ #elif defined(_M_ARM64)
+ 	context.pc = ep->ContextRecord->Pc;
+-	context.x0 = ep->ContextRecord->X0;
++	context.x[0] = ep->ContextRecord->X0;
+ #elif defined(_M_IX86)
+ 	context.pc = ep->ContextRecord->Eip;
+ 	context.esp = ep->ContextRecord->Esp;
+@@ -94,7 +94,7 @@ static void writeContext(EXCEPTION_POINTERS *ep, const host_context_t &context)
+ 	ep->ContextRecord->Lr = context.reg[14];
+ #elif defined(_M_ARM64)
+ 	ep->ContextRecord->Pc = context.pc;
+-	ep->ContextRecord->X0 = context.x0;
++	ep->ContextRecord->X0 = context.x[0];
+ #elif defined(_M_IX86)
+ 	ep->ContextRecord->Eip = context.pc;
+ 	ep->ContextRecord->Esp = context.esp;

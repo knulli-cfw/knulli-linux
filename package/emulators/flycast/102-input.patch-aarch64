@@ -1,0 +1,89 @@
+From: jokubasver
+Subject: [PATCH] sticks: left and up with clang
+
+patch/flycast-v2.7-input.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/sdl/sdl_gamepad.cpp b/core/sdl/sdl_gamepad.cpp
+index 34ea62ab..824df0da 100644
+--- a/core/sdl/sdl_gamepad.cpp
++++ b/core/sdl/sdl_gamepad.cpp
+@@ -108,7 +108,8 @@ public:
+ 				set_axis(dc_axis, bind.value.axis.axis, bind.value.axis.direction == -1 ? false : true);
+ 			}
+ 			else if (bind.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON) {
+-				set_axis(dc_axis, bind.value.button, positive);
++				// Button codes aren't axis codes
++				set_button(dc_axis, bind.value.button);
+ 			}
+ 			else if (bind.bindType == SDL_CONTROLLER_BINDTYPE_HAT)
+ 			{
+@@ -130,7 +131,7 @@ public:
+ 				default:
+ 					return false;
+ 				}
+-				set_axis(dc_axis, ((bind.value.hat.hat + 1) << 8) | dir, positive);
++				set_button(dc_axis, ((bind.value.hat.hat + 1) << 8) | dir);
+ 			}
+ 			return true;
+ 		};
+diff --git a/core/ui/gui_cheats.cpp b/core/ui/gui_cheats.cpp
+index 98709a46..910746e0 100644
+--- a/core/ui/gui_cheats.cpp
++++ b/core/ui/gui_cheats.cpp
+@@ -66,7 +66,7 @@ static void addCheat()
+ 			ImGui::Unindent(uiScaled(10));
+ 		}
+ 
+-		ImGui::BeginChild(ImGui::GetID("input"), ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiChildFlags_NavFlattened);
++		ImGui::BeginChild(ImGui::GetID("input"), ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+ 		{
+ 			InputText(T("Name"), cheatName, sizeof(cheatName));
+ 			InputTextMultiline(T("Code"), cheatCode, sizeof(cheatCode), ImVec2(0, ImGui::GetTextLineHeight() * 16));
+@@ -131,7 +131,7 @@ void gui_cheats()
+ 			return true;
+ 		}, true, "cht");
+ 
+-	ImGui::BeginChild(ImGui::GetID("cheats"), ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_DragScrolling | ImGuiChildFlags_NavFlattened);
++	ImGui::BeginChild(ImGui::GetID("cheats"), ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_DragScrolling);
+     {
+ 		if (cheatManager.cheatCount() == 0)
+ 			ImGui::Text("%s", T("(No cheat loaded)"));
+diff --git a/core/ui/gui_util.cpp b/core/ui/gui_util.cpp
+index 18a8bf19..004609c7 100644
+--- a/core/ui/gui_util.cpp
++++ b/core/ui/gui_util.cpp
+@@ -123,7 +123,7 @@ void select_file_popup(const char *prompt, StringCallback callback,
+ 
+ 		ImGui::Text("%s", title.c_str());
+ 		ImGui::BeginChild(ImGui::GetID("dir_list"), ImVec2(0, - uiScaled(30) - ImGui::GetStyle().ItemSpacing.y),
+-				ImGuiChildFlags_Borders, ImGuiWindowFlags_DragScrolling | ImGuiChildFlags_NavFlattened);
++				ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_DragScrolling);
+ 		{
+ 			ImguiStyleVar _(ImGuiStyleVar_ItemSpacing, ScaledVec2(8, 20));
+ 
+diff --git a/core/ui/settings_controls.cpp b/core/ui/settings_controls.cpp
+index b8908bb1..3114526f 100644
+--- a/core/ui/settings_controls.cpp
++++ b/core/ui/settings_controls.cpp
+@@ -789,7 +789,7 @@ static void controller_mapping_popup(const std::shared_ptr<GamepadDevice>& gamep
+ 
+ 		char key_id[32];
+ 
+-		ImGui::BeginChild(ImGui::GetID("buttons"), ImVec2(0, 0), ImGuiChildFlags_FrameStyle, ImGuiWindowFlags_DragScrolling | ImGuiChildFlags_NavFlattened);
++		ImGui::BeginChild(ImGui::GetID("buttons"), ImVec2(0, 0), ImGuiChildFlags_FrameStyle | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_DragScrolling);
+ 
+ 		for (; systemMapping->name != nullptr; systemMapping++)
+ 		{
+diff --git a/core/sdl/sdl_mappingparser.h b/core/sdl/sdl_mappingparser.h
+index 4f01664b..9b428b60 100644
+--- a/core/sdl/sdl_mappingparser.h
++++ b/core/sdl/sdl_mappingparser.h
+@@ -56,6 +56,8 @@ public:
+ 	SDL_GameControllerButtonBind2 getBindForAxis(SDL_GameControllerAxis sdl_axis, int direction = 0)
+ 	{
+ 		SDL_GameControllerButtonBind2 bind{};
++		// {} only sets the first member of the union, and the direction is tested below
++		bind.value.axis.direction = 0;
+ 		const char *axisName = SDL_GameControllerGetStringForAxis(sdl_axis);
+ 		if (axisName == nullptr)
+ 			return bind;

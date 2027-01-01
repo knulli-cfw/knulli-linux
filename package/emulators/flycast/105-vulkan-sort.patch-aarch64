@@ -1,0 +1,466 @@
+From: jokubasver
+Subject: [PATCH] Vulkan: correct triangle sorting
+
+patch/flycast-v2.7-vulkan-sort.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/hw/pvr/ta_ctx.h b/core/hw/pvr/ta_ctx.h
+index 75f524b1..722bc04a 100644
+--- a/core/hw/pvr/ta_ctx.h
++++ b/core/hw/pvr/ta_ctx.h
+@@ -176,6 +176,7 @@ struct RenderPass {
+ 	u32 tr_count;
+ 	u32 mvo_tr_count;
+ 	u32 sorted_tr_count;
++	u32 solid_tr_count;
+ };
+ 
+ struct N2Matrix
+@@ -225,6 +226,8 @@ struct SortedTriangle
+ 	u32 polyIndex;
+ 	u32 first;
+ 	u32 count;
++	bool solid;		// can have fully opaque pixels that hide triangles drawn later by mistake
++	bool flat;		// some triangles are parallel to the screen
+ };
+ 
+ struct Rect
+@@ -286,6 +289,7 @@ struct rend_context
+ 	std::vector<PolyParam> global_param_tr;
+ 	std::vector<RenderPass> render_passes;
+ 	std::vector<SortedTriangle> sortedTriangles;
++	std::vector<SortedTriangle> solidTriangles;	// sorted triangles to draw first with a depth test, by state
+ 
+ 	std::vector<N2Matrix> matrices;
+ 	std::vector<N2LightModel> lightModels;
+@@ -301,6 +305,7 @@ struct rend_context
+ 		global_param_mvo_tr.clear();
+ 		render_passes.clear();
+ 		sortedTriangles.clear();
++		solidTriangles.clear();
+ 
+ 		// Reserve space for background poly
+ 		global_param_op.emplace_back();
+diff --git a/core/hw/pvr/ta_util.cpp b/core/hw/pvr/ta_util.cpp
+index 205e113a..c7f40fbc 100644
+--- a/core/hw/pvr/ta_util.cpp
++++ b/core/hw/pvr/ta_util.cpp
+@@ -18,6 +18,7 @@
+  */
+ #include "ta_ctx.h"
+ #include "pvr_mem.h"
++#include "cfg/option.h"
+ #include <algorithm>
+ #include <glm/glm.hpp>
+ #include <glm/gtc/type_ptr.hpp>
+@@ -45,6 +46,10 @@ struct SortedTrig
+ {
+ 	u32 vid[3];
+ 	u32 state;		// first polygon having the same state
++	u32 poly;
++	bool solid;		// can have opaque pixels
++	float minZ;
++	float maxZ;
+ 	ScreenBox box;
+ };
+ 
+@@ -70,6 +75,16 @@ struct SortedBatch
+ 	int firstRun;
+ 	int lastRun;
+ 	ScreenBox box;
++	float minZ;
++	float maxZ;
++	bool solid;
++	bool flat;
++	bool multiple;	// made of more than one polygon
++	int nextSolid;
++
++	bool crosses(const SortedBatch& other) const {
++		return minZ < other.maxZ && other.minZ < maxZ && box.overlaps(other.box);
++	}
+ };
+ 
+ // Sort by z then by submission order
+@@ -144,6 +159,11 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
+ 
+ 		const bool naomi2 = pp->isNaomi2();
+ 		const u32 state = states[pp - pp_base];
++		const bool canBeSolid = !naomi2 && isVulkan(config::RendererType)
++				&& pp->tsp.SrcInstr == 4 && pp->tsp.DstInstr == 5	// normal alpha blending
++				&& !pp->isp.ZWriteDis
++				&& (!pp->pcw.Texture || (pp->tcw.PixelFmt != PixelBumpMap
++						&& (pp->tsp.FilterMode <= 1 || pp->tcw.MipMapped == 0)));	// trilinear filtering uses two passes
+ 		const Vertex *v0 = &verts[pp->first];
+ 		const Vertex *v1 = &verts[pp->first + 1];
+ 		float z0, z1;
+@@ -180,6 +200,10 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
+ 				trig.vid[1] = v1 - verts;
+ 				trig.vid[2] = v2 - verts;
+ 				trig.state = state;
++				trig.poly = pp - pp_base;
++				trig.minZ = z;
++				trig.maxZ = std::max(std::max(z0, z1), z2);
++				trig.solid = canBeSolid && (!pp->tsp.UseAlpha || (v0->col[3] & v1->col[3] & v2->col[3]) == 255);
+ 				if (naomi2 || !(z > 0.f))
+ 				{
+ 					// The screen position is unknown before T&L or if a vertex is behind the camera
+@@ -250,24 +274,83 @@ void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previo
+ 			target->box.add(box);
+ 		}
+ 		else {
+-			batches.push_back({ state, runIdx, runIdx, box });
++			batches.push_back({ state, runIdx, runIdx, box, 0.f, 0.f, false, false, false, -1 });
+ 		}
+ 	}
+ 
++	for (SortedBatch& batch : batches)
++	{
++		const SortedTrig& firstTrig = triangles[(u32)keys[runs[batch.firstRun].start]];
++		batch.minZ = firstTrig.minZ;
++		batch.maxZ = firstTrig.maxZ;
++		for (int r = batch.firstRun; r != -1; r = runs[r].next)
++			for (u32 i = runs[r].start; i < runs[r].end; i++)
++			{
++				const SortedTrig& trig = triangles[(u32)keys[i]];
++				batch.minZ = std::min(batch.minZ, trig.minZ);
++				batch.maxZ = std::max(batch.maxZ, trig.maxZ);
++				batch.solid |= trig.solid;
++				batch.flat |= trig.minZ == trig.maxZ;
++				batch.multiple |= trig.poly != firstTrig.poly;
++			}
++	}
++
+ 	const u32 firstPoly = pp_base - &ctx.global_param_tr[0];
+ 	u32 index = ctx.idx.size();
+ 	ctx.idx.resize(index + keys.size() * 3);
+-	for (const SortedBatch& batch : batches)
++	// First and last solid batches using each state
++	static std::vector<std::pair<int, int>> solidStates;
++	solidStates.assign(count, { -1, -1 });
++	u32 solidCount = 0;
++	for (SortedBatch& batch : batches)
+ 	{
+ 		const u32 firstIndex = index;
+ 		for (int r = batch.firstRun; r != -1; r = runs[r].next)
+ 			for (u32 i = runs[r].start; i < runs[r].end; i++, index += 3)
+ 				memcpy(&ctx.idx[index], triangles[(u32)keys[i]].vid, sizeof(u32) * 3);
+-		ctx.sortedTriangles.push_back({ firstPoly + batch.state, firstIndex, index - firstIndex });
++		// The order can only be wrong if the depth of overlapping polygons crosses
++		bool solid = batch.solid && batch.minZ != batch.maxZ && batch.multiple;
++		if (batch.solid && !solid)
++			for (const SortedBatch& other : batches)
++				if (&other != &batch && batch.crosses(other))
++				{
++					solid = true;
++					break;
++				}
++		ctx.sortedTriangles.push_back({ firstPoly + batch.state, firstIndex, index - firstIndex, solid, batch.flat });
++		if (solid)
++		{
++			const int batchIdx = &batch - &batches[0];
++			auto& list = solidStates[batch.state];
++			if (list.first == -1)
++				list.first = batchIdx;
++			else
++				batches[list.second].nextSolid = batchIdx;
++			list.second = batchIdx;
++			solidCount += index - firstIndex;
++		}
++	}
++	if (solidCount != 0)
++	{
++		ctx.idx.resize(index + solidCount);
++		for (int state = 0; state < count; state++)
++		{
++			if (solidStates[state].first == -1)
++				continue;
++			const u32 firstIndex = index;
++			for (int b = solidStates[state].first; b != -1; b = batches[b].nextSolid)
++			{
++				const SortedTriangle& sorted = ctx.sortedTriangles[ctx.sortedTriangles.size() - batches.size() + b];
++				memcpy(&ctx.idx[index], &ctx.idx[sorted.first], sizeof(u32) * sorted.count);
++				index += sorted.count;
++			}
++			ctx.solidTriangles.push_back({ firstPoly + state, firstIndex, index - firstIndex, true, false });
++		}
+ 	}
++	pass.solid_tr_count = ctx.solidTriangles.size();
+ 	if (batches.empty())
+ 		// Add a dummy one to signal we're using sorted triangles
+-		ctx.sortedTriangles.push_back({ firstPoly, 0, 0 });
++		ctx.sortedTriangles.push_back({ firstPoly, 0, 0, false, true });
+ 	pass.sorted_tr_count = ctx.sortedTriangles.size();
+ 
+ #if PRINT_SORT_STATS
+diff --git a/core/hw/pvr/ta_vtx.cpp b/core/hw/pvr/ta_vtx.cpp
+index 72bfbd0e..81bef892 100644
+--- a/core/hw/pvr/ta_vtx.cpp
++++ b/core/hw/pvr/ta_vtx.cpp
+@@ -1198,6 +1198,7 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
+ 		makeIndex(ctx.global_param_pt, previousPass.pt_count, pass.pt_count, true, ctx);
+ 	}
+ 	pass.sorted_tr_count = previousPass.sorted_tr_count;
++	pass.solid_tr_count = previousPass.solid_tr_count;
+ 	if (pass.autosort && !perPixel)
+ 	{
+ 		if (config::PerStripSorting)
+@@ -1278,6 +1279,7 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
+ 			render_pass.pt_count = vd_rc.global_param_pt.size();
+ 			render_pass.tr_count = vd_rc.global_param_tr.size();
+ 			render_pass.sorted_tr_count = 0;
++			render_pass.solid_tr_count = 0;
+ 			render_pass.mvo_count = vd_rc.global_param_mvo.size();
+ 			render_pass.mvo_tr_count = vd_rc.global_param_mvo_tr.size();
+ 
+@@ -1734,6 +1736,7 @@ void rend_context::newRenderPass()
+ 	pass.mvo_count = global_param_mvo.size();
+ 	pass.mvo_tr_count = global_param_mvo_tr.size();
+ 	pass.sorted_tr_count = 0;
++	pass.solid_tr_count = 0;
+ 	getRegionSettings(render_passes.size(), pass);
+ 	render_passes.push_back(pass);
+ }
+diff --git a/core/rend/vulkan/drawer.cpp b/core/rend/vulkan/drawer.cpp
+index 2830f094..4d212246 100644
+--- a/core/rend/vulkan/drawer.cpp
++++ b/core/rend/vulkan/drawer.cpp
+@@ -116,7 +116,7 @@ void BaseDrawer::scaleAndWriteFramebuffer(vk::CommandBuffer commandBuffer, Frame
+ 	delete scaledFB;
+ }
+ 
+-void Drawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count)
++void Drawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count, bool strictDepth)
+ {
+ 	static const float scopeColor[4] = { 0.25f, 0.50f, 0.25f, 1.0f };
+ 	CommandBufferDebugScope _(cmdBuffer, "DrawPoly", scopeColor);
+@@ -160,7 +160,7 @@ void Drawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sor
+ 		SetPushConstants(cmdBuffer, pushConstants);
+ 	}
+ 
+-	vk::Pipeline pipeline = pipelineManager->GetPipeline(listType, sortTriangles, poly, gpuPalette, dithering);
++	vk::Pipeline pipeline = pipelineManager->GetPipeline(listType, sortTriangles, poly, gpuPalette, dithering, strictDepth);
+ 	BindPipeline(cmdBuffer, pipeline);
+ 	if (poly.pcw.Texture || poly.isNaomi2())
+ 	{
+@@ -185,12 +185,13 @@ void Drawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sor
+ 			}
+ 		}
+ 		descriptorSets.bindPerPolyDescriptorSets(cmdBuffer, poly, index, curMainBuffer, offset, offsets.lightsOffset,
+-				listType == ListType_Punch_Through);
++				listType == ListType_Punch_Through && !sortTriangles);
+ 	}
+ 	cmdBuffer.drawIndexed(count, 1, first, 0, 0);
+ }
+ 
+-void Drawer::DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass)
++void Drawer::DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last,
++		u32 firstSolid, u32 lastSolid, bool multipass)
+ {
+ 	if (first == last)
+ 		return;
+@@ -198,8 +199,22 @@ void Drawer::DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<So
+ 	static const float scopeColor[4] = { 0.25f, 0.50f, 0.50f, 1.0f };
+ 	CommandBufferDebugScope _(cmdBuffer, "DrawSorted", scopeColor);
+ 
++	// Hardware sorts pixels, not triangles. Sorted triangles that are close to each other or intersect can be drawn in the
++	// wrong order, so draw the opaque pixels first with a depth test to hide what is behind them.
++	// Translucent polygons don't write to the depth buffer if there is another render pass (see below).
++	const bool solidPass = !multipass && !settings.platform.isNaomi2();
++	if (solidPass)
++		for (u32 idx = firstSolid; idx < lastSolid; idx++)
++		{
++			const SortedTriangle& solid = rendContext->solidTriangles[idx];
++			DrawPoly(cmdBuffer, ListType_Punch_Through, true, rendContext->global_param_tr[solid.polyIndex], solid.first, solid.count);
++		}
+ 	for (u32 idx = first; idx < last; idx++)
+-		DrawPoly(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr[polys[idx].polyIndex], polys[idx].first, polys[idx].count);
++	{
++		// No need to draw these pixels twice. Flat triangles are often at the same depth and must be drawn in order however.
++		const bool strictDepth = solidPass && polys[idx].solid && !polys[idx].flat;
++		DrawPoly(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr[polys[idx].polyIndex], polys[idx].first, polys[idx].count, strictDepth);
++	}
+ 	if (multipass && config::TranslucentPolygonDepthMask)
+ 	{
+ 		// Write to the depth buffer now. The next render pass might need it. (Cosmic Smash)
+@@ -408,7 +423,8 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
+ 		if (current_pass.autosort)
+         {
+ 			if (!config::PerStripSorting)
+-				DrawSorted(cmdBuffer, rendContext->sortedTriangles, previous_pass.sorted_tr_count, current_pass.sorted_tr_count, render_pass + 1 < (int)rendContext->render_passes.size());
++				DrawSorted(cmdBuffer, rendContext->sortedTriangles, previous_pass.sorted_tr_count, current_pass.sorted_tr_count,
++						previous_pass.solid_tr_count, current_pass.solid_tr_count, render_pass + 1 < (int)rendContext->render_passes.size());
+ 			else
+ 				DrawList(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr, previous_pass.tr_count, current_pass.tr_count);
+         }
+diff --git a/core/rend/vulkan/drawer.h b/core/rend/vulkan/drawer.h
+index 61f77427..7966a6f9 100644
+--- a/core/rend/vulkan/drawer.h
++++ b/core/rend/vulkan/drawer.h
+@@ -284,8 +284,9 @@ protected:
+ 
+ private:
+ 	void SortTriangles();
+-	void DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count);
+-	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass);
++	void DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count, bool strictDepth = false);
++	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last,
++			u32 firstSolid, u32 lastSolid, bool multipass);
+ 	void DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const std::vector<PolyParam>& polys, u32 first, u32 last);
+ 	void DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count);
+ 	bool canUseModVolVertexDepth() const;
+diff --git a/core/rend/vulkan/pipeline.cpp b/core/rend/vulkan/pipeline.cpp
+index 0456ffe2..fd3c3a45 100644
+--- a/core/rend/vulkan/pipeline.cpp
++++ b/core/rend/vulkan/pipeline.cpp
+@@ -271,7 +271,7 @@ void PipelineManager::CreateDepthPassPipeline(int cullMode, bool naomi2)
+ 					graphicsPipelineCreateInfo).value;
+ }
+ 
+-void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
++void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool strictDepth)
+ {
+ 	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo = GetMainVertexInputStateCreateInfo(true, pp.isNaomi2());
+ 
+@@ -320,13 +320,18 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	vk::PipelineMultisampleStateCreateInfo pipelineMultisampleStateCreateInfo;
+ 
+ 	// Depth and stencil
++	const bool solidPass = listType == ListType_Punch_Through && sortTriangles;
+ 	vk::CompareOp depthOp;
+-	if (listType == ListType_Punch_Through || sortTriangles)
++	if (strictDepth)
++		depthOp = vk::CompareOp::eGreater;
++	else if (listType == ListType_Punch_Through || sortTriangles)
+ 		depthOp = vk::CompareOp::eGreaterOrEqual;
+ 	else
+ 		depthOp = depthOps[pp.isp.DepthMode];
+ 	bool depthWriteEnable;
+-	if (sortTriangles /* && !config::PerStripSorting */)
++	if (solidPass)
++		depthWriteEnable = true;
++	else if (sortTriangles /* && !config::PerStripSorting */)
+ 		// FIXME temporary work-around for intel driver bug
+ 		depthWriteEnable = GetContext()->GetVendorID() == VulkanContext::VENDOR_INTEL;
+ 	else
+@@ -339,7 +344,7 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 			depthWriteEnable = !pp.isp.ZWriteDis;
+ 	}
+ 
+-	bool shadowed = listType == ListType_Opaque || listType == ListType_Punch_Through;
++	bool shadowed = listType == ListType_Opaque || (listType == ListType_Punch_Through && !solidPass);
+ 	vk::StencilOpState stencilOpState;
+ 	if (shadowed)
+ 	{
+@@ -395,7 +400,8 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	bool divPosZ = !settings.platform.isNaomi2() && config::NativeDepthInterpolation;
+ 	vk::ShaderModule vertex_module = shaderManager->GetVertexShader(VertexShaderParams { pp.pcw.Gouraud == 1, pp.isNaomi2(), divPosZ, pp.isNaomi2() && pp.pcw.Texture == 1 });
+ 	FragmentShaderParams params = {};
+-	params.alphaTest = listType == ListType_Punch_Through;
++	params.alphaTest = listType == ListType_Punch_Through && !solidPass;
++	params.solidTest = solidPass;
+ 	params.bumpmap = pp.tcw.PixelFmt == PixelBumpMap;
+ 	params.clamping = pp.tsp.ColorClamp;
+ 	params.insideClipTest = (pp.tileclip >> 28) == 3;
+@@ -433,6 +439,6 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	  renderPass                                  // renderPass
+ 	);
+ 
+-	pipelines[hash(listType, sortTriangles, &pp, gpuPalette, dithering)] = GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
++	pipelines[hash(listType, sortTriangles, &pp, gpuPalette, dithering, strictDepth)] = GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
+ 			graphicsPipelineCreateInfo).value;
+ }
+diff --git a/core/rend/vulkan/pipeline.h b/core/rend/vulkan/pipeline.h
+index df5720a8..bcd79d60 100644
+--- a/core/rend/vulkan/pipeline.h
++++ b/core/rend/vulkan/pipeline.h
+@@ -260,14 +260,14 @@ public:
+ 		}
+ 	}
+ 
+-	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
++	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool strictDepth = false)
+ 	{
+-		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering);
++		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering, strictDepth);
+ 		const auto &pipeline = pipelines.find(pipehash);
+ 		if (pipeline != pipelines.end())
+ 			return pipeline->second.get();
+ 
+-		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering);
++		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering, strictDepth);
+ 
+ 		return *pipelines[pipehash];
+ 	}
+@@ -309,7 +309,7 @@ private:
+ 	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2, bool vertexDepth);
+ 	void CreateDepthPassPipeline(int cullMode, bool naomi2);
+ 
+-	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering) const
++	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering, bool strictDepth) const
+ 	{
+ 		u64 hash = pp->pcw.Gouraud | (pp->pcw.Offset << 1) | (pp->pcw.Texture << 2) | (pp->pcw.Shadow << 3)
+ 			| (((pp->tileclip >> 28) == 3) << 4);
+@@ -323,6 +323,7 @@ private:
+ 		hash |= (u64)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 30;
+ 		hash |= (u64)(pp->tcw.PixelFmt == PixelBumpMap) << 31;
+ 		hash |= (u64)dithering << 32;
++		hash |= (u64)strictDepth << 33;
+ 
+ 		return hash;
+ 	}
+@@ -383,7 +384,7 @@ private:
+ 		);
+ 	}
+ 
+-	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering);
++	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool strictDepth);
+ 
+ 	std::unordered_map<u64, vk::UniquePipeline> pipelines;
+ 	std::map<u32, vk::UniquePipeline> modVolPipelines;
+diff --git a/core/rend/vulkan/shaders.cpp b/core/rend/vulkan/shaders.cpp
+index bc038b40..a0335b41 100644
+--- a/core/rend/vulkan/shaders.cpp
++++ b/core/rend/vulkan/shaders.cpp
+@@ -281,7 +281,11 @@ void main()
+ 	color *= pushConstants.trilinearAlpha;
+ 	#endif
+ 	
+-	#if cp_AlphaTest == 1
++	#if cp_AlphaTest == 2
++		// Only keep the opaque pixels
++		if (color.a < 0.998)
++			discard;
++	#elif cp_AlphaTest == 1
+ 		color.a = round(color.a * 255.0) / 255.0;
+ 		if (uniformBuffer.cp_AlphaTestValue > color.a)
+ 			discard;
+@@ -783,7 +787,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams&
+ {
+ 	VulkanSource src;
+ 	addDepthConstants(src, params.divPosZ);
+-	src.addConstant("cp_AlphaTest", (int)params.alphaTest)
++	src.addConstant("cp_AlphaTest", params.solidTest ? 2 : (int)params.alphaTest)
+ 		.addConstant("pp_ClipInside", (int)params.insideClipTest)
+ 		.addConstant("pp_UseAlpha", (int)params.useAlpha)
+ 		.addConstant("pp_Texture", (int)params.texture)
+diff --git a/core/rend/vulkan/shaders.h b/core/rend/vulkan/shaders.h
+index da8de727..48a22e28 100644
+--- a/core/rend/vulkan/shaders.h
++++ b/core/rend/vulkan/shaders.h
+@@ -52,6 +52,7 @@ struct FragmentShaderParams
+ 	int palette;
+ 	bool divPosZ;
+ 	bool dithering;
++	bool solidTest;
+ 
+ 	u32 hash()
+ 	{
+@@ -59,7 +60,8 @@ struct FragmentShaderParams
+ 			| ((u32)texture << 3) | ((u32)ignoreTexAlpha << 4) | (shaderInstr << 5)
+ 			| ((u32)offset << 7) | ((u32)fog << 8) | ((u32)gouraud << 10)
+ 			| ((u32)bumpmap << 11) | ((u32)clamping << 12) | ((u32)trilinear << 13)
+-			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17);
++			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17)
++			| ((u32)solidTest << 18);
+ 	}
+ };
+ 

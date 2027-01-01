@@ -1,0 +1,2435 @@
+From: jokubasver
+Subject: [PATCH] direct memory access, more sound work on its thread
+
+patch/flycast-v2.7-direct-memory.patch in https://github.com/lcdyk0517/3326_cores_builds (ae26d53).
+---
+diff --git a/core/hw/aica/aica.cpp b/core/hw/aica/aica.cpp
+index 93a9de92..05cec30c 100644
+--- a/core/hw/aica/aica.cpp
++++ b/core/hw/aica/aica.cpp
+@@ -122,7 +122,12 @@ static bool tickThreadStop;
+ 
+ static void runTicks()
+ {
+-	const std::lock_guard<std::mutex> _(tickMutex);
++	std::unique_lock<std::mutex> lock(tickMutex, std::defer_lock);
++	if (!soundThread)
++		lock.lock();
++	else if (!lock.try_lock())
++		// The sh4 thread is running them
++		return;
+ 	u32 completed = completedTicks.load(std::memory_order_relaxed);
+ 	u32 count;
+ 	while ((count = requestedTicks.load(std::memory_order_acquire) - completed) != 0)
+@@ -143,16 +148,31 @@ static void tickThreadMain()
+ 		if (tickThreadStop)
+ 			break;
+ 		runTicks();
++		sgc::finishBatches();
+ 	}
+ }
+ 
++// True if the sh4 thread can leave work to the sound thread
++bool canUseSoundThread() {
++	return !soundThread && tickThread.joinable() && !config::GGPOEnable;
++}
++
++void wakeSoundThread() {
++	tickEvent.Set();
++}
+ 
+-void waitIdle()
++static void completeTicks()
+ {
+ 	if (completedTicks.load(std::memory_order_acquire) != requestedTicks.load(std::memory_order_relaxed))
+ 		runTicks();
+ }
+ 
++void waitIdle()
++{
++	completeTicks();
++	sgc::finishBatches();
++}
++
+ static bool updateNextTick(u64 now)
+ {
+ 	if (!nextTickValid)
+@@ -182,7 +202,10 @@ void sync()
+ 	if (aica_schid == -1)
+ 		return;
+ 	requestDueTicks(sh4_sched_now64());
+-	waitIdle();
++	completeTicks();
++	if (cdda.status == cdda_t::Playing)
++		// Might stop or change the position
++		sgc::finishBatches();
+ 	if (interruptRaised && !interruptNoticed)
+ 	{
+ 		interruptNoticed = true;
+@@ -212,11 +235,11 @@ static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
+ 		nextTick = now - jitter;
+ 		nextTickValid = true;
+ 	}
+-	waitIdle();
++	completeTicks();
+ 	if (interruptRaised)
+ 		interruptNoticed = true;
+ 	requestDueTicks(now);
+-	if (needAllTicks() || cdda.status == cdda_t::Playing)
++	if (needAllTicks())
+ 		runTicks();
+ 	else
+ 		tickEvent.Set();
+diff --git a/core/hw/aica/aica.h b/core/hw/aica/aica.h
+index 2dcf8297..3807c51e 100644
+--- a/core/hw/aica/aica.h
++++ b/core/hw/aica/aica.h
+@@ -406,4 +406,7 @@ public:
+ 
+ extern AicaTimer timers[3];
+ 
++bool canUseSoundThread();
++void wakeSoundThread();
++
+ } // namespace aica
+diff --git a/core/hw/aica/aica_mem.cpp b/core/hw/aica/aica_mem.cpp
+index c550ba5e..cfac6ba1 100644
+--- a/core/hw/aica/aica_mem.cpp
++++ b/core/hw/aica/aica_mem.cpp
+@@ -30,12 +30,23 @@ static void (*midiReceiver)(u8 data);
+ //00800000~008027FF @CHANNEL_DATA 
+ //00802800~00802FFF @COMMON_DATA 
+ //00803000~00807FFF @DSP_DATA 
++constexpr u32 KYONB_MASK = 1 << 14;
++
+ template<typename T>
+ T readRegInternal(u32 addr)
+ {
+ 	addr &= 0x7FFF;
+ 
+-	if (addr < 0x2818 || addr >= 0x3000)
++	if (addr < 0x2000)
++	{
++		// Only KYONB is modified by the sound generator
++		T v = ReadMemArr<T>(aica_reg, addr);
++		const u32 reg = addr & 0x7F;
++		if (reg <= 1 && reg + sizeof(T) > 1 && !sgc::isKeyOn(addr >> 7))
++			v &= ~(KYONB_MASK >> (reg * 8));
++		return v;
++	}
++	if (addr >= 0x3000)
+ 		sgc::flushSamples();
+ 
+ 	if (addr >= 0x2800 && addr < 0x2818)
+@@ -106,7 +117,15 @@ void writeRegInternal(u32 addr, T data)
+ 	constexpr size_t sz = sizeof(T);
+ 	addr &= 0x7FFF;
+ 
+-	if (addr < 0x2818 || addr >= 0x3000)
++	if (addr < 0x2000)
++	{
++		const u32 reg = addr & 0x7C;
++		// Writing the same value has no effect, except for KYONEX and LFORE
++		if (reg != 0 && reg != 0x1C && ReadMemArr<T>(aica_reg, addr) == data)
++			return;
++	}
++	// The MIDI output and the channel monitor registers aren't used by the sound generator
++	if ((addr < 0x2818 && (addr & ~7) != 0x2808) || addr >= 0x3000)
+ 		sgc::flushSamples();
+ 
+ 	if (addr < 0x2000)
+diff --git a/core/hw/aica/sgc_if.cpp b/core/hw/aica/sgc_if.cpp
+index 14157c03..cb22e4e0 100755
+--- a/core/hw/aica/sgc_if.cpp
++++ b/core/hw/aica/sgc_if.cpp
+@@ -29,6 +29,8 @@
+ #include "serialize.h"
+ 
+ #include <algorithm>
++#include <atomic>
++#include <mutex>
+ #include <cmath>
+ 
+ #undef FAR
+@@ -652,6 +654,119 @@ struct ChannelEx
+ 				(channel.*channel.StepSamples)(mixl, mixr, mixs, count);
+ 	}
+ 
++	// The state of a channel that can be read by the cpus. It can be computed without generating the samples.
++	struct Position
++	{
++		bool valid;
++		bool enabled;
++		bool keyOff;		// released since valid is true
++		bool loopedRead;	// the looped flag has been cleared by a read, which the channel doesn't know yet
++		bool looped;
++		EGState state;
++		s32 aeg;
++		u32 CA;
++		u32 step;
++		u32 sample;			// number of the next sample
++	};
++
++	bool getPosition(Position& pos, u32 sample) const
++	{
++		if (enabled && ccd->PLFOS != 0)
++			// The pitch isn't constant
++			return false;
++		pos = { true, enabled, false, false, loop.looped != 0, AEG.state, AEG.val, CA, step.full, sample };
++		return true;
++	}
++
++	// Same as StepBatch() for the position. The registers haven't changed since the position is valid.
++	void advance(Position& pos, u32 sample) const
++	{
++		const auto release = [&]() {
++			pos.state = EG_Release;
++			pos.keyOff = true;
++		};
++		const auto disable = [&]() {
++			pos.enabled = false;
++			release();
++			pos.aeg = 0x3FF << EG_STEP_BITS;
++			pos.CA = 0;
++		};
++		const u32 alignMask = ccd->PCMS == ADPCM_STREAM && !ccd->SSCTL ? ~3 : ~0;
++		for (; pos.sample != sample && pos.enabled; pos.sample++)
++		{
++			switch (pos.state)
++			{
++			case EG_Attack:
++				if (AEG.AttackRate != 0)
++				{
++					pos.aeg -= (((u64)pos.aeg << AEG_ATTACK_SHIFT) / AEG.AttackRate) + 1;
++					if (pos.aeg >> EG_STEP_BITS <= 0)
++					{
++						if (!ccd->LPSLNK)
++							pos.state = EG_Decay1;
++						pos.aeg = 0;
++					}
++				}
++				break;
++			case EG_Decay1:
++				pos.aeg += AEG.Decay1Rate;
++				if ((u32)(pos.aeg >> EG_STEP_BITS) >= AEG.Decay2Value)
++					pos.state = EG_Decay2;
++				break;
++			case EG_Decay2:
++				pos.aeg += AEG.Decay2Rate;
++				if (pos.aeg >> EG_STEP_BITS >= 0x3FF)
++				{
++					pos.aeg = 0x3FF << EG_STEP_BITS;
++					release();
++				}
++				break;
++			case EG_Release:
++				pos.aeg += AEG.ReleaseRate;
++				if (pos.aeg >> EG_STEP_BITS >= 0x3FF)
++					disable();
++				break;
++			}
++			if (!pos.enabled)
++				break;
++			pos.step += update_rate;
++			u32 count = pos.step >> 10;
++			pos.step &= 0x3ff;
++			for (; count != 0; count--)
++			{
++				u32 CA = pos.CA + 1;
++				const u32 aligned = CA & alignMask;
++				if (ccd->LPSLNK && pos.state == EG_Attack && CA >= loop.LSA)
++					pos.state = EG_Decay1;
++				if (aligned >= loop.LEA)
++				{
++					if (loop.LSA > loop.LEA)
++					{
++						if (aligned >= loop.LSA)
++						{
++							pos.looped = true;
++							disable();
++							CA = 0;
++						}
++					}
++					else
++					{
++						pos.looped = true;
++						if (ccd->LPCTL)
++							CA = loop.LSA;
++						else
++						{
++							disable();
++							CA = 0;
++						}
++					}
++				}
++				pos.CA = CA;
++			}
++		}
++		pos.sample = sample;
++	}
++
+ 	void SetAegState(EGState newstate)
+ 	{
+ 		AEG.state = newstate;
+@@ -1472,10 +1587,62 @@ ChannelEx ChannelEx::Chans[64];
+ // The samples are generated in batches, when the sound registers are accessed or when a batch is full.
+ constexpr u32 BATCH_SIZE = 32;
+ static u32 pendingSamples;
++static u32 sampleCount;
++static ChannelEx::Position positions[64];
++// When the ticks must run on the sh4 thread, the full batches are still generated by the sound thread.
++constexpr u32 MAX_BATCHES = 4;
++static std::atomic<u32> requestedBatches;
++static std::atomic<u32> completedBatches;
++static std::mutex batchMutex;
++
++static void resetPositions()
++{
++	for (auto& position : positions)
++		position.valid = false;
++}
++
++// Current position of a channel, or null if it can't be computed. In this case all the samples have been generated.
++static ChannelEx::Position *getPosition(u32 channel)
++{
++	const ChannelEx& chan = Chans[channel];
++	ChannelEx::Position& pos = positions[channel];
++	if (pos.valid && !pos.loopedRead && sampleCount - pos.sample > 1024)
++		// Not used recently
++		pos.valid = false;
++	if (pos.valid) {
++		chan.advance(pos, sampleCount);
++		return &pos;
++	}
++	flushSamples();
++	return chan.getPosition(pos, sampleCount) ? &pos : nullptr;
++}
++
++// Must be called when all the samples have been generated and before the state of the channels changes
++static void applyLoopedReads()
++{
++	for (u32 i = 0; i < std::size(positions); i++)
++	{
++		ChannelEx::Position& pos = positions[i];
++		if (pos.valid && pos.loopedRead)
++		{
++			Chans[i].advance(pos, sampleCount);
++			Chans[i].loop.looped = pos.looped;
++			pos.loopedRead = false;
++		}
++	}
++}
++
++bool isKeyOn(u32 channel)
++{
++	const ChannelEx::Position *pos = getPosition(channel);
++	return pos == nullptr || !pos->keyOff;
++}
+ 
+ void init()
+ {
++	finishBatches();
+ 	pendingSamples = 0;
++	resetPositions();
+ 	ChannelEx::initAll();
+ 	beep.init();
+ 	dsp::init();
+@@ -1488,7 +1655,21 @@ void term()
+ 
+ void WriteChannelReg(u32 channel, u32 reg, int size)
+ {
+-	Chans[channel].RegWrite(reg, size);
++	applyLoopedReads();
++	if (reg <= 1)
++	{
++		// May start or stop any channel
++		Chans[channel].RegWrite(reg, size);
++		for (u32 i = 0; i < std::size(positions); i++)
++			if (positions[i].valid)
++				positions[i].valid = Chans[i].getPosition(positions[i], sampleCount);
++	}
++	else
++	{
++		Chans[channel].RegWrite(reg, size);
++		if (positions[channel].valid)
++			positions[channel].valid = Chans[channel].getPosition(positions[channel], sampleCount);
++	}
+ }
+ 
+ void ReadCommonReg(u32 reg,bool byte)
+@@ -1520,26 +1701,37 @@ void ReadCommonReg(u32 reg,bool byte)
+ 	case 0x2811:
+ 		{
+ 			ChannelEx& channel = Chans[CommonData->MSLC];
+-			
+-			CommonData->LP = channel.loop.looped;
++			ChannelEx::Position *pos = getPosition(CommonData->MSLC);
++
++			CommonData->LP = pos != nullptr ? pos->looped : channel.loop.looped;
+ 			if (CommonData->AFSEL == 1)
+ 				WARN_LOG(AICA, "FEG monitor (AFSEL=1) not supported");
+-			s32 aeg = channel.AEG.GetValue();
++			s32 aeg = pos != nullptr ? pos->aeg >> EG_STEP_BITS : channel.AEG.GetValue();
+ 			if (aeg > 0x3BF)
+ 				CommonData->EG = 0x1FFF;
+ 			else
+ 				CommonData->EG = aeg; //AEG is only 10 bits, FEG is 13 bits
+-			CommonData->SGC = channel.AEG.state;
++			CommonData->SGC = pos != nullptr ? pos->state : channel.AEG.state;
+ 
+ 			if (!byte || reg == 0x2811)
+-				channel.loop.looped = 0;
++			{
++				if (pos != nullptr)
++				{
++					pos->looped = false;
++					pos->loopedRead = true;
++				}
++				else {
++					channel.loop.looped = 0;
++				}
++			}
+ 		}
+ 		break;
+ 	case 0x2814: //CA
+ 	case 0x2815: //CA
+ 		{
+ 			const ChannelEx& channel = Chans[CommonData->MSLC];
+-			CommonData->CA = channel.CA;
++			const ChannelEx::Position *pos = getPosition(CommonData->MSLC);
++			CommonData->CA = pos != nullptr ? pos->CA : channel.CA;
+ 			// This helps VC 2K sport games, which don't detect the end of a sound when CA is too close to LEA.
+ 			// Not sure how real hw works but simple tests show it's difficult to get any CA higher than LEA-60 if not worse.
+ 			if (channel.loop.LEA > channel.loop.LSA && channel.loop.LEA > 3)
+@@ -1654,8 +1846,22 @@ static void mixSamples(u32 count)
+ 		memcpy(dsp::state.MIXS, mixs[count - 1], sizeof(dsp::state.MIXS));
+ }
+ 
++void finishBatches()
++{
++	if (completedBatches.load(std::memory_order_acquire) == requestedBatches.load(std::memory_order_acquire))
++		return;
++	const std::lock_guard<std::mutex> _(batchMutex);
++	u32 completed = completedBatches.load(std::memory_order_relaxed);
++	while (completed != requestedBatches.load(std::memory_order_acquire))
++	{
++		mixSamples(BATCH_SIZE);
++		completedBatches.store(++completed, std::memory_order_release);
++	}
++}
++
+ void flushSamples()
+ {
++	finishBatches();
+ 	if (pendingSamples != 0)
+ 	{
+ 		const u32 count = pendingSamples;
+@@ -1666,12 +1872,27 @@ void flushSamples()
+ 
+ void AICA_Sample()
+ {
+-	if (++pendingSamples == BATCH_SIZE)
++	sampleCount++;
++	if (++pendingSamples < BATCH_SIZE)
++		return;
++	if (canUseSoundThread())
++	{
++		pendingSamples = 0;
++		const u32 requested = requestedBatches.load(std::memory_order_relaxed) + 1;
++		requestedBatches.store(requested, std::memory_order_release);
++		if (requested - completedBatches.load(std::memory_order_relaxed) > MAX_BATCHES)
++			finishBatches();
++		else
++			wakeSoundThread();
++	}
++	else {
+ 		flushSamples();
++	}
+ }
+ 
+ void serialize(Serializer& ser)
+ {
++	applyLoopedReads();
+ 	for (const ChannelEx& channel : Chans)
+ 	{
+ 		ser << channel.SA;
+@@ -1708,7 +1929,9 @@ void serialize(Serializer& ser)
+ 
+ void deserialize(Deserializer& deser)
+ {
++	finishBatches();
+ 	pendingSamples = 0;
++	resetPositions();
+ 	for (ChannelEx& channel : Chans)
+ 	{
+ 		channel.quiet = true;
+diff --git a/core/hw/aica/sgc_if.h b/core/hw/aica/sgc_if.h
+index 3c7c37a3..86b65803 100644
+--- a/core/hw/aica/sgc_if.h
++++ b/core/hw/aica/sgc_if.h
+@@ -7,6 +7,8 @@ namespace aica::sgc
+ void AICA_Sample();
+ // Generates the samples that are due. Must be called before accessing the sound registers.
+ void flushSamples();
++// Waits for the samples that are being generated by the sound thread
++void finishBatches();
+ 
+ void WriteChannelReg(u32 channel, u32 reg, int size);
+ 
+@@ -44,6 +46,8 @@ union fp_20_12
+ typedef s32 SampleType;
+ 
+ void ReadCommonReg(u32 reg, bool byte);
++// Returns false if the envelope generator has released the channel since it was started
++bool isKeyOn(u32 channel);
+ void serialize(Serializer& ctx);
+ void deserialize(Deserializer& ctx);
+ void vmuBeep(int on, int period);
+diff --git a/core/hw/mem/addrspace.cpp b/core/hw/mem/addrspace.cpp
+index 399c53fb..551fb227 100644
+--- a/core/hw/mem/addrspace.cpp
++++ b/core/hw/mem/addrspace.cpp
+@@ -1,3 +1,4 @@
++#include "hw/sh4/modules/mmu_space.h"
+ #include "addrspace.h"
+ #include "hw/aica/aica_if.h"
+ #include "hw/pvr/pvr_mem.h"
+@@ -401,8 +402,13 @@ static void termMappings()
+ 	}
+ }
+ 
++u32 getElanRamOffset() {
++	return MAP_ERAM_START_OFFSET;
++}
++
+ void initMappings()
+ {
++	mmuspace::term();
+ 	termMappings();
+ 	// Fallback to statically allocated buffers, this results in slow-ops being generated.
+ 	if (ram_base == nullptr)
+@@ -448,6 +454,7 @@ void initMappings()
+ 		vram.setRegion(&ram_base[0x04000000], VRAM_SIZE); // Points to first vram mirror (writable and lockable)
+ 		mem_b.setRegion(&ram_base[0x0C000000], RAM_SIZE); // Main memory, first mirror
+ 		elan::RAM = &ram_base[0x0A000000];
++		mmuspace::initDirect();
+ 	}
+ 
+ 	// Clear out memory
+@@ -463,6 +470,7 @@ void initMappings()
+ 
+ void release()
+ {
++	mmuspace::term();
+ 	if (ram_base != nullptr)
+ 	{
+ 		virtmem::destroy();
+@@ -481,11 +489,13 @@ void protectVram(u32 addr, u32 size)
+ #ifndef __SWITCH__
+ 	if (virtmemEnabled())
+ 	{
++		mmuspace::protectVram(addr, size, true);
+ 		virtmem::region_lock(ram_base + 0x04000000 + addr, size);	// P0
+ 		//virtmem::region_lock(ram_base + 0x06000000 + addr, size);	// P0 - mirror
+ 		if (VRAM_SIZE == 0x800000)
+ 		{
+ 			// wraps when only 8MB VRAM
++			mmuspace::protectVram(addr + VRAM_SIZE, size, true);
+ 			virtmem::region_lock(ram_base + 0x04000000 + addr + VRAM_SIZE, size);	// P0 wrap
+ 			//virtmem::region_lock(ram_base + 0x06000000 + addr + VRAM_SIZE, size);	// P0 mirror wrap
+ 		}
+@@ -503,11 +513,13 @@ void unprotectVram(u32 addr, u32 size)
+ #ifndef __SWITCH__
+ 	if (virtmemEnabled())
+ 	{
++		mmuspace::protectVram(addr, size, false);
+ 		virtmem::region_unlock(ram_base + 0x04000000 + addr, size);		// P0
+ 		//virtmem::region_unlock(ram_base + 0x06000000 + addr, size);	// P0 - mirror
+ 		if (VRAM_SIZE == 0x800000)
+ 		{
+ 			// wraps when only 8MB VRAM
++			mmuspace::protectVram(addr + VRAM_SIZE, size, false);
+ 			virtmem::region_unlock(ram_base + 0x04000000 + addr + VRAM_SIZE, size);		// P0 wrap
+ 			//virtmem::region_unlock(ram_base + 0x06000000 + addr + VRAM_SIZE, size);	// P0 mirror wrap
+ 		}
+@@ -525,6 +537,9 @@ u32 getVramOffset(void *addr)
+ 	if (virtmemEnabled())
+ 	{
+ 		ptrdiff_t offset = (u8*)addr - ram_base;
++		u32 directOffset;
++		if (mmuspace::getDirectOffset(addr, directOffset))
++			offset = directOffset;
+ 		if (offset < 0 || offset >= 0x20000000)
+ 			return -1;
+ 		if ((offset >> 24) != 4)
+diff --git a/core/hw/mem/addrspace.h b/core/hw/mem/addrspace.h
+index e51e6625..7fc34d0d 100644
+--- a/core/hw/mem/addrspace.h
++++ b/core/hw/mem/addrspace.h
+@@ -70,6 +70,7 @@ void *readConst(u32 addr, bool& ismem, u32 sz);
+ void *writeConst(u32 addr, bool& ismem, u32 sz);
+ 
+ extern u8* ram_base;
++u32 getElanRamOffset();	// in the memory file
+ 
+ static inline bool virtmemEnabled() {
+ 	return ram_base != nullptr;
+diff --git a/core/hw/sh4/CMakeLists.txt b/core/hw/sh4/CMakeLists.txt
+index b0766126..bd95d2a7 100644
+--- a/core/hw/sh4/CMakeLists.txt
++++ b/core/hw/sh4/CMakeLists.txt
+@@ -29,6 +29,8 @@ target_sources(${PROJECT_NAME} PRIVATE
+         modules/intc.cpp
+         modules/mmu.cpp
+         modules/mmu.h
++        modules/mmu_space.cpp
++        modules/mmu_space.h
+         modules/modules.h
+         modules/rtc.cpp
+         modules/serial.cpp
+diff --git a/core/hw/sh4/dyna/blockmanager.cpp b/core/hw/sh4/dyna/blockmanager.cpp
+index f4d93df7..86e4f908 100644
+--- a/core/hw/sh4/dyna/blockmanager.cpp
++++ b/core/hw/sh4/dyna/blockmanager.cpp
+@@ -46,7 +46,7 @@ u32 unprotected_blocks;
+ 
+ // addr must be a physical address
+ // This returns an executable address
+-static DynarecCodeEntryPtr DYNACALL bm_GetCode(u32 addr)
++DynarecCodeEntryPtr DYNACALL bm_GetCode(u32 addr)
+ {
+ 	DynarecCodeEntryPtr rv = FPCA(addr);
+ 
+@@ -151,7 +151,7 @@ DynarecCodeEntryPtr DYNACALL bm_GetCodeByVAddr(u32 addr)
+ 	}
+ #ifdef FAST_MMU
+ 	else if ((addr >> 31) == 0)
+-		mmuAddressLUT[addr >> 12] = paddr & ~0xfff;
++		mmuspace::setAddress(addr, paddr);
+ #endif
+ 
+ 	return bm_GetCode(paddr);
+@@ -285,6 +285,7 @@ void bm_Reset()
+ 	bm_CleanupDeletedBlocks();
+ 	protected_blocks = 0;
+ 	unprotected_blocks = 0;
++	mmuspace::unprotectAll();
+ 
+ #ifndef __SWITCH__
+ 	if (addrspace::virtmemEnabled())
+@@ -314,6 +315,7 @@ void bm_Reset()
+ void bm_LockPage(u32 addr, u32 size)
+ {
+ 	addr = addr & (RAM_MASK - PAGE_MASK);
++	mmuspace::protect(addr, size, true);
+ 	if (addrspace::virtmemEnabled())
+ 		virtmem::region_lock(addrspace::ram_base + 0x0C000000 + addr, size);
+ 	else
+@@ -323,6 +325,7 @@ void bm_LockPage(u32 addr, u32 size)
+ void bm_UnlockPage(u32 addr, u32 size)
+ {
+ 	addr = addr & (RAM_MASK - PAGE_MASK);
++	mmuspace::protect(addr, size, false);
+ 	if (addrspace::virtmemEnabled())
+ 		virtmem::region_unlock(addrspace::ram_base + 0x0C000000 + addr, size);
+ 	else
+@@ -540,9 +543,13 @@ u32 bm_getRamOffset(void *p)
+ #ifndef __SWITCH__
+ 	if (addrspace::virtmemEnabled())
+ 	{
+-		if ((u8 *)p < addrspace::ram_base || (u8 *)p >= addrspace::ram_base + 0x20000000)
+-			return -1;
+-		u32 addr = (u8*)p - addrspace::ram_base;
++		u32 addr;
++		if (!mmuspace::getDirectOffset(p, addr))
++		{
++			if ((u8 *)p < addrspace::ram_base || (u8 *)p >= addrspace::ram_base + 0x20000000)
++				return -1;
++			addr = (u8*)p - addrspace::ram_base;
++		}
+ 		if (!IsOnRam(addr))
+ 			return -1;
+ 		return addr & RAM_MASK;
+diff --git a/core/hw/sh4/dyna/blockmanager.h b/core/hw/sh4/dyna/blockmanager.h
+index d72d1880..16d66180 100644
+--- a/core/hw/sh4/dyna/blockmanager.h
++++ b/core/hw/sh4/dyna/blockmanager.h
+@@ -68,6 +68,7 @@ struct RuntimeBlockInfo
+ 
+ void bm_WriteBlockMap(const std::string& file);
+ 
++DynarecCodeEntryPtr DYNACALL bm_GetCode(u32 addr);	// physical address
+ DynarecCodeEntryPtr DYNACALL bm_GetCodeByVAddr(u32 addr);
+ RuntimeBlockInfoPtr bm_GetBlock(void* dynarec_code);
+ RuntimeBlockInfoPtr bm_GetStaleBlock(void* dynarec_code);
+diff --git a/core/hw/sh4/dyna/driver.cpp b/core/hw/sh4/dyna/driver.cpp
+index 43785fd3..57ff0cea 100644
+--- a/core/hw/sh4/dyna/driver.cpp
++++ b/core/hw/sh4/dyna/driver.cpp
+@@ -369,6 +369,50 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
+ 	return (void*)rv;
+ }
+ 
++void* DYNACALL rdv_LinkBlockMmu(u8* code)
++{
++	const u32 target = Sh4cntx.pc;
++	RuntimeBlockInfoPtr rbi = bm_GetBlock(code);
++	const bool samePage = rbi && ((target ^ rbi->vaddr) & ~0xfff) == 0;
++
++	DynarecCodeEntryPtr rv = ngen_FailedToFindBlock;
++	RuntimeBlockInfoPtr next;
++	if (samePage)
++	{
++		// No need to translate the address
++		next = bm_GetBlock((rbi->addr & ~0xfff) | (target & 0xfff));
++		if (next)
++			rv = (DynarecCodeEntryPtr)CC_RW2RX(next->code);
++	}
++	else
++		rv = bm_GetCodeByVAddr(target);
++	if (rv == ngen_FailedToFindBlock)
++		rv = rdv_FailedToFindBlock(Sh4cntx.pc);
++
++	// The current block may have been discarded, and an exception may have been raised
++	if (!rbi || Sh4cntx.pc != target || bm_GetBlock(code) != rbi)
++		return (void *)rv;
++	next = bm_GetBlock((void *)rv);
++	if (!next || next->vaddr != target)
++		// Will be compiled again for this address
++		return (void *)rv;
++
++	const bool branch = rbi->BranchBlock == target;
++	if (next->temp_block)
++		rbi->relink_data |= branch ? 1 : 2;
++	else
++	{
++		if (branch)
++			rbi->pBranchBlock = next.get();
++		if (rbi->NextBlock == target)
++			rbi->pNextBlock = next.get();
++		next->AddRef(rbi);
++	}
++	rbi->Relink();
++
++	return (void *)rv;
++}
++
+ void Sh4Recompiler::Reset(bool hard)
+ {
+ 	super::Reset(hard);
+diff --git a/core/hw/sh4/dyna/idle_skip.cpp b/core/hw/sh4/dyna/idle_skip.cpp
+index 1b0cba45..0b4b78ce 100644
+--- a/core/hw/sh4/dyna/idle_skip.cpp
++++ b/core/hw/sh4/dyna/idle_skip.cpp
+@@ -9,6 +9,7 @@
+ #include "hw/sh4/sh4_core.h"
+ #include "hw/sh4/sh4_if.h"
+ #include "hw/sh4/sh4_mem.h"
++#include "hw/sh4/modules/mmu.h"
+ #include "hw/aica/aica_if.h"
+ #include "hw/holly/sb.h"
+ #include "hw/pvr/pvr_regs.h"
+@@ -27,9 +28,9 @@ Entry entries[ENTRY_COUNT];
+ namespace
+ {
+ 
+-constexpr u32 MAX_BLOCKS = 12;
+-constexpr u32 MAX_OPS = 96;
+-constexpr u32 MAX_VARS = 96;
++constexpr u32 MAX_BLOCKS = 20;
++constexpr u32 MAX_OPS = 160;
++constexpr u32 MAX_VARS = 160;
+ constexpr s64 UNLIMITED = std::numeric_limits<s64>::max();
+ 
+ // A value that changes by a constant step at every iteration
+@@ -87,6 +88,8 @@ struct Loop
+ 	u32 cycles = 0;
+ 	bool readsSound = false;	// sound memory, modified by the arm7
+ 	std::vector<Block> blocks;
++	std::vector<std::pair<u32, u32>> pages;	// virtual and physical addresses of the pages if the MMU is on
++	bool fpu = false;
+ 	std::vector<u8> code;
+ 	std::vector<Op> ops;
+ 	std::vector<Reg> regs;
+@@ -98,6 +101,8 @@ struct Loop
+ 		cycles = 0;
+ 		readsSound = false;
+ 		blocks.clear();
++		pages.clear();
++		fpu = false;
+ 		code.clear();
+ 		ops.clear();
+ 		regs.clear();
+@@ -107,7 +112,31 @@ struct Loop
+ };
+ 
+ std::unique_ptr<Loop> loops[ENTRY_COUNT];
+-int backoff[ENTRY_COUNT];
++
++// Blocks that aren't part of a loop that can be skipped. They are tried less and less often.
++struct Failure
++{
++	u32 pc;
++	int count;	// time slices between the last two tries
++	int wait;	// time slices until the next try
++};
++constexpr u32 FAILURE_COUNT = 4096;	// power of 2
++Failure failures[FAILURE_COUNT];
++
++// Physical address, or -1 if the page hasn't been used yet
++u32 translate(u32 addr)
++{
++#ifdef FAST_MMU
++	if (mmu_enabled() && (addr >> 30) != 2)
++	{
++		if ((addr >> 31) != 0)
++			return -1;
++		const u32 page = mmuAddressLUT[addr >> 12];
++		return page == 0 ? -1 : page | (addr & 0xfff);
++	}
++#endif
++	return addr;
++}
+ 
+ bool isRam(u32 addr) {
+ 	return (addr >> 29) != 7 && ((addr >> 26) & 7) == 3;
+@@ -511,6 +540,18 @@ private:
+ 		return var;
+ 	}
+ 
++	u32 translate(u32 addr)
++	{
++		const u32 paddr = idleskip::translate(addr);
++		if (mmu_enabled() && paddr != (u32)-1)
++		{
++			const auto page = std::make_pair(addr & ~0xfff, paddr & ~0xfff);
++			if (std::find(loop.pages.begin(), loop.pages.end(), page) == loop.pages.end())
++				loop.pages.push_back(page);
++		}
++		return paddr;
++	}
++
+ 	bool recordOp(const shil_opcode& opcode)
+ 	{
+ 		if (!isSupported(opcode.op) || loop.ops.size() == MAX_OPS || !opcode.rd2.is_null())
+@@ -531,7 +572,10 @@ private:
+ 				return false;
+ 			op.size = opcode.size;
+ 			op.expected = loop.vars[rs1].v + loop.vars[rs3].v;
+-			const int mem = memory(op.expected, op.size, op.op == shop_writem);
++			const u32 addr = translate(op.expected);
++			if (addr == (u32)-1)
++				return false;
++			const int mem = memory(addr, op.size, op.op == shop_writem);
+ 			if (mem == -1)
+ 				return false;
+ 			op.mem = mem;
+@@ -560,11 +604,15 @@ private:
+ 
+ 	bool recordBlock(u32& pc)
+ 	{
+-		RuntimeBlockInfoPtr block = bm_GetBlock(pc);
++		const u32 addr = translate(pc);
++		if (addr == (u32)-1)
++			return false;
++		RuntimeBlockInfoPtr block = bm_GetBlock(addr);
+ 		if (block == nullptr || block->vaddr != pc || block->temp_block
+ 				|| block->guest_cycles == 0 || block->guest_cycles > SH4_TIMESLICE)
+ 			return false;
+-		Block b { block->addr, bm_GetCodeByVAddr(pc), 0, 0 };
++		Block b { block->addr, bm_GetCode(addr), 0, 0 };
++		loop.fpu |= block->has_fpu_op;
+ 		if (!block->read_only && !isBios(block->addr))
+ 		{
+ 			b.codeSize = block->sh4_code_size;
+@@ -628,9 +676,12 @@ private:
+ 
+ bool isValid(const Loop& loop)
+ {
++	for (const auto& [vaddr, paddr] : loop.pages)
++		if (translate(vaddr) != paddr)
++			return false;
+ 	for (const Block& block : loop.blocks)
+ 	{
+-		if (bm_GetCodeByVAddr(block.addr) != block.code)
++		if (bm_GetCode(block.addr) != block.code)
+ 			return false;
+ 		if (block.codeSize != 0 && memcmp(GetMemPtr(block.addr, block.codeSize), &loop.code[block.codeOffset], block.codeSize))
+ 			return false;
+@@ -707,22 +758,34 @@ void DYNACALL skip(u32 pc)
+ 		// Nothing to skip
+ 		return;
+ 
++	Failure& failure = failures[(pc >> 1) & (FAILURE_COUNT - 1)];
++	if (failure.pc != pc)
++		failure = { pc, 0, 0 };
++	if (failure.wait > 0)
++	{
++		const int wait = std::min(failure.wait, 256);
++		failure.wait -= wait;
++		entry.count = -wait;
++		return;
++	}
++
+ 	std::unique_ptr<Loop>& loop = loops[index];
+ 	if (loop == nullptr)
+ 		loop = std::make_unique<Loop>();
+-	else if (loop->pc == pc && !loop->blocks.empty() && isValid(*loop) && advance(*loop, ctx))
++	else if (loop->pc == pc && !loop->blocks.empty() && isValid(*loop)
++			&& !(mmu_enabled() && loop->fpu && ctx.sr.FD == 1) && advance(*loop, ctx))
+ 		return;
+ 
+ 	loop->clear();
+-	if (Recorder(*loop, ctx).record(pc) && advance(*loop, ctx))
++	if (Recorder(*loop, ctx).record(pc) && !(mmu_enabled() && loop->fpu && ctx.sr.FD == 1) && advance(*loop, ctx))
+ 	{
+-		backoff[index] = 0;
++		failure.count = 0;
+ 		return;
+ 	}
+ 	loop->clear();
+ 	// Try again later, less and less often
+-	backoff[index] = std::clamp(backoff[index] * 2, 16, 65536);
+-	entry.count = -backoff[index];
++	failure.count = std::clamp(failure.count * 2, 16, 65536);
++	failure.wait = failure.count;
+ }
+ 
+ void reset()
+@@ -731,8 +794,9 @@ void reset()
+ 	{
+ 		entries[i] = { 0xffffffff, FIRST_TRY };
+ 		loops[i].reset();
+-		backoff[i] = 0;
+ 	}
++	for (Failure& failure : failures)
++		failure = { 0xffffffff, 0, 0 };
+ }
+ 
+ } // namespace idleskip
+diff --git a/core/hw/sh4/dyna/ngen.h b/core/hw/sh4/dyna/ngen.h
+index 12301fb4..ea8a48e1 100644
+--- a/core/hw/sh4/dyna/ngen.h
++++ b/core/hw/sh4/dyna/ngen.h
+@@ -29,6 +29,8 @@ void rdv_SetFailedToFindBlockHandler(void (*handler)());
+ 
+ //code -> pointer to code of block, dpc -> if dynamic block, pc. if cond, 0 for next, 1 for branch
+ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc);
++//Same thing when the MMU is on. The address of the next block is in Sh4cntx.pc
++void* DYNACALL rdv_LinkBlockMmu(u8* code);
+ // Address of the block that follows the one code belongs to, when leaving the main loop
+ u32 DYNACALL rdv_NextPc(u8 *code, u32 dpc);
+ 
+diff --git a/core/hw/sh4/modules/ccn.cpp b/core/hw/sh4/modules/ccn.cpp
+index ae5003b5..3196c7dd 100644
+--- a/core/hw/sh4/modules/ccn.cpp
++++ b/core/hw/sh4/modules/ccn.cpp
+@@ -27,12 +27,12 @@ static void CCN_PTEH_write(u32 addr, u32 value)
+ {
+ 	CCN_PTEH_type temp;
+ 	temp.reg_data = value & 0xfffffcff;
++	const bool processChanged = temp.ASID != CCN_PTEH.ASID;
++	CCN_PTEH = temp;
+ #ifdef FAST_MMU
+-	if (temp.ASID != CCN_PTEH.ASID)
++	if (processChanged)
+ 		mmuAddressLUTFlush(false);
+ #endif
+-
+-	CCN_PTEH = temp;
+ }
+ 
+ static void CCN_MMUCR_write(u32 addr, u32 value)
+diff --git a/core/hw/sh4/modules/fastmmu.cpp b/core/hw/sh4/modules/fastmmu.cpp
+index c161a883..58c8f56a 100644
+--- a/core/hw/sh4/modules/fastmmu.cpp
++++ b/core/hw/sh4/modules/fastmmu.cpp
+@@ -54,6 +54,8 @@ static u16 bucket_index(u32 address, int size, u32 asid)
+ 
+ static void cache_entry(const TLB_Entry &entry)
+ {
++	const u32 pageSize = ~mmu_mask[entry.Data.SZ1 * 2 + entry.Data.SZ0] + 1;
++	mmuspace::entryAdded(entry.Address.VPN << 10, pageSize, entry.Address.ASID, entry.Data.SH == 1);
+ 	if (entry.Data.SZ0 == 0 && entry.Data.SZ1 == 0)
+ 		return;
+ 	if (full_table_size >= std::size(full_table))
+diff --git a/core/hw/sh4/modules/mmu.cpp b/core/hw/sh4/modules/mmu.cpp
+index af9de30e..6d79475e 100644
+--- a/core/hw/sh4/modules/mmu.cpp
++++ b/core/hw/sh4/modules/mmu.cpp
+@@ -460,7 +460,12 @@ void mmu_set_state()
+ }
+ 
+ #ifdef FAST_MMU
+-u32 mmuAddressLUT[0x100000];
++static u32 defaultAddressLUT[mmuspace::LUT_SIZE / sizeof(u32)];
++u32 *mmuAddressLUT = defaultAddressLUT;
++
++void mmuResetAddressLUT() {
++	mmuAddressLUT = defaultAddressLUT;
++}
+ #endif
+ 
+ void MMU_init()
+@@ -482,8 +487,8 @@ void MMU_init()
+ 	mmu_set_state();
+ #ifdef FAST_MMU
+ 	// pre-fill kernel memory
+-	for (u32 vpn = std::size(mmuAddressLUT) / 2; vpn < std::size(mmuAddressLUT); vpn++)
+-		mmuAddressLUT[vpn] = vpn << 12;
++	for (u32 vpn = std::size(defaultAddressLUT) / 2; vpn < std::size(defaultAddressLUT); vpn++)
++		defaultAddressLUT[vpn] = vpn << 12;
+ #endif
+ }
+ 
+diff --git a/core/hw/sh4/modules/mmu.h b/core/hw/sh4/modules/mmu.h
+index a7d3206c..0c433794 100644
+--- a/core/hw/sh4/modules/mmu.h
++++ b/core/hw/sh4/modules/mmu.h
+@@ -117,13 +117,21 @@ template<typename T> void DYNACALL mmu_WriteMem(u32 adr, T data);
+ void mmu_TranslateSQW(u32 adr, u32* out);
+ 
+ #ifdef FAST_MMU
++#include "mmu_space.h"
++
+ // maps 4K virtual page number to physical address
+-extern u32 mmuAddressLUT[0x100000];
++extern u32 *mmuAddressLUT;
++void mmuResetAddressLUT();
+ 
+ static inline void mmuAddressLUTFlush(bool full)
+ {
+ 	if (full)
+-		memset(mmuAddressLUT, 0, sizeof(mmuAddressLUT) / 2);	// flush user memory
++	{
++		if (!mmuspace::flush())
++			memset(mmuAddressLUT, 0, mmuspace::LUT_SIZE / 2);	// flush user memory
++	}
++	else if (mmuspace::active())
++		mmuspace::select();
+ 	else
+ 	{
+ 		constexpr u32 slotPages = (32 * 1024 * 1024) >> 12;
+diff --git a/core/hw/sh4/modules/mmu_space.cpp b/core/hw/sh4/modules/mmu_space.cpp
+new file mode 100644
+index 00000000..2407f8eb
+--- /dev/null
++++ b/core/hw/sh4/modules/mmu_space.cpp
+@@ -0,0 +1,424 @@
++#include "mmu_space.h"
++#include "mmu.h"
++#include "cfg/option.h"
++#include "hw/mem/addrspace.h"
++#include "hw/sh4/sh4_mem.h"
++
++#if defined(FAST_MMU) && FEAT_SHREC == DYNAREC_JIT && HOST_CPU == CPU_ARM64 && defined(__linux__) && !defined(__ANDROID__) && !defined(__SWITCH__)
++#define MMU_SPACE
++#include <algorithm>
++#include <vector>
++#include <sys/mman.h>
++#include <unistd.h>
++
++namespace virtmem {
++extern int vmem_fd;
++}
++#endif
++
++namespace mmuspace
++{
++
++u8 *base;
++u8 *directBase;
++
++#ifdef MMU_SPACE
++
++constexpr size_t SPACE_SIZE = LUT_SIZE + 4_GB;
++constexpr u32 PAGE = 4_KB;
++constexpr u32 SLOT_SIZE = 32_MB;		// Windows CE maps the current process there
++constexpr size_t SLOT_LUT_SIZE = SLOT_SIZE / PAGE * sizeof(u32);
++constexpr u32 MAX_SPACES = 8;
++
++struct Space
++{
++	u8 *base;
++	u32 asid;
++	u32 pages;		// number of user pages mapped
++};
++
++struct NewEntry
++{
++	u32 vaddr;
++	u32 size;
++	u32 asid;
++	bool shared;
++};
++
++static Space spaces[MAX_SPACES];
++static u32 spaceCount;
++static u32 nextVictim;
++static Space *current;
++static int lutFd = -1;
++static bool failed;
++static std::vector<NewEntry> newEntries;
++static std::vector<bool> protectedPages;
++// For each page of RAM, where it is mapped: space number << 20 | virtual page number
++static std::vector<std::vector<u32>> aliases;
++
++static u32 *getLut(const Space& space) {
++	return (u32 *)(space.base - LUT_SIZE);
++}
++
++static void unmap(u8 *p, size_t size)
++{
++	if (mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
++		die("mmap failed");
++}
++
++static void setProtection(u8 *p, size_t size, bool on)
++{
++	if (mprotect(p, size, on ? PROT_READ : PROT_READ | PROT_WRITE) != 0)
++		die("mprotect failed");
++}
++
++constexpr u32 DIRECT_AREAS[] { 0, 0x80000000, 0xa0000000 };	// P0, P1, P2
++
++void initDirect()
++{
++	if (!addrspace::virtmemEnabled() || virtmem::vmem_fd < 0 || PAGE_SIZE != PAGE)
++		return;
++	u8 *p = (u8 *)mmap(nullptr, 4_GB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++	if (p == MAP_FAILED)
++		return;
++	const auto map = [p](u32 start, u32 end, u32 offset, u32 size) {
++		for (u32 area : DIRECT_AREAS)
++			for (u32 addr = start; addr < end; addr += size)
++				if (mmap(p + area + addr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, virtmem::vmem_fd, offset) == MAP_FAILED)
++					return false;
++		return true;
++	};
++	// Same as addrspace::initMappings()
++	if (!map(0x04000000, 0x05000000, RAM_SIZE, VRAM_SIZE)
++			|| !map(0x06000000, 0x07000000, RAM_SIZE, VRAM_SIZE)
++			|| !map(0x0a000000, 0x0c000000, addrspace::getElanRamOffset(), 32_MB)
++			|| !map(0x0c000000, 0x10000000, 0, RAM_SIZE))
++	{
++		WARN_LOG(VMEM, "Can't map the P0-P2 address space");
++		munmap(p, 4_GB);
++		return;
++	}
++	directBase = p;
++}
++
++bool getDirectOffset(const void *p, u32& offset)
++{
++	if (directBase == nullptr || (const u8 *)p < directBase || (const u8 *)p >= directBase + 4_GB)
++		return false;
++	const u32 addr = (const u8 *)p - directBase;
++	for (u32 area : DIRECT_AREAS)
++		if ((addr & 0xe0000000) == area)
++		{
++			offset = addr & 0x1fffffff;
++			return true;
++		}
++	return false;
++}
++
++void protectVram(u32 offset, u32 size, bool on)
++{
++	if (directBase == nullptr)
++		return;
++	const u32 inPage = offset & (PAGE - 1);
++	for (u32 area : DIRECT_AREAS)
++		setProtection(directBase + area + 0x04000000 + offset - inPage, size + inPage, on);
++}
++
++static bool isRam(u32 paddr) {
++	return ((paddr >> 26) & 7) == 3;
++}
++
++static bool create(Space& space)
++{
++	u8 *p = (u8 *)mmap(nullptr, SPACE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++	if (p == MAP_FAILED)
++		return false;
++	space.base = p + LUT_SIZE;
++	space.pages = 0;
++	// The addresses of the current process are its own, the others are common to all of them
++	if (mmap(p, LUT_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, lutFd, 0) == MAP_FAILED
++			|| mmap(p, SLOT_LUT_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED
++			// P1 and P2 aren't translated
++			|| mmap(space.base + 0x8c000000, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, virtmem::vmem_fd, 0) == MAP_FAILED
++			|| mmap(space.base + 0xac000000, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, virtmem::vmem_fd, 0) == MAP_FAILED)
++	{
++		munmap(p, SPACE_SIZE);
++		space.base = nullptr;
++		return false;
++	}
++	for (u32 page = 0; page < protectedPages.size(); page++)
++		if (protectedPages[page])
++		{
++			setProtection(space.base + 0x8c000000 + page * PAGE, PAGE, true);
++			setProtection(space.base + 0xac000000 + page * PAGE, PAGE, true);
++		}
++	return true;
++}
++
++static void removeAlias(u32 paddr, u32 alias)
++{
++	auto& list = aliases[(paddr & RAM_MASK) / PAGE];
++	list.erase(std::remove(list.begin(), list.end(), alias), list.end());
++}
++
++static void removePage(u32 id, u32 vaddr)
++{
++	u32& paddr = getLut(spaces[id])[vaddr / PAGE];
++	if (paddr != 0 && isRam(paddr))
++	{
++		unmap(spaces[id].base + vaddr, PAGE);
++		removeAlias(paddr, id << 20 | vaddr / PAGE);
++	}
++}
++
++// Removes the user pages of a process
++static void clear(Space& space)
++{
++	if (space.pages != 0)
++	{
++		unmap(space.base, 2_GB);
++		space.pages = 0;
++		const u32 id = &space - &spaces[0];
++		for (auto& list : aliases)
++			list.erase(std::remove_if(list.begin(), list.end(), [id](u32 alias) { return alias >> 20 == id; }), list.end());
++	}
++	memset(getLut(space), 0, SLOT_LUT_SIZE);
++}
++
++static void setCurrent(Space& space)
++{
++	current = &space;
++	base = space.base;
++	mmuAddressLUT = getLut(space);
++}
++
++// The translations added since the last process change may replace existing ones
++static void applyNewEntries()
++{
++	for (const NewEntry& entry : newEntries)
++	{
++		for (u32 id = 0; id < spaceCount; id++)
++		{
++			Space& space = spaces[id];
++			if (!entry.shared && space.asid != entry.asid)
++				continue;
++			u32 *lut = getLut(space);
++			for (u32 addr = entry.vaddr; addr < entry.vaddr + entry.size && addr < SLOT_SIZE; addr += PAGE)
++			{
++				removePage(id, addr);
++				lut[addr / PAGE] = 0;
++			}
++		}
++	}
++	newEntries.clear();
++}
++
++void select()
++{
++	if (current == nullptr)
++		return;
++	applyNewEntries();
++	const u32 asid = CCN_PTEH.ASID;
++	if (current->asid == asid)
++		return;
++	for (u32 i = 0; i < spaceCount; i++)
++		if (spaces[i].asid == asid)
++		{
++			setCurrent(spaces[i]);
++			return;
++		}
++	if (spaceCount < MAX_SPACES && create(spaces[spaceCount]))
++	{
++		Space& space = spaces[spaceCount++];
++		space.asid = asid;
++		setCurrent(space);
++		return;
++	}
++	Space& space = spaces[nextVictim++ % spaceCount];
++	clear(space);
++	space.asid = asid;
++	setCurrent(space);
++}
++
++void start()
++{
++	if (current != nullptr)
++	{
++		select();
++		return;
++	}
++	base = (u8 *)mmuAddressLUT + LUT_SIZE;
++	// Net rollback needs to know about all the pages that are written to
++	if (failed || !addrspace::virtmemEnabled() || virtmem::vmem_fd < 0 || PAGE_SIZE != PAGE || config::GGPOEnable)
++		return;
++
++	failed = true;
++	lutFd = memfd_create("mmulut", MFD_CLOEXEC);
++	if (lutFd < 0)
++		return;
++	protectedPages.resize(RAM_SIZE / PAGE);
++	aliases.resize(RAM_SIZE / PAGE);
++	if (ftruncate(lutFd, LUT_SIZE) != 0 || !create(spaces[0]))
++	{
++		WARN_LOG(VMEM, "Can't map the MMU address space");
++		close(lutFd);
++		lutFd = -1;
++		return;
++	}
++	failed = false;
++	spaceCount = 1;
++	spaces[0].asid = CCN_PTEH.ASID;
++	u32 *lut = getLut(spaces[0]);
++	for (u32 vpn = LUT_SIZE / sizeof(u32) / 2; vpn < LUT_SIZE / sizeof(u32); vpn++)
++		lut[vpn] = vpn * PAGE;
++	setCurrent(spaces[0]);
++	NOTICE_LOG(VMEM, "MMU address space mapped");
++}
++
++void term()
++{
++	for (u32 i = 0; i < spaceCount; i++)
++		munmap(spaces[i].base - LUT_SIZE, SPACE_SIZE);
++	spaceCount = 0;
++	current = nullptr;
++	failed = false;
++	if (lutFd >= 0)
++		close(lutFd);
++	lutFd = -1;
++	newEntries.clear();
++	protectedPages.clear();
++	aliases.clear();
++	if (directBase != nullptr)
++		munmap(directBase, 4_GB);
++	directBase = nullptr;
++	mmuResetAddressLUT();
++	base = (u8 *)mmuAddressLUT + LUT_SIZE;
++}
++
++bool active() {
++	return current != nullptr;
++}
++
++void entryAdded(u32 vaddr, u32 size, u32 asid, bool shared)
++{
++	if (current != nullptr && vaddr < SLOT_SIZE)
++		newEntries.push_back({ vaddr, size, asid, shared });
++}
++
++void setAddress(u32 vaddr, u32 paddr)
++{
++	vaddr &= ~(PAGE - 1);
++	paddr &= ~(PAGE - 1);
++	u32& entry = mmuAddressLUT[vaddr / PAGE];
++	if (current != nullptr && entry != 0 && entry != paddr)
++	{
++		if (vaddr < SLOT_SIZE)
++			removePage(current - &spaces[0], vaddr);
++		else
++			for (u32 id = 0; id < spaceCount; id++)
++				removePage(id, vaddr);
++	}
++	entry = paddr;
++}
++
++bool flush()
++{
++	if (current == nullptr)
++		return false;
++	newEntries.clear();
++	for (u32 i = 0; i < spaceCount; i++)
++		clear(spaces[i]);
++	memset((u8 *)getLut(*current) + SLOT_LUT_SIZE, 0, LUT_SIZE / 2 - SLOT_LUT_SIZE);
++	return true;
++}
++
++bool getAddress(const void *p, u32& vaddr)
++{
++	if (current == nullptr || (const u8 *)p < base || (const u8 *)p >= base + 4_GB)
++		return false;
++	vaddr = (const u8 *)p - base;
++	return true;
++}
++
++bool isProtected(u32 vaddr, u32& ramOffset)
++{
++	const u32 paddr = mmuAddressLUT[vaddr / PAGE];
++	if (paddr == 0 || !isRam(paddr) || (vaddr >> 30) == 3)
++		return false;
++	ramOffset = (paddr & RAM_MASK) | (vaddr & (PAGE - 1));
++	return protectedPages[ramOffset / PAGE];
++}
++
++bool map(u32 vaddr, u32 paddr)
++{
++	if ((vaddr >> 31) != 0 || !isRam(paddr))
++		return false;
++	const u32 page = (paddr & RAM_MASK) / PAGE;
++	const u32 vpn = vaddr / PAGE;
++	if (mmap(base + vpn * PAGE, PAGE, protectedPages[page] ? PROT_READ : PROT_READ | PROT_WRITE,
++			MAP_SHARED | MAP_FIXED | MAP_POPULATE, virtmem::vmem_fd, page * PAGE) == MAP_FAILED)
++		return false;
++	const u32 alias = (current - &spaces[0]) << 20 | vpn;
++	auto& list = aliases[page];
++	if (std::find(list.begin(), list.end(), alias) == list.end())
++		list.push_back(alias);
++	current->pages++;
++	return true;
++}
++
++void protect(u32 ramOffset, u32 size, bool on)
++{
++	if (directBase != nullptr)
++		for (u32 area : DIRECT_AREAS)
++			setProtection(directBase + area + 0x0c000000 + ramOffset, size, on);
++	if (current == nullptr)
++		return;
++	const u32 end = std::min((ramOffset + size + PAGE - 1) / PAGE, (u32)protectedPages.size());
++	for (u32 page = ramOffset / PAGE; page < end; page++)
++	{
++		if (protectedPages[page] == on)
++			continue;
++		protectedPages[page] = on;
++		for (u32 i = 0; i < spaceCount; i++)
++		{
++			setProtection(spaces[i].base + 0x8c000000 + page * PAGE, PAGE, on);
++			setProtection(spaces[i].base + 0xac000000 + page * PAGE, PAGE, on);
++		}
++		for (u32 alias : aliases[page])
++			setProtection(spaces[alias >> 20].base + (size_t)(alias & 0xfffff) * PAGE, PAGE, on);
++	}
++}
++
++void unprotectAll() {
++	protect(0, RAM_SIZE, false);
++}
++
++#else
++
++void start() {
++#ifdef FAST_MMU
++	base = (u8 *)mmuAddressLUT + LUT_SIZE;
++#endif
++}
++void term() {}
++void initDirect() {}
++bool getDirectOffset(const void *p, u32& offset) { return false; }
++void protectVram(u32 offset, u32 size, bool on) {}
++bool active() { return false; }
++void select() {}
++void entryAdded(u32 vaddr, u32 size, u32 asid, bool shared) {}
++void setAddress(u32 vaddr, u32 paddr) {
++#ifdef FAST_MMU
++	mmuAddressLUT[vaddr >> 12] = paddr & ~0xfff;
++#endif
++}
++bool flush() { return false; }
++bool getAddress(const void *p, u32& vaddr) { return false; }
++bool isProtected(u32 vaddr, u32& ramOffset) { return false; }
++bool map(u32 vaddr, u32 paddr) { return false; }
++void protect(u32 ramOffset, u32 size, bool on) {}
++void unprotectAll() {}
++
++#endif
++
++}
+diff --git a/core/hw/sh4/modules/mmu_space.h b/core/hw/sh4/modules/mmu_space.h
+new file mode 100644
+index 00000000..d8b41e0f
+--- /dev/null
++++ b/core/hw/sh4/modules/mmu_space.h
+@@ -0,0 +1,46 @@
++#pragma once
++// Host mappings of the translated address space.
++//
++// When the MMU is on, each SH4 process gets its own 4 GB host area where the pages it uses are mapped,
++// so that the dynarec can access the RAM at <base + virtual address>. The pages are mapped the first time they are used.
++// The table of the physical addresses (mmuAddressLUT) of the process is just before its area.
++#include "types.h"
++
++namespace mmuspace
++{
++constexpr size_t LUT_SIZE = 0x100000 * sizeof(u32);
++
++// Address space of the current process. Always follows the current mmuAddressLUT, even if there are no host mappings.
++extern u8 *base;
++
++// Called before running the cpu with the MMU on
++void start();
++void term();
++bool active();
++// The current process has changed
++void select();
++// A translation has been added: vaddr, size of the page, process, shared by all processes
++void entryAdded(u32 vaddr, u32 size, u32 asid, bool shared);
++// Sets the physical address of a page of the current process
++void setAddress(u32 vaddr, u32 paddr);
++// All the translations have been removed. Returns false if there are no host mappings.
++bool flush();
++
++// Virtual address of a host address, if it belongs to the current process
++bool getAddress(const void *p, u32& vaddr);
++// True if the access failed because the RAM page is write protected
++bool isProtected(u32 vaddr, u32& ramOffset);
++// Maps a page of RAM. Returns false if it's something else.
++bool map(u32 vaddr, u32 paddr);
++
++// When the MMU is off, a single area is used. The memory is mapped at all its usual addresses: P0, P1 and P2.
++extern u8 *directBase;		// null if there are no host mappings
++void initDirect();
++// Address in the 512 MB physical address space of a host address, if it belongs to this area and is mapped
++bool getDirectOffset(const void *p, u32& offset);
++void protectVram(u32 offset, u32 size, bool on);
++
++// Write protection of the RAM
++void protect(u32 ramOffset, u32 size, bool on);
++void unprotectAll();
++}
+diff --git a/core/imgread/common.cpp b/core/imgread/common.cpp
+index 193c9efe..4957fea4 100644
+--- a/core/imgread/common.cpp
++++ b/core/imgread/common.cpp
+@@ -5,6 +5,7 @@
+ #include "hw/sh4/sh4_sched.h"
+ #include "serialize.h"
+ #include "oslib/i18n.h"
++#include <mutex>
+ 
+ Disc* chd_parse(const char* file, std::vector<u8> *digest);
+ Disc* gdi_parse(const char* file, std::vector<u8> *digest);
+@@ -208,6 +209,9 @@ static u32 createTrackInfoFirstLast(const Track& track, u32 tracknum)
+ 
+ u32 libGDR_ReadSector(u8 *buff, u32 startSector, u32 sectorCount, u32 sectorSize, bool stopOnMiss)
+ {
++	// The CD audio may be played by the sound thread
++	static std::mutex mutex;
++	const std::lock_guard<std::mutex> _(mutex);
+ 	if (disc != nullptr)
+ 		return disc->ReadSectors(startSector, sectorCount, buff, sectorSize, stopOnMiss);
+ 	if (stopOnMiss)
+diff --git a/core/linux/context.cpp b/core/linux/context.cpp
+index 461ff268..8cc2825c 100644
+--- a/core/linux/context.cpp
++++ b/core/linux/context.cpp
+@@ -64,18 +64,23 @@ static void context_segfault(host_context_t* hostctx, void* segfault_ctx)
+ 	#if defined(__APPLE__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(->__ss.__pc));
+ 		bicopy<ToSegfault>(hostctx->x0, MCTX(->__ss.__x[0]));
++		bicopy<ToSegfault>(hostctx->x12, MCTX(->__ss.__x[12]));
+ 	#elif defined(__FreeBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(.mc_gpregs.gp_elr));
+ 		bicopy<ToSegfault>(hostctx->x0, MCTX(.mc_gpregs.gp_x[0]));
++		bicopy<ToSegfault>(hostctx->x12, MCTX(.mc_gpregs.gp_x[12]));
+ 	#elif defined(__NetBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(.__gregs[_REG_ELR]));
+ 		bicopy<ToSegfault>(hostctx->x0, MCTX(.__gregs[_REG_X0]));
++		bicopy<ToSegfault>(hostctx->x12, MCTX(.__gregs[_REG_X0 + 12]));
+ 	#elif defined(__OpenBSD__)
+ 		bicopy<ToSegfault>(hostctx->pc, MCTX(->sc_elr));
+ 		bicopy<ToSegfault>(hostctx->x0, MCTX(->sc_x[0]));
++		bicopy<ToSegfault>(hostctx->x12, MCTX(->sc_x[12]));
+  	#else
+  		bicopy<ToSegfault>(hostctx->pc, MCTX(.pc));
+  		bicopy<ToSegfault>(hostctx->x0, MCTX(.regs[0]));
++ 		bicopy<ToSegfault>(hostctx->x12, MCTX(.regs[12]));
+  	#endif
+ #elif HOST_CPU == CPU_X86
+ 	#if defined(__FreeBSD__)
+diff --git a/core/oslib/host_context.h b/core/oslib/host_context.h
+index 535207f4..aac26702 100644
+--- a/core/oslib/host_context.h
++++ b/core/oslib/host_context.h
+@@ -20,5 +20,6 @@ struct host_context_t {
+ 	u32 reg[15];
+ #elif HOST_CPU == CPU_ARM64
+ 	u64 x0;
++	u64 x12;
+ #endif
+ };
+diff --git a/core/rec-ARM64/rec_arm64.cpp b/core/rec-ARM64/rec_arm64.cpp
+index cd987bf3..3f8a2f88 100644
+--- a/core/rec-ARM64/rec_arm64.cpp
++++ b/core/rec-ARM64/rec_arm64.cpp
+@@ -22,6 +22,7 @@
+ #if FEAT_SHREC == DYNAREC_JIT && HOST_CPU == CPU_ARM64
+ 
+ #ifndef _M_ARM64
++#include <algorithm>
+ #include <unistd.h>
+ #endif
+ #include <map>
+@@ -54,6 +55,8 @@ struct DynaRBI : RuntimeBlockInfo
+ 	: sh4ctx(sh4ctx), codeBuffer(codeBuffer) {}
+ 	u32 Relink() override;
+ 
++	std::vector<std::pair<u32, u32>> mmuAccesses;	// offsets of the memory accesses and their guest pc when the MMU is on
++	u32 linkOffset = 0;		// where the linked blocks enter this one when the MMU is on
+ 	int condRegister = -1;	// host register that holds the condition at the end of the block, if any
+ 
+ private:
+@@ -76,6 +79,7 @@ static DynaCode *checkBlockFpu;
+ static DynaCode *linkBlockGenericStub;
+ static DynaCode *linkBlockBranchStub;
+ static DynaCode *linkBlockNextStub;
++static DynaCode *linkBlockMmuStub;
+ static DynaCode *writeStoreQueue32;
+ static DynaCode *writeStoreQueue64;
+ static DynaCode *blockExpired;
+@@ -172,7 +176,7 @@ public:
+ 		Operand op3 = Operand(0);
+ 		if (op->rs2.is_imm())
+ 		{
+-			op3 = Operand(op->rs2._imm);
++			op3 = Operand((s32)op->rs2._imm);
+ 		}
+ 		else if (op->rs2.is_r32i())
+ 		{
+@@ -216,11 +220,11 @@ public:
+ 		if (op.rs3.is_imm())
+ 		{
+ 			if (regalloc.IsAllocg(op.rs1))
+-				Add(*ret_reg, regalloc.MapRegister(op.rs1), op.rs3._imm);
++				Add(*ret_reg, regalloc.MapRegister(op.rs1), (s32)op.rs3._imm);
+ 			else
+ 			{
+ 				Ldr(*ret_reg, sh4_context_mem_operand(op.rs1._reg));
+-				Add(*ret_reg, *ret_reg, op.rs3._imm);
++				Add(*ret_reg, *ret_reg, (s32)op.rs3._imm);
+ 			}
+ 		}
+ 		else if (op.rs3.is_r32i())
+@@ -273,10 +277,8 @@ public:
+ 
+ 		// scheduler
+ 		Label expired;
+-		Ldr(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+-		Sub(w2, w1, block->guest_cycles);
+-		Tbnz(w1, 31, &expired);
+-		Str(w2, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		Tbnz(w12, 31, &expired);
++		Sub(w12, w12, block->guest_cycles);
+ 
+ 		for (size_t i = 0; i < block->oplist.size(); i++)
+ 		{
+@@ -304,6 +306,7 @@ public:
+ 					Mov(w3, block->vaddr + op.guest_offs - (op.delay_slot ? 1 : 0));	// pc
+ 
+ 					GenCallRuntime(interpreter_fallback);
++					GenLoadMmuBase();
+ 				}
+ 
+ 				break;
+@@ -313,7 +316,7 @@ public:
+ 				{
+ 					const Register rd = regalloc.MapRegister(op.rd);
+ 					if (op.rs2.is_imm())
+-						Add(rd, regalloc.MapRegister(op.rs1), op.rs2._imm);
++						Add(rd, regalloc.MapRegister(op.rs1), (s32)op.rs2._imm);
+ 					else
+ 						Mov(rd, regalloc.MapRegister(op.rs1));
+ 					// Save it for the branching at the end of the block
+@@ -646,14 +649,14 @@ public:
+ 					if (op.op == shop_test)
+ 					{
+ 						if (op.rs2.is_imm())
+-							Tst(rs1, op.rs2._imm);
++							Tst(rs1, (s32)op.rs2._imm);
+ 						else
+ 							Tst(rs1, regalloc.MapRegister(op.rs2));
+ 					}
+ 					else
+ 					{
+ 						if (op.rs2.is_imm())
+-							Cmp(rs1, op.rs2._imm);
++							Cmp(rs1, (s32)op.rs2._imm);
+ 						else
+ 							Cmp(rs1, regalloc.MapRegister(op.rs2));
+ 					}
+@@ -801,7 +804,9 @@ public:
+ 					else
+ 					{
+ 						Ldr(x9, sh4_context_mem_operand(&sh4ctx.doSqWrite));
++						Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 						Blr(x9);
++						Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 					}
+ 					Bind(&not_sqw);
+ 				}
+@@ -1536,16 +1541,20 @@ public:
+ 
+ 			Bind(&reenterLabel);
+ 			Ldr(x28, MemOperand(sp));	// Set context
+-			Mov(x27, reinterpret_cast<uintptr_t>(mmuAddressLUT));
++			GenLoadMmuBase();
+ 		}
+ 		else
+ 		{
+ 			// Use x28 as sh4 context pointer
+ 			Mov(x28, x0);
+-			// and x27 as the base of the emulated address space, which is just after it
+-			Add(x27, x28, sizeof(Sh4Context));
++			// and x27 as the base of the emulated address space
++			if (useDirectSpace())
++				Mov(x27, reinterpret_cast<uintptr_t>(mmuspace::directBase));
++			else
++				Add(x27, x28, sizeof(Sh4Context));	// just after the context
+ 		}
+ 		Label do_interrupts;
++		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 
+ 		// w29 is next_pc
+ 		Ldr(w29, MemOperand(x28, offsetof(Sh4Context, pc)));
+@@ -1579,8 +1588,7 @@ public:
+ 			Ldr(w0, MemOperand(x28, offsetof(Sh4Context, sr.status)));
+ 			Tbz(w0, 30, &lookup);
+ 			Bind(&user);
+-			Lsr(w1, w29, 12);
+-			Ldr(w1, MemOperand(x27, x1, LSL, 2));
++			GenLoadMmuAddress(w29);
+ 			Cbz(w1, &lookup);
+ 			Bfxil(w1, w29, 0, 12);
+ 			Sub(x2, x28, offsetof(Sh4RCB, cntx));
+@@ -1597,6 +1605,7 @@ public:
+ 		Br(x0);
+ 
+ 		Bind(&end_mainloop);
++		Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 		if (mmu_enabled())
+ 			// Pop context
+ 			Add(sp, sp, 16);
+@@ -1620,15 +1629,14 @@ public:
+ 
+ 		Str(w0, sh4_context_mem_operand(&sh4ctx.pc));
+ 		// Add timeslice to cycle counter
+-		Add(w1, w1, SH4_TIMESLICE);
+-		Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		Add(w12, w1, SH4_TIMESLICE);
+ 		Ldr(w0, sh4_context_mem_operand(&sh4ctx.CpuRunning));
+ 		Cbz(w0, &end_mainloop);
+ 		Mov(x29, lr);				// Save link register in case we return
+ 		GenCallRuntime(UpdateSystem_INTC);
+ 		Cbnz(w0, &do_interrupts);
+ 		Mov(lr, x29);
+-		Ldr(w0, sh4_context_mem_operand(&sh4ctx.cycle_counter));
++		Mov(w0, w12);
+ 		Ret();
+ 
+ 		Bind(&do_interrupts);
+@@ -1690,6 +1698,13 @@ public:
+ 		GenCallRuntime(rdv_LinkBlock);	// returns an RX addr
+ 		Br(x0);
+ 
++		// Block linking when the MMU is on. The address of the next block is already in the context.
++		linkBlockMmuStub = GetCursorAddress<DynaCode *>();
++		Sub(x0, lr, 4);
++		GenCallRuntime(rdv_LinkBlockMmu);
++		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
++		Br(x0);
++
+ 		// Block exits when the cpu is stopped
+ 		exitBlockBranchStub = GetCursorAddress<DynaCode *>();
+ 		Label exitBlockShared;
+@@ -1705,13 +1720,12 @@ public:
+ 		B(&no_update);
+ 
+ 		// End of the time slice
+-		// w1: cycle counter, x2: start of the block, lr: address of the block vaddr
++		// x2: start of the block, lr: address of the block vaddr
+ 		blockExpired = GetCursorAddress<DynaCode *>();
+ 		Label expired_slow;
+ 		Ldr(w0, MemOperand(lr));
+-		Add(w1, w1, SH4_TIMESLICE);
++		Add(w12, w12, SH4_TIMESLICE);
+ 		Str(w0, sh4_context_mem_operand(&sh4ctx.pc));
+-		Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 		Ldr(w3, sh4_context_mem_operand(&sh4ctx.CpuRunning));
+ 		Ldr(w4, sh4_context_mem_operand(&sh4ctx.sh4_sched_next));
+ 		Ldr(w5, sh4_context_mem_operand(&sh4ctx.interrupt_pend));
+@@ -1720,13 +1734,15 @@ public:
+ 		B(&expired_slow, mi);
+ 		Cbnz(w5, &expired_slow);
+ 		Str(w4, sh4_context_mem_operand(&sh4ctx.sh4_sched_next));
+-		if (mmu_enabled())
+-		{
+-			Mov(w29, w0);
+-			Br(x2);
+-		}
+ 		Mov(x29, x2);
+ 		Label find_idle;
++		Label restart;
++		const auto restartBlock = [&]() {
++			if (mmu_enabled())
++				B(&restart);
++			else
++				Br(x29);
++		};
+ 		Bind(&find_idle);
+ 		// w0: block vaddr, x29: start of the block
+ 		Ldr(x3, reinterpret_cast<uintptr_t>(&idleskip::entries[0]));
+@@ -1741,28 +1757,28 @@ public:
+ 		Label try_skip;
+ 		Tbz(w6, 31, &try_skip);
+ 		Str(w6, MemOperand(x3, 4));
+-		Br(x29);
++		restartBlock();
+ 		Bind(&new_entry);
+ 		Mov(w6, idleskip::FIRST_TRY);
+ 		Stp(w0, w6, MemOperand(x3));
+-		Br(x29);
++		restartBlock();
+ 		Bind(&try_skip);
+ 		GenCallRuntime(idleskip::skip);
+-		Br(x29);
++		restartBlock();
+ 
+ 		Bind(&expired_slow);
+ 		Mov(x29, x2);
+ 		GenCallRuntime(UpdateSystem_INTC);
+ 		Cbnz(w0, &do_interrupts);
+ 		Ldr(w0, sh4_context_mem_operand(&sh4ctx.pc));
+-		if (mmu_enabled())
+-		{
+-			Mov(x2, x29);
+-			Mov(w29, w0);
+-			Br(x2);
+-		}
+ 		B(&find_idle);
+ 
++		// The blocks check their address when the MMU is on
++		Bind(&restart);
++		Mov(x2, x29);
++		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
++		Br(x2);
++
+ 		// Store Queue write handlers
+ 		Label writeStoreQueue32Label;
+ 		Bind(&writeStoreQueue32Label);
+@@ -1804,10 +1820,12 @@ public:
+ 	{
+ 		Instruction *start_instruction = GetCursorAddress<Instruction *>();
+ 
++		Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 		if (size == 4)
+ 			GenCall(writeStoreQueue32);
+ 		else
+ 			GenCall(writeStoreQueue64);
++		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 		EnsureCodeSize(start_instruction, write_memory_rewrite_size);
+ 	}
+ 
+@@ -1818,6 +1836,8 @@ private:
+ 	template <typename R, typename... P>
+ 	void GenCallRuntime(R (*function)(P...))
+ 	{
++		// w12 is the cycle counter while the generated code runs
++		Str(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 		ptrdiff_t offset = reinterpret_cast<uintptr_t>(function) - reinterpret_cast<uintptr_t>(CC_RW2RX(GetBuffer()->GetStartAddress<void*>()));
+ 		verify((offset & 3) == 0);
+ 		if (offset < -128 * 1024 * 1024 || offset > 128 * 1024 * 1024)
+@@ -1831,6 +1851,7 @@ private:
+ 			BindToOffset(&function_label, offset);
+ 			Bl(&function_label);
+ 		}
++		Ldr(w12, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+ 	}
+ 
+ 	void GenCall(DynaCode *function)
+@@ -1890,6 +1911,22 @@ private:
+ 			B(&code_label, cond);
+ 	}
+ 
++	// When the MMU is on, x27 is the base of the address space of the current process.
++	// It must be loaded again after anything that may switch to another one.
++	void GenLoadMmuBase()
++	{
++		Mov(x27, reinterpret_cast<uintptr_t>(&mmuspace::base));
++		Ldr(x27, MemOperand(x27));
++	}
++
++	// Loads the physical address of the page in w1. Uses x3.
++	void GenLoadMmuAddress(const Register& vaddr)
++	{
++		Lsr(w1, vaddr, 12);
++		Sub(x3, x27, mmuspace::LUT_SIZE);
++		Ldr(w1, MemOperand(x3, x1, LSL, 2));
++	}
++
+ 	void genMmuLookup(const shil_opcode& op, u32 write)
+ 	{
+ 		if (mmu_enabled())
+@@ -1897,8 +1934,7 @@ private:
+ 			Label inCache;
+ 			Label done;
+ 
+-			Lsr(w1, w0, 12);
+-			Ldr(w1, MemOperand(x27, x1, LSL, 2));
++			GenLoadMmuAddress(w0);
+ 			Cbnz(w1, &inCache);
+ 			Mov(w1, write);
+ 			Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0));	// pc
+@@ -1935,8 +1971,7 @@ private:
+ 		miss.addrReg = addr.GetCode();
+ 		miss.write = write;
+ 		miss.pc = block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0);
+-		Lsr(w1, addr, 12);
+-		Ldr(w1, MemOperand(x27, x1, LSL, 2));
++		GenLoadMmuAddress(addr);
+ 		Cbz(w1, &miss.miss);
+ 		Bfxil(w1, addr, 0, 12);
+ 		Bind(&miss.resume);
+@@ -2009,6 +2044,95 @@ private:
+ 			Str(data, MemOperand(x0, MMU_RAM_OFFSET));
+ 	}
+ 
++	//
++	// Same thing when the address space of the process is mapped by the host:
++	//	ldr/str <data>, [x27, <address>, uxtw]
++	// or for 64-bit accesses with allocated registers:
++	//	add x1, x27, <address>, uxtw
++	//	ldp/stp <data>, <data + 1>, [x1]
++	// The access faults if the page isn't mapped yet. If it's not RAM, the last instruction is replaced
++	// by a jump to a handler generated by GenMmuAccess().
++	//
++	void addMmuAccess(const shil_opcode& op)
++	{
++		if (!mmu_enabled())
++			return;
++		static_cast<DynaRBI *>(block)->mmuAccesses.emplace_back(GetBuffer()->GetCursorOffset() - kInstructionSize,
++				block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0));
++	}
++
++	void GenReadMemorySpace(const shil_opcode& op)
++	{
++		const Register& addr = GenMemAddr(op);
++		const MemOperand mem(x27, addr, UXTW);
++		if (op.size == 8)
++		{
++			if (regalloc.IsAllocf(op.rd))
++			{
++				Add(x1, x27, Operand(addr, UXTW));
++				Ldp(regalloc.MapVRegister(op.rd, 0), regalloc.MapVRegister(op.rd, 1), MemOperand(x1));
++				addMmuAccess(op);
++			}
++			else
++			{
++				Ldr(x2, mem);
++				addMmuAccess(op);
++				Str(x2, sh4_context_mem_operand(op.rd._reg));
++			}
++			return;
++		}
++		if (op.size == 4 && regalloc.IsAllocf(op.rd))
++		{
++			Ldr(regalloc.MapVRegister(op.rd), mem);
++			addMmuAccess(op);
++			return;
++		}
++		const bool direct = regalloc.IsAllocg(op.rd);
++		const Register& rd = direct ? regalloc.MapRegister(op.rd) : w2;
++		if (op.size == 1)
++			Ldrsb(rd, mem);
++		else if (op.size == 2)
++			Ldrsh(rd, mem);
++		else
++			Ldr(rd, mem);
++		addMmuAccess(op);
++		if (!direct)
++			host_reg_to_shil_param(op.rd, rd);
++	}
++
++	void GenWriteMemorySpace(const shil_opcode& op)
++	{
++		const Register& addr = GenMemAddr(op);
++		const MemOperand mem(x27, addr, UXTW);
++		if (op.size == 8 && regalloc.IsAllocf(op.rs2))
++		{
++			Add(x1, x27, Operand(addr, UXTW));
++			Stp(regalloc.MapVRegister(op.rs2, 0), regalloc.MapVRegister(op.rs2, 1), MemOperand(x1));
++			addMmuAccess(op);
++			return;
++		}
++		if (op.size == 4 && op.rs2.is_reg() && regalloc.IsAllocf(op.rs2))
++		{
++			Str(regalloc.MapVRegister(op.rs2), mem);
++			addMmuAccess(op);
++			return;
++		}
++		Register data = op.size == 8 ? Register(x2) : Register(w2);
++		if (op.size != 8 && op.rs2.is_imm() && op.rs2._imm == 0)
++			data = wzr;
++		else if (op.size != 8 && op.rs2.is_reg() && regalloc.IsAllocg(op.rs2))
++			data = regalloc.MapRegister(op.rs2);
++		else
++			shil_param_to_host_reg(op.rs2, data);
++		if (op.size == 1)
++			Strb(data, mem);
++		else if (op.size == 2)
++			Strh(data, mem);
++		else
++			Str(data, mem);
++		addMmuAccess(op);
++	}
++
+ 	// Out of line code at the end of the blocks
+ 	void GenMmuColdCode()
+ 	{
+@@ -2035,23 +2159,86 @@ private:
+ 		}
+ 	}
+ 
+-	// Jumps to a known address when the MMU is on
+-	void GenMmuJump(RuntimeBlockInfo *block, u32 target)
++	static bool isKernel(u32 vaddr) {
++		return (vaddr >> 30) == 2;	// P1 and P2 aren't translated
++	}
++
++	void padTo(ptrdiff_t end)
+ 	{
++		while (GetBuffer()->GetCursorOffset() < end)
++			Nop();
++	}
++
++	// Jumps to a known address when the MMU is on.
++	// The size of the code only depends on the addresses, so that it can be generated again to link or unlink the next block.
++	void GenMmuJump(RuntimeBlockInfo *block, u32 target, RuntimeBlockInfo *next, bool branch)
++	{
++		const bool samePage = ((target ^ block->vaddr) & ~0xfff) == 0;
++		// The privileged mode and the address translation can't have changed in these cases
++		const bool direct = samePage || (isKernel(target) && isKernel(block->vaddr));
++		// Otherwise the address of the page must be checked
++		const bool checked = !direct && (target >> 31) == 0;
++		const ptrdiff_t end = GetBuffer()->GetCursorOffset() + (checked ? 12 : 4) * kInstructionSize;
++		const bool linkable = (target & 1) == 0 && (direct || checked) && !block->temp_block;
++
++		if (next != nullptr && linkable)
++		{
++			DynaCode *code = (DynaCode *)((u8 *)next->code + static_cast<DynaRBI *>(next)->linkOffset);
++			if (direct)
++			{
++				GenBranch(code);
++				padTo(end);
++				return;
++			}
++			Label moved;
++			Mov(x1, (s64)((target >> 12) * sizeof(u32)) - (s64)mmuspace::LUT_SIZE);
++			Ldr(w1, MemOperand(x27, x1));
++			Mov(w0, next->addr & ~0xfff);
++			Cmp(w1, w0);
++			B(ne, &moved);
++			GenBranch(code);
++			Bind(&moved);
++		}
+ 		Mov(w29, target);
+ 		Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+-		if ((target & 1) == 0 && ((target ^ block->vaddr) & ~0xfff) == 0)
+-		{
+-			// Same page
+-			const u32 paddr = (block->addr & ~0xfff) | (target & 0xfff);
+-			Label stop;
+-			Ldr(w0, sh4_context_mem_operand(&sh4ctx.CpuRunning));
+-			Cbz(w0, &stop);
+-			Mov(x1, (s64)((paddr >> 1) & FPCB_MASK) * (s64)sizeof(void *) - (s64)offsetof(Sh4RCB, cntx));
+-			Ldr(x0, MemOperand(x28, x1));
+-			Br(x0);
+-			Bind(&stop);
++		if (next == nullptr && linkable && sh4ctx.CpuRunning && (block->relink_data & (branch ? 1 : 2)) == 0)
++			GenCall(linkBlockMmuStub);
++		else
++			GenBranch(arm64_no_update);
++		verify(GetBuffer()->GetCursorOffset() <= end);
++		padTo(end);
++	}
++
++	// Jumps to the address in w29 when the MMU is on
++	void GenMmuDynamicJump(RuntimeBlockInfo *block)
++	{
++		Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
++		if (!sh4ctx.CpuRunning)
++		{
++			GenBranch(arm64_no_update);
++			return;
++		}
++		Label lookup;
++		if (isKernel(block->vaddr))
++		{
++			// Already in privileged mode. P3 is translated, and odd addresses are system calls.
++			Tbnz(w29, 0, &lookup);
++			Cmn(w29, 0x40000000);
++			B(&lookup, hs);
+ 		}
++		else
++		{
++			Tst(w29, 0x80000001);
++			B(&lookup, ne);
++		}
++		GenLoadMmuAddress(w29);
++		Cbz(w1, &lookup);
++		Bfxil(w1, w29, 0, 12);
++		Sub(x2, x28, offsetof(Sh4RCB, cntx));
++		Ubfx(w1, w1, 1, 24);
++		Ldr(x0, MemOperand(x2, x1, LSL, 3));
++		Br(x0);
++		Bind(&lookup);
+ 		GenBranch(arm64_no_update);
+ 	}
+ 
+@@ -2061,7 +2248,7 @@ private:
+ 		{
+ 		case BET_StaticJump:
+ 		case BET_StaticCall:
+-			GenMmuJump(block, block->BranchBlock);
++			GenMmuJump(block, block->BranchBlock, block->pBranchBlock, true);
+ 			return true;
+ 
+ 		case BET_Cond_0:
+@@ -2073,17 +2260,16 @@ private:
+ 					Cbz(w11, &not_taken);
+ 				else
+ 					Cbnz(w11, &not_taken);
+-				GenMmuJump(block, block->BranchBlock);
++				GenMmuJump(block, block->BranchBlock, block->pBranchBlock, true);
+ 				Bind(&not_taken);
+-				GenMmuJump(block, block->NextBlock);
++				GenMmuJump(block, block->NextBlock, block->pNextBlock, false);
+ 			}
+ 			return true;
+ 
+ 		case BET_DynamicJump:
+ 		case BET_DynamicCall:
+ 		case BET_DynamicRet:
+-			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+-			GenBranch(arm64_no_update);
++			GenMmuDynamicJump(block);
+ 			return true;
+ 
+ 		default:
+@@ -2108,6 +2294,15 @@ public:
+ 		return !mmu_enabled() && addrspace::virtmemEnabled();
+ 	}
+ 
++	// Same as useDirectAccess() but all the usual addresses are mapped so they don't need to be masked
++	static bool useDirectSpace() {
++		return useDirectAccess() && mmuspace::directBase != nullptr;
++	}
++
++	static bool useMmuSpace() {
++		return mmu_enabled() && mmuspace::active();
++	}
++
+ 	static bool useMmuAccess() {
+ 		return mmu_enabled() && addrspace::virtmemEnabled();
+ 	}
+@@ -2205,6 +2400,7 @@ public:
+ 		u32 size;
+ 		bool read;
+ 		bool fpu;
++		u32 insn;
+ 	};
+ 
+ 	// Same as below when the MMU is on. The physical address is in w1. Only the access itself is replaced.
+@@ -2368,14 +2564,97 @@ public:
+ 			GenCallRuntime(addrspace::write64);
+ 			break;
+ 		}
++		if (mmu_enabled())
++			GenLoadMmuBase();
+ 		GenBranch((DynaCode *)returnAddress);
+ 	}
+ 
++	// Handles the accesses of GenReadMemorySpace() and GenWriteMemorySpace() to other areas than the RAM
++	void GenMmuAccess(const DirectAccess& access, u32 pc, const void *returnAddress)
++	{
++		const WRegister addr(access.addr);
++		Label miss;
++		Label resume;
++		GenLoadMmuAddress(addr);
++		Cbz(w1, &miss);
++		Bfxil(w1, addr, 0, 12);
++		Bind(&resume);
++		And(w0, w1, 0x1fffffff);
++		Add(x0, x28, x0);
++		if (access.fpu && access.size == 8)
++		{
++			const VRegister data0(access.data[0], 32);
++			const VRegister data1(access.data[1], 32);
++			Add(x0, x0, MMU_RAM_OFFSET);
++			if (access.read)
++				Ldp(data0, data1, MemOperand(x0));
++			else
++				Stp(data0, data1, MemOperand(x0));
++		}
++		else
++		{
++			// Same instruction with another address: ldr/str reg, [x0, #MMU_RAM_OFFSET]
++			const u32 scale = access.size == 1 ? 0 : access.size == 2 ? 1 : access.size == 4 ? 2 : 3;
++			dc32((access.insn & 0xffc0001f) | 0x01000000 | (MMU_RAM_OFFSET >> scale) << 10);
++		}
++		GenBranch((DynaCode *)returnAddress);
++
++		Bind(&miss);
++		const bool saveData = !access.read && !access.fpu && access.data[0] == 2;
++		if (saveData)
++			Str(x2, MemOperand(sp, -16, PreIndex));
++		if (access.addr != 0)
++			Mov(w0, addr);
++		Mov(w1, !access.read);
++		Mov(w2, pc);
++		GenCallRuntime(mmuDynarecLookup);
++		if (saveData)
++			Ldr(x2, MemOperand(sp, 16, PostIndex));
++		Mov(w1, w0);
++		B(&resume);
++	}
++
++	static bool decodeSpaceAccess(const u32 *code, DirectAccess& access)
++	{
++		const u32 insn = *code;
++		access.insn = insn;
++		if ((insn & 0xffbf83e0) == 0x2d000020)
++		{
++			// add x1, x27, w<n>, uxtw
++			// ldp/stp s, s, [x1]
++			if ((code[-1] & 0xffe0ffff) != 0x8b204361)
++				return false;
++			access.data[0] = insn & 31;
++			access.data[1] = (insn >> 10) & 31;
++			access.size = 8;
++			access.read = (insn >> 22) & 1;
++			access.fpu = true;
++			access.addr = (code[-1] >> 16) & 31;
++			return true;
++		}
++		if ((insn & 0x3b20ffe0) == 0x38204b60)
++		{
++			// ldr/str reg, [x27, w<n>, uxtw]
++			access.data[0] = access.data[1] = insn & 31;
++			access.size = 1 << (insn >> 30);
++			access.read = ((insn >> 22) & 3) != 0;
++			access.fpu = (insn >> 26) & 1;
++			access.addr = (insn >> 16) & 31;
++			return true;
++		}
++		return false;
++	}
++
+ private:
+ 	void GenReadMemory(const shil_opcode& op, size_t opid, bool optimise)
+ 	{
+ 		if (GenReadMemoryImmediate(op))
+ 			return;
++		if (optimise && (useMmuSpace() || useDirectSpace()))
++		{
++			GenReadMemorySpace(op);
++			return;
++		}
+ 		if (optimise && useDirectAccess())
+ 		{
+ 			GenReadMemoryDirect(op);
+@@ -2402,7 +2681,7 @@ private:
+ 	void GenMemoryPointer(const Register& reg, void *ptr)
+ 	{
+ 		const ptrdiff_t offset = (u8 *)ptr - addrspace::ram_base;
+-		if (useDirectAccess() && offset >= 0 && offset <= 0xffffffffll)
++		if (useDirectAccess() && offset >= 0 && offset < 0x20000000)
+ 		{
+ 			Mov(reg.W(), (u32)offset);
+ 			Add(reg, x27, reg);
+@@ -2580,6 +2859,11 @@ private:
+ 	{
+ 		if (GenWriteMemoryImmediate(op))
+ 			return;
++		if (optimise && (useMmuSpace() || useDirectSpace()))
++		{
++			GenWriteMemorySpace(op);
++			return;
++		}
+ 		if (optimise && useDirectAccess())
+ 		{
+ 			GenWriteMemoryDirect(op);
+@@ -2602,6 +2886,8 @@ private:
+ 			return;
+ 
+ 		GenWriteMemorySlow(op.size);
++		if (mmu_enabled())
++			GenLoadMmuBase();
+ 	}
+ 
+ 	bool GenWriteMemoryImmediate(const shil_opcode& op)
+@@ -2687,6 +2973,8 @@ private:
+ 					Uxth(w1, w1);
+ 				GenCallRuntime((void (*)())ptr);
+ 			}
++			if (mmu_enabled())
++				GenLoadMmuBase();
+ 		}
+ 
+ 		return true;
+@@ -2743,6 +3031,7 @@ private:
+ 			Mov(w0, block->vaddr);
+ 			Cmp(w29, w0);
+ 			B(&mmuWrongPc, ne);
++			static_cast<DynaRBI *>(block)->linkOffset = GetBuffer()->GetCursorOffset();
+ 		}
+ 
+ 		if (force_checks)
+@@ -2788,6 +3077,11 @@ private:
+ 			Label blockcheck_success;
+ 			B(&blockcheck_success);
+ 			Bind(&blockcheck_fail);
++			if (mmu_enabled())
++			{
++				Mov(w29, block->vaddr);
++				Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
++			}
+ 			Mov(w0, block->addr);
+ 			GenBranch(blockCheckFail);
+ 
+@@ -2887,8 +3181,8 @@ private:
+ 	std::vector<const VRegister*> call_fregs;
+ 	Arm64RegAlloc regalloc;
+ 	RuntimeBlockInfo* block = NULL;
+-	const int read_memory_rewrite_size = 5;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
+-	const int write_memory_rewrite_size = 5; // ubfx, add, str
++	const int read_memory_rewrite_size = 8;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
++	const int write_memory_rewrite_size = 8; // ubfx, add, str
+ 	Sh4Context& sh4ctx;
+ 	Sh4CodeBuffer& codeBuffer;
+ };
+@@ -2927,6 +3221,8 @@ public:
+ 		try {
+ 			do {
+ 				restarting = false;
++				if (mmu_enabled())
++					mmuspace::start();
+ 				generate_mainloop();
+ 
+ 				::mainloop(v_cntx);
+@@ -2996,22 +3292,96 @@ public:
+ 
+ 	// Replaces a memory access that has faulted by a jump to a new handler
+ 	void replaceAccess(host_context_t &context, u32 *start, u32 *code_ptr, const Arm64Assembler::DirectAccess& access, void *faultAddress)
++	{
++		// The store queues share their 29-bit address with area 0
++		replaceAccess(context, start, code_ptr, access, (uintptr_t)((u8 *)faultAddress - addrspace::ram_base) < 64_MB);
++	}
++
++	void replaceAccess(host_context_t &context, u32 *start, u32 *code_ptr, const Arm64Assembler::DirectAccess& access, bool storeQueue)
+ 	{
+ 		jitWriteProtect(*codeBuffer, false);
+ 		void *handler = codeBuffer->getCold();
+ 		Arm64Assembler assembler(*sh4ctx, *codeBuffer, handler);
+-		// The store queues share their 29-bit address with area 0
+-		const bool storeQueue = (uintptr_t)((u8 *)faultAddress - addrspace::ram_base) < 64_MB;
+ 		assembler.GenSlowAccess(access, storeQueue, code_ptr + 1);
+ 		assembler.Finalize(true);
+ 		codeBuffer->advanceCold(assembler.GetBuffer()->GetSizeInBytes());
+ 
+-		*start = 0x14000000 | ((((u8 *)handler - (u8 *)start) >> 2) & 0x3ffffff);	// b handler
+-		virtmem::flush_cache(CC_RW2RX(start), CC_RW2RX(start + 1), start, start + 1);
+-		context.pc = (uintptr_t)CC_RW2RX(handler);
++		replaceInstruction(context, start, handler);
+ 		jitWriteProtect(*codeBuffer, true);
+ 	}
+ 
++	// An access to the address space of the current process has failed
++	bool handleMmuFault(host_context_t &context, u32 *code, u32 vaddr)
++	{
++		Arm64Assembler::DirectAccess access;
++		if (!Arm64Assembler::decodeSpaceAccess(code, access))
++			return false;
++		// The address translation takes some time
++		sh4ctx->cycle_counter = (int)context.x12;
++		const bool rc = handleMmuFault(context, code, vaddr, access);
++		context.x12 = (u32)sh4ctx->cycle_counter;
++		return rc;
++	}
++
++	bool handleMmuFault(host_context_t &context, u32 *code, u32 vaddr, const Arm64Assembler::DirectAccess& access)
++	{
++
++		u32 ramOffset;
++		if (!access.read && mmuspace::isProtected(vaddr, ramOffset))
++		{
++			// Write to a page that contains code
++			bm_RamWriteAccess(ramOffset);
++			return true;
++		}
++		u32 pc = sh4ctx->pc;
++		RuntimeBlockInfoPtr block = bm_GetBlock((void *)context.pc);
++		if (!block)
++			block = bm_GetStaleBlock((void *)context.pc);
++		if (block)
++		{
++			const auto& accesses = static_cast<DynaRBI *>(block.get())->mmuAccesses;
++			const u32 offset = (u8 *)code - (u8 *)block->code;
++			auto it = std::lower_bound(accesses.begin(), accesses.end(), std::make_pair(offset, 0u));
++			if (it != accesses.end() && it->first == offset)
++				pc = it->second;
++		}
++		u32 paddr = mmuAddressLUT[vaddr >> 12];
++		if (paddr == 0)
++		{
++			const MmuError error = access.read ? mmu_data_translation<MMU_TT_DREAD>(vaddr, paddr)
++					: mmu_data_translation<MMU_TT_DWRITE>(vaddr, paddr);
++			if (error != MmuError::NONE)
++			{
++				sh4ctx->pc = pc;
++				DoMMUException(vaddr, error, access.read ? MMU_TT_DREAD : MMU_TT_DWRITE);
++				handleException(context);
++				return true;
++			}
++			mmuspace::setAddress(vaddr, paddr);
++		}
++		if (mmuspace::map(vaddr, paddr))
++			return true;
++
++		// Not in RAM
++		jitWriteProtect(*codeBuffer, false);
++		void *handler = codeBuffer->getCold();
++		Arm64Assembler assembler(*sh4ctx, *codeBuffer, handler);
++		assembler.GenMmuAccess(access, pc, code + 1);
++		assembler.Finalize(true);
++		codeBuffer->advanceCold(assembler.GetBuffer()->GetSizeInBytes());
++		replaceInstruction(context, code, handler);
++		jitWriteProtect(*codeBuffer, true);
++		return true;
++	}
++
++	// Replaces an instruction by a jump to a handler, and continues there
++	static void replaceInstruction(host_context_t &context, u32 *code, void *handler)
++	{
++		*code = 0x14000000 | ((((u8 *)handler - (u8 *)code) >> 2) & 0x3ffffff);	// b handler
++		virtmem::flush_cache(CC_RW2RX(code), CC_RW2RX(code + 1), code, code + 1);
++		context.pc = (uintptr_t)CC_RW2RX(handler);
++	}
++
+ 	bool rewrite(host_context_t &context, void *faultAddress) override
+ 	{
+ 		constexpr u32 STR_LDR_MASK = 0xFFE0EC00;
+@@ -3055,6 +3425,19 @@ public:
+ 		if ((u8 *)code_ptr < (u8 *)codeBuffer->getBase()
+ 				|| (u8 *)code_ptr >= (u8 *)codeBuffer->getBase() + codeBuffer->getSize())
+ 			return false;
++		u32 vaddr;
++		if (mmuspace::getAddress(faultAddress, vaddr))
++			return handleMmuFault(context, code_ptr, vaddr);
++		if (Arm64Assembler::useDirectSpace())
++		{
++			Arm64Assembler::DirectAccess access;
++			if (Arm64Assembler::decodeSpaceAccess(code_ptr, access))
++			{
++				const u32 addr = (u8 *)faultAddress - mmuspace::directBase;
++				replaceAccess(context, code_ptr, code_ptr, access, (addr >> 26) == 0x38);
++				return true;
++			}
++		}
+ 		if (Arm64Assembler::useDirectAccess())
+ 		{
+ 			Arm64Assembler::DirectAccess access;
