@@ -1,15 +1,29 @@
-diff --git a/gfx/drivers_context/wayland_ctx.c b/gfx/drivers_context/wayland_ctx.c
-index e12a453..f5f2494 100644
---- a/gfx/drivers_context/wayland_ctx.c
-+++ b/gfx/drivers_context/wayland_ctx.c
-@@ -437,6 +437,10 @@ static void gfx_ctx_wl_input_driver(void *data,
-       const char *joypad_name,
+Use the configured input driver on wayland (udev is needed for guns), unless
+that is wayland itself, which is the one that has touch.
+
+--- a/gfx/drivers_context/wayland_ctx.c	2026-12-23 14:05:05.234635257 +0000
++++ b/gfx/drivers_context/wayland_ctx.c	2026-12-23 14:05:05.235635258 +0000
+@@ -26,6 +26,7 @@
+ #endif
+ 
+ #include "../common/wayland_common.h"
++#include "../../configuration.h"
+ #include "../../frontend/frontend_driver.h"
+ #include "../../input/common/wayland_common.h"
+ #include "../../input/input_driver.h"
+@@ -412,6 +413,15 @@
        input_driver_t **input, void **input_data)
  {
-+   *input      = NULL;
-+   *input_data = NULL;
-+   return;
-+
     gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
++
++   /* Use the configured driver unless wayland itself is asked for */
++   if (!string_is_equal(config_get_ptr()->arrays.input_driver, "wayland"))
++   {
++      *input      = NULL;
++      *input_data = NULL;
++      return;
++   }
++
     /* Input is heavily tied to the window stuff
      * on Wayland, so just implement the input driver here. */
+    if (!input_wl_init(&wl->input, joypad_name))

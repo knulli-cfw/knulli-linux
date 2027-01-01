@@ -10,6 +10,7 @@ from ... import Command
 from ...batoceraPaths import CACHE, CONFIGS, SAVES, ensure_parents_and_open
 from ...controller import Controller, generate_sdl_game_controller_config
 from ...utils.configparser import CaseSensitiveRawConfigParser
+from ...utils.dualPanel import DUAL_PANEL_BIN, isDualPanelBoard
 from ..Generator import Generator
 
 if TYPE_CHECKING:
@@ -42,11 +43,16 @@ class AzaharGenerator(Generator):
             "keys": { "exit": ["KEY_LEFTALT", "KEY_F4"], "menu": "KEY_F4", "reset": "KEY_F6", "screen_layout": "KEY_F10", "swap_screen": "KEY_F9" }
         }
 
+    def dual_panel(self) -> bool:
+        return False
+
     # Main entry of the module
     def generate(self, system, rom, playersControllers, metadata, guns, wheels, gameResolution):
-        AzaharGenerator.writeAZAHARConfig(self.config_home / "azahar-emu" / "sdl2-config.ini", system, playersControllers, self.vulkan_only)
+        AzaharGenerator.writeAZAHARConfig(self.config_home / "azahar-emu" / "sdl2-config.ini", system, playersControllers, self.vulkan_only, self.dual_panel())
 
         commandArray = [self.binary, '--fullscreen', rom]
+        if self.dual_panel() and system.config.get("azahar_screen_layout", "4-true").startswith("4-"):
+            commandArray.insert(0, DUAL_PANEL_BIN)
 
         return Command.Command(array=commandArray, env={
             "XDG_CONFIG_HOME": self.config_home,
@@ -72,7 +78,8 @@ class AzaharGenerator(Generator):
         azaharConfigFile: Path,
         system: Emulator,
         playersControllers: Controllers,
-        vulkan_only: bool = False
+        vulkan_only: bool = False,
+        dual_panel: bool = False
     ) -> None:
         # Pads
         azaharButtons = {
@@ -108,7 +115,10 @@ class AzaharGenerator(Generator):
             azaharConfig.add_section("Layout")
         # Screen Layout
         azaharConfig.set("Layout", "custom_layout", "false")
-        layout_option, swap_screen = system.config.get("azahar_screen_layout", "0-false").split('-')
+        layout_option, swap_screen = system.config.get("azahar_screen_layout", "4-true" if dual_panel else "0-false").split('-')
+        # Dual panel: the main window is on the lower, touch panel
+        if dual_panel and layout_option == "4":
+            swap_screen = "true"
         azaharConfig.set("Layout", "swap_screen",   swap_screen)
         azaharConfig.set("Layout", "layout_option", layout_option)
 
@@ -300,6 +310,9 @@ class AzaharRfGenerator(AzaharGenerator):
     binary = '/usr/bin/azahar-rf'
     config_home = CONFIGS / "azahar-rf"
     vulkan_only = True
+
+    def dual_panel(self) -> bool:
+        return isDualPanelBoard()
 
 def getAzaharLangFromEnvironment():
     region = { "AUTO": -1, "JPN": 0, "USA": 1, "EUR": 2, "AUS": 3, "CHN": 4, "KOR": 5, "TWN": 6 }

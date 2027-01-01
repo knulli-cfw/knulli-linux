@@ -1,0 +1,20 @@
+kiosk-shell: keep the output a client asked to go fullscreen on
+
+The first commit resets it to the default output, so two fullscreen windows of
+one app end up on the same panel.
+
+--- a/kiosk-shell/kiosk-shell.c
++++ b/kiosk-shell/kiosk-shell.c
+@@ -1136,8 +1136,11 @@
+ 		weston_desktop_surface_get_user_data(desktop_surface);
+ 	struct kiosk_shell_output *shoutput = NULL;
+ 
+-	if (output)
++	if (output) {
+ 		shoutput = weston_output_get_shell_private(output);
++		/* keep it: the first commit would reset it */
++		shsurf->appid_output_assigned = true;
++	}
+ 
+ 	/* We should normally be able to ignore fullscreen requests for
+ 	 * top-level surfaces, since we set them as fullscreen at creation

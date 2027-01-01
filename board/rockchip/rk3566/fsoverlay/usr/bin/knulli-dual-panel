@@ -1,0 +1,12 @@
+#!/bin/sh
+# knulli-dual-panel [--span] <command...>: run a Wayland app on both panels,
+# with a window on each, or one window across the two with --span
+CONF=dual-panel
+[ "$1" = --span ] && { CONF=dual-panel-span; shift; }
+export LIBSEAT_BACKEND=builtin SDL_VIDEODRIVER=wayland
+# the GL overlay preload breaks weston's EGL setup; Vulkan apps use the layer
+unset LD_PRELOAD
+# 1 GB boards run out of memory without swap
+[ "$(wc -l < /proc/swaps)" -gt 1 ] || /usr/share/knulli/services/zramswap start >/dev/null 2>&1
+exec weston --backend=drm --config=/usr/share/knulli/$CONF.ini \
+	--log=/var/run/dual-panel.log -- "$@"

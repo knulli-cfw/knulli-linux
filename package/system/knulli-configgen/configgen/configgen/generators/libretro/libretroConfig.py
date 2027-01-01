@@ -14,6 +14,7 @@ from ... import controllersConfig
 from ...batoceraPaths import DEFAULTS_DIR, ES_GAMES_METADATA, ES_SETTINGS, SAVES, mkdir_if_not_exists
 from ...settings.unixSettings import UnixSettings
 from ...utils import bezels as bezelsUtil, metadata as metadataUtils, videoMode as videoMode
+from ...utils.dualPanel import TOUCH_OPTION, getStackedLayout, isDualPanelBoard
 from ..hatari.hatariGenerator import HATARI_CONFIG
 from . import libretroMAMEConfig, libretroOptions
 from .libretroPaths import (
@@ -127,6 +128,11 @@ def createLibretroConfig(generator: Generator, system: Emulator, controllers: Co
 
     # Create/update retroarch-core-options.cfg
     libretroOptions.generateCoreSettings(coreSettings, system, rom, guns, wheels)
+    if stackedLayout := getStackedLayout(system):
+        coreSettings.save(stackedLayout[0], f'"{stackedLayout[1]}"')
+        touchOption = TOUCH_OPTION.get(system.config['core'])
+        if touchOption and not system.isOptSet(touchOption[0]):
+            coreSettings.save(touchOption[0], f'"{touchOption[1]}"')
 
     # Create/update hatari.cfg
     if system.name == 'atarist':
@@ -241,6 +247,14 @@ def createLibretroConfig(generator: Generator, system: Emulator, controllers: Co
 
     retroarchConfig['video_fullscreen'] = 'true'                # Fullscreen is required at least for x86* and odroidn2
 
+    # RetroArch sizes itself to one output, so give it the size of both panels
+    if isDualPanelBoard():
+        spanned = getStackedLayout(system) is not None
+        retroarchConfig['video_windowed_fullscreen'] = 'false' if spanned else 'true'
+        if spanned:
+            retroarchConfig['video_fullscreen_x'] = gameResolution['width']
+            retroarchConfig['video_fullscreen_y'] = gameResolution['height'] * 2
+
     retroarchConfig['sort_savefiles_enable'] = 'false'     # ensure we don't save system.name + core
     retroarchConfig['sort_savestates_enable'] = 'false'    # ensure we don't save system.name + core
     retroarchConfig['savestate_directory'] = SAVES / system.name
@@ -256,6 +270,8 @@ def createLibretroConfig(generator: Generator, system: Emulator, controllers: Co
     # Input configuration
     retroarchConfig['input_joypad_driver'] = 'udev'
     retroarchConfig['input_driver'] = 'udev'                    # driver for mouse/keyboard. udev required for guns.
+    if isDualPanelBoard() and getStackedLayout(system):
+        retroarchConfig['input_driver'] = 'wayland'             # has the touchscreen
     retroarchConfig['input_max_users'] = "16"                   # Allow up to 16 players
 
     retroarchConfig['input_libretro_device_p1'] = '1'           # Default devices choices

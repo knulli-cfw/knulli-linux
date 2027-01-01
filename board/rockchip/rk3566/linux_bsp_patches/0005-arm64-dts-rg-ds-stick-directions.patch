@@ -1,0 +1,36 @@
+Subject: [PATCH] arm64: dts: rg-ds: report the sticks the right way round
+
+The left stick read inverted and the right stick had X and Y swapped. New
+revision, so mappings saved for the old directions no longer match.
+
+--- a/arch/arm64/boot/dts/rockchip/rk3566-anbernic-rg-ds.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3566-anbernic-rg-ds.dts
+@@ -196,7 +196,7 @@
+ 		compatible = "singleadc-joypad";
+ 		joypad-name = "Anbernic RG DS";
+ 		joypad-product = <0x1101>;
+-		joypad-revision = <0x0100>;
++		joypad-revision = <0x0200>;
+ 		status = "okay";
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&btn_swap>;
+@@ -213,7 +213,8 @@
+ 		io-channels = <&saradc 3>, <&saradc 3>, <&saradc 3>, <&saradc 3>;
+ 
+ 		amux-count = <4>;
+-		amux-channel-mapping = <0 1 2 3>;
++		/* RZ, Z, Y, X */
++		amux-channel-mapping = <1 0 2 3>;
+ 		amux-a-gpios = <&gpio3 RK_PC2 GPIO_ACTIVE_LOW>;
+ 		amux-b-gpios = <&gpio3 RK_PC3 GPIO_ACTIVE_LOW>;
+ 		amux-en-gpios = <&gpio3 RK_PC1 GPIO_ACTIVE_LOW>;
+@@ -231,6 +232,9 @@
+ 		abs_ry-p-tuning = <250>;
+ 		abs_ry-n-tuning = <250>;
+ 		poll-interval = <5>;
++		invert-absx;
++		invert-absy;
++		invert-absrz;
+ 
+ 		sw1  { gpios = <&gpio2 RK_PD4 GPIO_ACTIVE_LOW>; label = "GPIO DPAD-UP";    linux,code = <BTN_DPAD_UP>; };
+ 		sw2  { gpios = <&gpio2 RK_PD5 GPIO_ACTIVE_LOW>; label = "GPIO DPAD-DOWN";  linux,code = <BTN_DPAD_DOWN>; };

@@ -3,8 +3,8 @@
 # knulli-emulationstation
 #
 ################################################################################
-# Last update: Commits on November 6, 2026
-KNULLI_EMULATIONSTATION_VERSION = e154c65feae9a0d702350b6082ec35d0a290b009
+# Last update: Commits on December 30, 2026
+KNULLI_EMULATIONSTATION_VERSION = 4d3e9fec5987d8fb14bd64a000e12d0e9068ade1
 KNULLI_EMULATIONSTATION_SITE = https://github.com/knulli-cfw/batocera-emulationstation
 KNULLI_EMULATIONSTATION_SITE_METHOD = git
 KNULLI_EMULATIONSTATION_LICENSE = MIT
