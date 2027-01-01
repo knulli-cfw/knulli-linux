@@ -54,6 +54,12 @@
 #             the S-scripts; it self-exits at S31emulationstation) shares
 #             /dev/fb0 with the UI — install mode stops it for the UI's
 #             duration and restarts it when the UI exits without installing.
+#   update from card: card-booted AND install complete AND the eMMC's
+#             version record is older than the card's (or missing: an aborted
+#             update) AND no /boot/install/declined-update  ->
+#             knulli-installui --update-internal: the card's system replaces
+#             the internal one, SHARE is not touched.  For installs whose own
+#             updater cannot stage a new rootfs on the 3 GiB FAT.
 #   hide:     card-booted AND (install complete OR knulli-boot.conf
 #             hide-internal=1) AND nothing of the eMMC mounted  ->  unbind the
 #             sdc2 controller so the internal disk is invisible this session.
@@ -96,11 +102,17 @@ done
 
 # install-done marker on the eMMC FAT?
 installed=0
+emmc_ts=0
+sig_ts() {
+	ts=$(sed -n 's/^timestamp=//p' "$1" 2>/dev/null | head -n1 | tr -cd 0-9)
+	echo "${ts:-0}"
+}
 check_marker() {
 	installed=0
 	mkdir -p "$CHK"
 	if mount -o ro "${emmc}p1" "$CHK" 2>/dev/null; then
 		[ -f "$CHK/install-done" ] && installed=1
+		emmc_ts=$(sig_ts "$CHK/boot/firmware.sig")
 		umount "$CHK" 2>/dev/null
 	fi
 	rmdir "$CHK" 2>/dev/null
@@ -220,6 +232,26 @@ if [ -f /boot/install/auto ] && [ ! -f /boot/install/declined ] && [ "$installed
 		;;
 	esac
 	exit 0
+fi
+
+# --- update the internal install from this card ------------------------------
+if [ "$card_session" = "1" ] && [ "$installed" = "1" ] && [ -f /boot/install/auto ] &&
+   [ ! -f /boot/install/declined-update ] &&
+   [ "$(sig_ts /boot/boot/firmware.sig)" -gt "$emmc_ts" ]; then
+	if ! pidof trimui_inputd >/dev/null 2>&1; then
+		/usr/bin/trimui_inputd >>"$LOG" 2>&1 &
+	fi
+	/usr/bin/knulli-installui --wait-pad 15 >>"$LOG" 2>&1
+	killall progressbar_rk 2>/dev/null
+	/usr/bin/knulli-installui --update-internal >>"$LOG" 2>&1
+	rc=$?
+	echo "S09: internal update UI exited rc=$rc"
+	if [ "$rc" = "2" ]; then
+		sync
+		sleep 2
+		reboot
+	fi
+	/usr/bin/progressbar_rk >/dev/null 2>&1 &
 fi
 
 # --- hide mode --------------------------------------------------------------

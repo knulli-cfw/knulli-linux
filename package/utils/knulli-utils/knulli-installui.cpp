@@ -59,6 +59,11 @@
  *                                       it too ( knulli-upgrade consumes it
  *                                       on rc 0/3).  No persistent flag
  *                                       (unlike the install decline).
+ *   knulli-installui --update-internal  card-booted: replace the system of an
+ *                                       existing internal install with the
+ *                                       card's (installer --update); games,
+ *                                       saves and settings stay.  Cancel
+ *                                       writes /boot/install/declined-update.
  *   --upgrader PATH                     override the knulli-upgrade binary
  *                                       used by --update (testing hook).
  *
@@ -642,6 +647,33 @@ static bool screen_confirm_update(Ui &ui, const std::vector<int> &fds,
 	}
 }
 
+/* 1c. card-booted, older internal install: update it from this card. */
+static bool screen_confirm_internal(Ui &ui, const std::vector<int> &fds)
+{
+	int sel = 0;
+	for (;;) {
+		ui.frame({
+			"Update the internal KNULLI install?",
+			"",
+			"  UPDATE, keep games and saves  ",
+			"  CANCEL, keep booting from card  ",
+			"",
+			"The internal system is older than this card.",
+			"",
+			"Up/Down: choose    A: confirm    B: cancel"
+		}, 2 + sel);
+		int k = wait_key(fds, -1);
+		if (k == K_UP || k == K_LEFT)
+			sel = 0;
+		else if (k == K_DOWN || k == K_RIGHT)
+			sel = 1;
+		else if (k == BTN_PAD_A)
+			return sel == 0;
+		else if (k == BTN_PAD_B)
+			return false;
+	}
+}
+
 /* The block device /boot lives on (e.g. /dev/mmcblk1) — the card an install
  * ran from.  A p<N> partition suffix is stripped (mmcblk1p1 -> mmcblk1);
  * anything else is left alone (whole-disk /boot does not occur on these
@@ -707,12 +739,13 @@ static bool boot_on_internal_emmc(void)
  * presence is checked live via /sys/block.
  * dry: nothing is rebooted or powered off.
  * Returns: 0 = restart confirmed, 1 = power off. */
-static int completion_flow(Ui &ui, const std::vector<int> &fds, bool dry)
+static int completion_flow(Ui &ui, const std::vector<int> &fds, bool dry,
+			   bool update = false)
 {
 	std::string bdev = boot_disk_dev();
 	for (;;) {
 		ui.frame({
-			"Installation complete!",
+			update ? "Update complete!" : "Installation complete!",
 			"",
 			"Please remove the SD card",
 			"and press A to restart.",
@@ -842,12 +875,13 @@ static void run_dry(Ui &ui, const std::vector<int> &fds)
  * confirmation), track its "== phase" lines, "@ <pct> <detail>"
  * fine-grained progress lines and PASS/FAIL counts. */
 static int run_real(Ui &ui, const std::vector<int> &fds,
-		    const std::string &script)
+		    const std::string &script, bool update = false)
 {
 	/* --keep-running: the script does NOT power off at the end -- the
 	 * completion screen waits for the user to remove the card and press
 	 * A (restart into the fresh eMMC install) or B (power off). */
-	std::string cmd = "/bin/sh '" + script + "' --yes --keep-running 2>&1";
+	std::string cmd = "/bin/sh '" + script + "' --yes --keep-running" +
+			  (update ? " --update" : "") + " 2>&1";
 	FILE *pp = popen(cmd.c_str(), "r");
 	if (!pp) {
 		ui.frame({"Cannot start the installer", "", script}, 0);
@@ -914,7 +948,7 @@ static int run_real(Ui &ui, const std::vector<int> &fds,
 	if (rc == 0 && !fail) {
 		/* completion flow: removal + confirmation before the restart
 		 * (a card left in would boot the card system again) */
-		int g = completion_flow(ui, fds, false);
+		int g = completion_flow(ui, fds, false, update);
 		if (g == 0) {
 			sync();
 			system("/sbin/reboot");
@@ -926,8 +960,11 @@ static int run_real(Ui &ui, const std::vector<int> &fds,
 		}
 		return 2;
 	}
-	ui.frame({"Install FAILED", "", "The internal disk may be in a",
-		  "mixed state -- do NOT power off yet.", "",
+	ui.frame({update ? "Update FAILED" : "Install FAILED", "",
+		  update ? "Games and saves were not touched."
+			 : "The internal disk may be in a",
+		  update ? "Restart from this card to try again."
+			 : "mixed state -- do NOT power off yet.", "",
 		  last.size() > 70 ? last.substr(last.size() - 67).c_str() : last.c_str(),
 		  "", "Press B to exit"}, fail ? 0 : 0);
 	while (wait_key(fds, -1) != BTN_PAD_B)
@@ -1162,19 +1199,21 @@ static void on_term(int)
  * carry the install staging dir (brick family); a failed write is
  * non-fatal — worst case the prompt simply comes back.  The dry-run loop
  * does NOT call this: simulation writes nothing. */
-static void write_decline_flag(void)
+static void write_decline_flag(bool update = false)
 {
 	if (access("/boot/install", F_OK) != 0)
 		return;
-	system("mount -o remount,rw /boot 2>/dev/null && "
-	       "touch /boot/install/declined 2>/dev/null; "
-	       "mount -o remount,ro /boot 2>/dev/null");
+	std::string cmd = std::string("mount -o remount,rw /boot 2>/dev/null && "
+				      "touch /boot/install/declined") +
+			  (update ? "-update" : "") + " 2>/dev/null; "
+			  "mount -o remount,ro /boot 2>/dev/null";
+	system(cmd.c_str());
 }
 
 int main(int argc, char **argv)
 {
 	bool do_probe = false, dry = false, auto_mode = false;
-	bool update_mode = false;
+	bool update_mode = false, update_internal = false;
 	int wait_secs = 0;
 	std::string script = "/usr/bin/knulli-install-internal";
 	std::string upgrader = "/usr/bin/knulli-upgrade";
@@ -1187,6 +1226,8 @@ int main(int argc, char **argv)
 			dry = true;
 		else if (!strcmp(argv[i], "--auto"))
 			auto_mode = true;
+		else if (!strcmp(argv[i], "--update-internal"))
+			update_internal = true;
 		else if (!strcmp(argv[i], "--wait-pad") && i + 1 < argc)
 			wait_secs = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--update") && i + 1 < argc) {
@@ -1265,6 +1306,15 @@ int main(int argc, char **argv)
 			return 0;
 		}
 		return run_update(ui, fds, archive, upgrader);
+	}
+
+	if (update_internal) {
+		TITLE2 = "Internal Flash Update";
+		if (!screen_confirm_internal(ui, fds)) {
+			write_decline_flag(true);
+			return 0;
+		}
+		return run_real(ui, fds, script, true);
 	}
 
 	if (dry) {

@@ -58,6 +58,8 @@
 #   --yes          do not prompt (for knulli-installui)
 #   --auto         unattended rcS mode: no power-off at the end (the caller
 #                  owns power management) and a different final message
+#   --update       replace the system of an existing internal install with the
+#                  card's: no repartitioning, no formatting, SHARE untouched
 #   --dry-run      detect + plan only, write nothing
 #   --target=DEV   skip auto-detection, use this disk (size checks still apply)
 #   --keep-running do not power off at the end (the UI reboots/powers off itself)
@@ -93,7 +95,7 @@ MNT_FAT=$WORK/fat
 MNT_SHARE=$WORK/share
 
 # ------------------------------------------------------------------- state --
-YES=0 AUTO=0 DRYRUN=0 KEEP_RUNNING=0 TGT=""
+YES=0 AUTO=0 DRYRUN=0 UPDATE=0 KEEP_RUNNING=0 TGT=""
 PASS=0 FAIL=0
 
 pass() { PASS=$((PASS + 1)); echo "[PASS] $1"; }
@@ -152,6 +154,7 @@ for a in "$@"; do
 	--yes) YES=1 ;;
 	--auto) AUTO=1 ;;
 	--dry-run) DRYRUN=1 ;;
+	--update) UPDATE=1 ;;
 	--keep-running) KEEP_RUNNING=1 ;;
 	--target=*) TGT="${a#--target=}" ;;
 	*.img.gz | *.img) note "note: ignoring legacy image argument '$a'" ;;
@@ -343,6 +346,7 @@ if [ "$DRYRUN" = "1" ]; then
 	echo "  target:      $TGT ($sectors sectors)"
 	echo "  boot0:       $BOOT0_SRC -> LBA $LBA_BOOT0_A and LBA $LBA_BOOT0_B"
 	echo "  boot pkg:    $PKG_SRC -> LBA $LBA_BOOTPKG"
+	[ "$UPDATE" = "1" ] && echo "  UPDATE:      partitions kept, SHARE untouched"
 	echo "  FAT32:       LBA $LBA_FAT..$((LBA_FAT + FAT_SECTORS - 1)) (3 GiB), label KNULLIINT"
 	echo "  ext4 SHARE:  LBA $LBA_SHARE..last usable ($((sectors - 34))), label SHARE"
 	echo "  copy:        $SRC ($payload bytes) -> FAT"
@@ -352,13 +356,26 @@ if [ "$DRYRUN" = "1" ]; then
 fi
 
 # ------------------------------------------------------------ 1. table ----
-phase "Preparing partition table"
-
 for p in "${TGT}"p*; do
 	umount "$p" 2>/dev/null
 done
 sync
 sleep 1
+
+if [ "$UPDATE" = "1" ]; then
+phase "Checking the internal install"
+p1line=$(sgdisk -i 1 "$TGT" 2>/dev/null)
+p2line=$(sgdisk -i 2 "$TGT" 2>/dev/null)
+echo "$p1line" | grep -q "First sector: $LBA_FAT " && \
+echo "$p1line" | grep -q "Partition size: $FAT_SECTORS sectors" && \
+echo "$p2line" | grep -q "First sector: $LBA_SHARE " \
+	&& pass "partition layout is ours" || fatal "$TGT does not have the KNULLI layout"
+mkdir -p "$MNT_FAT" "$MNT_SHARE"
+mount "${TGT}p1" "$MNT_FAT" || fatal "mount ${TGT}p1 failed"
+[ -f "$MNT_FAT/install-done" ] && pass "internal install found" \
+	|| fatal "no internal install on $TGT"
+else
+phase "Preparing partition table"
 
 sgdisk -Z "$TGT" >/dev/null 2>&1 || fatal "sgdisk -Z failed on $TGT"
 sgdisk -o -a 1 \
@@ -396,6 +413,7 @@ while [ $i -lt 20 ]; do
 done
 [ -b "${TGT}p1" ] && [ -b "${TGT}p2" ] || fatal "kernel did not pick up the new partition table"
 pass "partition table created, p1/p2 visible to the kernel"
+fi
 
 # ------------------------------------------------------------ 2. boot0 ----
 phase "Writing boot0"
@@ -420,11 +438,21 @@ dd if="$TGT" bs=512 skip=$LBA_BOOTPKG count=$pkg_sectors 2>/dev/null | cmp -s - 
 	|| fail "boot_package mismatch"
 
 # --------------------------------------------------------- 4. FAT32 -------
+if [ "$UPDATE" = "1" ]; then
+phase "Removing the old system"
+# no version record until the copy is verified: an aborted update is offered again
+rm -f "$MNT_FAT/boot/firmware.sig" "$MNT_FAT/boot/knulli.update" \
+	"$MNT_FAT/boot/knulli.update.part" "$MNT_FAT/boot/knulli.staged" \
+	"$MNT_FAT/boot/knulli" "$MNT_FAT/boot/cores" || fatal "cannot remove the old system"
+[ -e "$MNT_FAT/boot/overlay" ] && mv "$MNT_FAT/boot/overlay" "$MNT_FAT/boot/overlay.old"
+pass "old system removed"
+else
 phase "Formatting KNULLI partition"
 mkfs.fat -F 32 -n KNULLIINT "${TGT}p1" >/dev/null 2>&1 || fatal "mkfs.fat failed"
 mkdir -p "$MNT_FAT" "$MNT_SHARE"
 mount "${TGT}p1" "$MNT_FAT" || fatal "mount ${TGT}p1 failed"
 pass "FAT32 formatted and mounted (label KNULLIINT)"
+fi
 
 # ------------------------------------------------------ 5. copy files ----
 phase "Copying system files"
@@ -436,6 +464,12 @@ LIST=$WORK/filelist.txt
 # but the prompt itself is wrong).  Update archives carry their own install/
 # members for the raw writes; nothing on the eMMC reads its own install/.
 ( cd "$SRC" && find . -path ./install -prune -o -type f -print | sort ) > "$LIST" || fatal "cannot list $SRC"
+if [ "$UPDATE" = "1" ]; then
+	# keep the internal install's own settings and saved overlay; the boot
+	# config and the version record are written in the last phase
+	grep -vxE '\./(knulli-boot\.conf|config\.txt|adjtime\.data|restart\.flag|boot/overlay(\.old)?|boot/firmware\.sig|extlinux/extlinux\.conf)' \
+		"$LIST" > "$LIST.up" && mv "$LIST.up" "$LIST" || fatal "cannot list $SRC"
+fi
 nfiles=$(wc -l < "$LIST")
 # progress denominator: exact sum of the listed file bytes
 total_bytes=0
@@ -449,6 +483,7 @@ while IFS= read -r f; do
 	d="$MNT_FAT/$(dirname "$f")"
 	mkdir -p "$d" || fatal "mkdir $d failed"
 	fsz=$(stat -c %s "$SRC/$f" 2>/dev/null || echo 0)
+	[ "$UPDATE" = "1" ] && rm -f "$MNT_FAT/$f"
 	if [ "$fsz" -eq 0 ]; then
 		: > "$MNT_FAT/$f" || fatal "create of $f failed"
 		continue
@@ -520,6 +555,10 @@ else
 fi
 
 # --------------------------------------------------------- 7. SHARE -------
+if [ "$UPDATE" = "1" ]; then
+phase "Keeping games, saves and settings"
+pass "SHARE partition not touched"
+else
 phase "Formatting SHARE partition"
 # ext4, label SHARE — the same invocation S02resize's own format-internal
 # ext4 path uses (mkfs.ext4 -E nodiscard -L SHARE -q -F -F).  The internal
@@ -547,6 +586,7 @@ else
 fi
 sync
 umount "$MNT_SHARE" || fatal "umount SHARE failed"
+fi
 
 # --------------------------------------------------- 8. final verify -------
 phase "Final verification"
@@ -630,6 +670,10 @@ phase "Finishing up"
 # must be rewritten or an eMMC boot would mount the wrong (or no) root volume.
 mount "${TGT}p1" "$MNT_FAT" || fatal "remount FAT failed"
 ELF="$MNT_FAT/extlinux/extlinux.conf"
+if [ "$UPDATE" = "1" ]; then
+	sed 's/label=KNULLI /label=KNULLIINT /g' "$SRC/extlinux/extlinux.conf" > "$ELF.new" &&
+		mv "$ELF.new" "$ELF" || fail "extlinux.conf not updated"
+fi
 if [ -f "$ELF" ]; then
 	sed -i 's/label=KNULLI /label=KNULLIINT /g' "$ELF" 2>/dev/null
 	if grep -q 'label=KNULLIINT' "$ELF" && ! grep -q 'label=KNULLI ' "$ELF"; then
@@ -646,6 +690,10 @@ if echo "knulli-internal-install v1 board=$BOARD" > "$MNT_FAT/install-done" 2>/d
 	pass "install-done marker written"
 else
 	fail "install-done marker write failed"
+fi
+if [ "$UPDATE" = "1" ] && [ "$FAIL" = 0 ]; then
+	cp "$SRC/boot/firmware.sig" "$MNT_FAT/boot/firmware.sig" \
+		&& pass "version record updated" || fail "version record not written"
 fi
 sync
 umount "$MNT_FAT" || fatal "umount FAT failed"
