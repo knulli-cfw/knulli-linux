@@ -19,6 +19,16 @@ MOUNTPOINT="$4"
 FSMOUNTOPT="noatime"
 TESTFILE="${MOUNTPOINT}/knulli.fsrw.test"
 
+mount_exfat() {
+    if grep -qw exfat /proc/filesystems &&
+       mount -i -t exfat -o "${FSMOUNTOPT}" "${MOUNTDEVICE}" "${MOUNTPOINT}" 2>/dev/null
+    then
+        return 0
+    fi
+    modprobe fuse 2>/dev/null
+    mount.exfat "${MOUNTDEVICE}" "${MOUNTPOINT}" -o "${FSMOUNTOPT}"
+}
+
 case "${FSTYPE}" in
     vfat|ntfs|exfat)
 	# ok, continue
@@ -47,9 +57,9 @@ case "${FSTYPE}" in
 	FSMOUNTOPT="${FSMOUNTOPT},iocharset=utf8,flush"
 	;;
     "exfat")
-	# required for exfat
-	# note that we can't just put in /etc/modules.conf because it is loaded too late after udev and share mounting
-	modprobe fuse
+	# Avoid 0777 permissions on /userdata/system and /userdata/system/.ssh so
+	# Dropbear accepts ~/.ssh/authorized_keys when /userdata is on exFAT.
+	FSMOUNTOPT="${FSMOUNTOPT},uid=0,gid=0,fmask=0022,dmask=0022"
 	;;
 esac
 
@@ -68,7 +78,7 @@ case "${FSTYPE}" in
 	fi
 	;;
     "exfat")
-	if ! mount.exfat "${MOUNTDEVICE}" "${MOUNTPOINT}" -o "${FSMOUNTOPT}"
+	if ! mount_exfat
 	    then
 	    exit 1
 	fi
@@ -123,7 +133,7 @@ case "${FSTYPE}" in
 	fi
 	;;
     "exfat")
-	if ! mount.exfat "${MOUNTDEVICE}" "${MOUNTPOINT}" -o "${FSMOUNTOPT}"
+	if ! mount_exfat
 	    then
 	    exit 1
 	fi

@@ -58,12 +58,7 @@ mountLocalShare() {
     DEVICE=$2
     DIR=$3
 
-    if [ "${FSTYPE}" = "exfat" ] && grep -qw exfat /proc/filesystems
-    then
-        mount -i -t exfat -o noatime,uid=0,gid=0,umask=000 "${DEVICE}" "${DIR}"
-    else
-        knulli-mount "${FSTYPE}" 1 "${DEVICE}" "${DIR}"
-    fi
+    knulli-mount "${FSTYPE}" 1 "${DEVICE}" "${DIR}"
 }
 
 mountDeviceOrFallback() {
@@ -298,7 +293,7 @@ fi
 VGSCAN=/usr/sbin/vgscan
 VGCHANGE=/usr/sbin/vgchange
 
-if [ -x ${VGSCAN} -a -x ${VGCHANGE} ]
+if [ "${MODE}" != "INTERNAL" ] && [ "${MODE}" != "RAM" ] && [ -x "${VGSCAN}" -a -x "${VGCHANGE}" ]
 then
     ${VGSCAN}
     ${VGCHANGE} -ay
