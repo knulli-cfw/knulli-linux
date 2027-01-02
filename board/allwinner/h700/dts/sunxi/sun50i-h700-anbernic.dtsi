@@ -1498,6 +1498,7 @@
 			cldo4_vol = <0x10d5c4>;
 			dcdc1_mode = <0x01>;
 			dcdc2_mode = <0x01>;
+			dcdc3_mode = <0x01>;
 			bc12_mode = <0x00>;
 			ntc_status = <0x00>;
 		};
@@ -2383,6 +2384,7 @@
 					regulator-max-microvolt = <0x177fa0>;
 					regulator-ramp-delay = <0xfa>;
 					regulator-enable-ramp-delay = <0x3e8>;
+					x-powers,dcdc-workmode = <1>;
 					regulator-boot-on;
 					regulator-always-on;
 				};
@@ -2393,6 +2395,7 @@
 					regulator-max-microvolt = <0x33e140>;
 					regulator-ramp-delay = <0xfa>;
 					regulator-enable-ramp-delay = <0x3e8>;
+					x-powers,dcdc-workmode = <1>;
 					regulator-boot-on;
 					regulator-always-on;
 				};
@@ -2403,6 +2406,7 @@
 					regulator-max-microvolt = <0x1c1380>;
 					regulator-ramp-delay = <0xfa>;
 					regulator-enable-ramp-delay = <0x3e8>;
+					x-powers,dcdc-workmode = <1>;
 					regulator-always-on;
 				};
 
