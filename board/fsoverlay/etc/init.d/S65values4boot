@@ -7,11 +7,27 @@
 # Only copy values on shutdown/reboot
 [ "$1" = "stop" ] || exit 0
 
+BOOT_CONF="/boot/knulli-boot.conf"
+[ -f "${BOOT_CONF}" ] || exit 0
+
+KEYS_TO_CHECK="wifi.enabled wifi.country wifi.ssid wifi.key wifi.hidden.ssid wifi.hidden.key wifi.adhoc.ssid wifi.adhoc.key splash.screen.enabled system.timezone es.resolution system.hostname"
+# wifiN slots are open-ended; include the boot conf's own so a removed network is cleared there too
+WIFI_SLOT_KEYS="$(
+    sed -n \
+        -e 's/^[[:space:]]*\(wifi[0-9][0-9]*\.ssid\)[[:space:]]*=.*/\1/p' \
+        -e 's/^[[:space:]]*\(wifi[0-9][0-9]*\.key\)[[:space:]]*=.*/\1/p' \
+        /userdata/system/knulli.conf "${BOOT_CONF}" 2>/dev/null |
+        sort -u
+)"
+if [ -n "${WIFI_SLOT_KEYS}" ]; then
+    KEYS_TO_CHECK="${KEYS_TO_CHECK} ${WIFI_SLOT_KEYS}"
+fi
+
 set --
-for key in wifi.enabled wifi.ssid wifi.key wifi2.ssid wifi2.key wifi3.ssid wifi3.key wifi.hidden.ssid wifi.hidden.key wifi.adhoc.ssid wifi.adhoc.key splash.screen.enabled system.timezone es.resolution system.hostname
+for key in ${KEYS_TO_CHECK}
 do
     value="$(/usr/bin/knulli-settings-get "$key")" # in case it is empty, it must be set in the knulli-boot.conf file to erase any existing value
-    if [ "$value" != "$(/usr/bin/knulli-settings-get -f /boot/knulli-boot.conf "$key")" ]
+    if [ "$value" != "$(/usr/bin/knulli-settings-get -f "${BOOT_CONF}" "$key")" ]
     then
         set -- "$@" "$key" "$value"
     fi
@@ -20,7 +36,7 @@ done
 if [ $# -gt 0 ]
 then
     mount -o remount,rw /boot
-    /usr/bin/knulli-settings-set -f /boot/knulli-boot.conf "$@"
+    /usr/bin/knulli-settings-set -f "${BOOT_CONF}" "$@"
     mount -o remount,ro /boot
 fi
 
