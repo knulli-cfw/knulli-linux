@@ -74,6 +74,15 @@ try_apply_audioconfig() {
 
 start_audioconfig() {
     # this script must be started after pipewire and udev, but before es
+    # Wait briefly for async S06audio PipeWire/Pulse socket before applying config
+    local pw_wait=50
+    while [ "$pw_wait" -gt 0 ]; do
+        if [ -S /var/run/pulse/native ] && LANG=C pactl -s unix:/var/run/pulse/native info 2>/dev/null | grep -q '^Default Sink: '; then
+            break
+        fi
+        sleep 0.1
+        pw_wait=$((pw_wait - 1))
+    done
     # and thus, we let splash before config here while udev is the services taking the most time
     # Add some retries before starting
 
