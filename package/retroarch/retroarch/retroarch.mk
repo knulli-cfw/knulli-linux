@@ -85,6 +85,13 @@ else
     RETROARCH_CONF_OPTS += --disable-pulse
 endif
 
+ifeq ($(BR2_PACKAGE_PIPEWIRE),y)
+    RETROARCH_CONF_OPTS += --enable-pipewire
+    RETROARCH_DEPENDENCIES += pipewire
+else
+    RETROARCH_CONF_OPTS += --disable-pipewire
+endif
+
 ifeq ($(BR2_PACKAGE_BATOCERA_GLES3),y)
     RETROARCH_CONF_OPTS += --enable-opengles3 --enable-opengles --enable-opengles3_1
     RETROARCH_DEPENDENCIES += libgles

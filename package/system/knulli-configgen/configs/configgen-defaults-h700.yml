@@ -5,7 +5,10 @@ default:
     # menu retroarch
     retroarch.menu_driver: ozone
     retroarch.menu_scale_factor: "1.500000"
-    retroarch.audio_driver: alsathread
+    retroarch.audio_driver: pipewire
+    audio_latency: 40
+    retroarch.input_poll_type_behavior: 2
+    retroarch.audio_resampler_quality: 1
     retroarch.ozone_font_scale: "1"
     retroarch.ozone_font_scale_factor_global: "1.200000"
 
