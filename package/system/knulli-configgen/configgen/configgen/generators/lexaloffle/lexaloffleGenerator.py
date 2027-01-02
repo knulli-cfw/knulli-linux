@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -103,11 +102,8 @@ class LexaloffleGenerator(Generator):
         config_settings["capture_timestamps"] = "0" # 0 sequential (foo_0.png, foo_1.png)    1 timestamp (foo_20240115_120823.png)
 
         # Treat the first n controllers as if they were a single merged controller
-        p1_handheld = subprocess.getoutput("knulli-settings-get system.input.p1_handheld").strip()
-        if p1_handheld == "1":
-            config_settings["merge_joysticks"] = "0"
-        else:
-            config_settings["merge_joysticks"] = "2"
+        p1 = playersControllers.get(1)
+        config_settings["merge_joysticks"] = "0" if p1 and p1.internal else "2"
 
         # Display FPS
         if system.isOptSet("pico8_showfps") and system.config['pico8_showfps'] == '1':

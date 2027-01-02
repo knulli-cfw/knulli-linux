@@ -109,6 +109,7 @@ class Controller:
     name: str
     type: Literal['keyboard', 'joystick']
     guid: str
+    internal: bool = False
     player_number: int = 0  # when this is filled out, it will start at 1
     index: int = -1
     real_name: str = ""
@@ -169,6 +170,7 @@ class Controller:
             name=cast(str, element.get("deviceName")),
             type=cast(Literal['keyboard', 'joystick'], element.get("type")),
             guid=cast(str, element.get("deviceGUID")),
+            internal=element.get("internal", "").startswith(("1", "t", "T", "y", "Y")),
             inputs_=Input.from_parent_element(element)
         )
 
@@ -186,23 +188,53 @@ class Controller:
         if _system_controllers is None:
             _system_controllers = cls._load_file(BATOCERA_ES_DIR / "es_input.cfg")
 
-    # Load all controllers from the es_input.cfg
+    @classmethod
+    def _profile_sources(cls) -> tuple[list[Self], list[Self]]:
+        cls.prewarm()
+        return cls._load_file(USER_ES_DIR / 'es_input.cfg'), cast('list[Self]', _system_controllers)
+
     @classmethod
     def load_all(cls) -> list[Self]:
-        cls.prewarm()
-        # Parse the user's es_input.cfg first so those items are found before the system items when iterating
-        return [*cls._load_file(USER_ES_DIR / 'es_input.cfg'), *cast('list[Self]', _system_controllers)]
+        user, system = cls._profile_sources()
+        return user + system
 
-    # Create a controller array with the player id as a key
+    def _es_internal(self, sources: tuple[list[Self], list[Self]]) -> bool:
+        # Mirror ES loadInputConfig without changing configgen's button mapping.
+        # SDL 2.26 added a CRC to GUIDs. Some names occur in both internal and external profiles.
+        legacy_guid = self.guid[:4] + '0000' + self.guid[8:] if len(self.guid) >= 8 else self.guid
+        for profiles in sources:
+            legacy = None
+            for profile in profiles:
+                if profile.name != self.real_name:
+                    continue
+                if profile.guid == self.guid:
+                    return profile.internal
+                if legacy is None and profile.guid == legacy_guid:
+                    legacy = profile
+            if legacy is not None:
+                return legacy.internal
+
+        # ES checks approximate user matches before approximate system matches.
+        for profiles in sources:
+            for profile in profiles:
+                if profile.guid == self.guid:
+                    return profile.internal
+            for profile in profiles:
+                if profile.name == self.real_name:
+                    return profile.internal
+        return self.internal
+
     @classmethod
     def load_for_players(cls, max_players: int, args: Namespace, /) -> ControllerDict:
-        all_controllers = cls.load_all()
-
-        return {
-            controller.player_number: controller
-            for player_number in range(1, max_players + 1)
-            if (controller := cls.find_best_controller_config(all_controllers, args, player_number)) is not None
-        }
+        sources = cls._profile_sources()
+        all_controllers = sources[0] + sources[1]
+        players: ControllerDict = {}
+        for player in range(1, max_players + 1):
+            controller = cls.find_best_controller_config(all_controllers, args, player)
+            if controller is not None:
+                controller.internal = controller._es_internal(sources)
+                players[player] = controller
+        return players
 
     @classmethod
     def find_best_controller_config(
